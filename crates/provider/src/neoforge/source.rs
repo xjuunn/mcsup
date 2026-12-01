@@ -48,6 +48,7 @@ use reqwest::Client;
 use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
 use super::manifest::NeoForgeVersions;
 
@@ -75,6 +76,7 @@ pub enum Picks {
 ///
 /// [`NeoForgeSource::new`] 是对接官方的唯一出厂路径；镜像通过
 /// [`NeoForgeSource::builder`] 改 `maven_base`。
+#[derive(Clone)]
 pub struct NeoForgeSource {
     http: Client,
     /// Maven 根地址（不带尾斜杠），官方或镜像
@@ -107,6 +109,19 @@ impl NeoForgeSource {
     #[must_use]
     pub fn builder() -> NeoForgeSourceBuilder {
         NeoForgeSourceBuilder::default()
+    }
+
+    /// 克隆本实例，只把版本策略换成「固定 build」
+    ///
+    /// 镜像原样带过来；语义同 [`ForgeSource::pinned_clone`]。
+    #[must_use]
+    pub(crate) fn pinned_clone(&self, loader_version: &str) -> Self {
+        Self {
+            picks: Picks::Fixed {
+                build: loader_version.to_owned(),
+            },
+            ..self.clone()
+        }
     }
 
     async fn get<T>(&self, url: &str, not_found: Option<VersionId>) -> Result<T, SourceError>
@@ -169,11 +184,17 @@ impl NeoForgeSource {
     }
 
     /// 在某 MC 版本下选 build 串
+    ///
+    /// `Picks::Fixed` 的取值来自调用方（整合包清单 / 宿主），必须落到该 MC 的
+    /// 上游索引里唯一存在的 build 才可用：build 串会被拼进 URL 与文件名，
+    /// 直接透传调用方串等于跳过所有校验。
     async fn pick_build(&self, mc: &str) -> Result<String, SourceError> {
-        if let Picks::Fixed { build } = &self.picks {
-            return Ok(build.clone());
-        }
         let grouped = builds_by_mc(&self.index().await?);
+        if let Picks::Fixed { build } = &self.picks {
+            return match_build(mc, &grouped, build).ok_or_else(|| SourceError::UnknownArtifact {
+                message: fixed_build_message(mc, &grouped, build),
+            });
+        }
         select_build(mc, &grouped).ok_or_else(|| SourceError::NotFound(VersionId::new(mc)))
     }
 
@@ -202,6 +223,11 @@ impl ServerJarSource for NeoForgeSource {
         "neoforge"
     }
 
+    /// 固定 build：沿用本实例的镜像
+    fn pinned(&self, loader_version: &str) -> Option<Arc<dyn ServerJarSource>> {
+        Some(Arc::new(self.pinned_clone(loader_version)))
+    }
+
     async fn versions(&self) -> Result<Vec<ServerVersion>, SourceError> {
         let grouped = builds_by_mc(&self.index().await?);
         // 索引只有 build 串，没有发布时间；时间统一取 Mojang 清单，让所有变体
@@ -216,23 +242,36 @@ impl ServerJarSource for NeoForgeSource {
     async fn artifact(&self, version: &VersionId) -> Result<port::ResolvedArtifact, SourceError> {
         let mc = self.resolve_mc(version).await?;
         let build = self.pick_build(&mc).await?;
-        if !is_valid_build(&build) {
-            return Err(SourceError::Decode(Box::new(std::io::Error::other(
-                format!("invalid neoforge build `{build}`"),
-            ))));
-        }
+        // 真正要成立的不变式是「安全路径段」而非「像 NeoForge 版本号」：
+        // build 会拼进 URL、Maven 目录与本地文件名
+        crate::shared::require_safe_segment("neoforge build", &build)?;
         let location = parse_https_url(&self.installer_url(&build))?;
         let checksum = self.fetch_checksum(&build).await?;
         // NeoForge 元数据不声明 Java 要求，按 MC 版本推算（与 Forge 同口径）
         let java_major = domain::server::version::required_java_major(&mc);
         // NeoForge 安装器会自行联网下载同一份原版 server.jar（单连接、无重试），
         // 网络抖动即失败。这里把原版 jar 一并解析，交给 service 跑安装器前预置。
-        let vanilla_jar = crate::mojang::vanilla_server_jar(
+        //
+        // 落点按安装器自己的 `install_profile.json` 判定（与 Forge 同一套格式）：
+        // 预置到安装器不读的位置等于没预置。读不到 profile 时退回惯用落点。
+        let vanilla_path = match crate::shared::installer_vanilla_jar_relative_path(
             &self.http,
+            location.clone(),
             &mc,
-            crate::shared::vanilla_jar_relative_path(&mc),
         )
-        .await?;
+        .await
+        {
+            Ok(path) => path,
+            Err(err) => {
+                tracing::debug!(
+                    mc,
+                    error = %err,
+                    "cannot read installer profile; falling back to default vanilla jar path"
+                );
+                crate::shared::vanilla_jar_path_or_default(&mc)
+            }
+        };
+        let vanilla_jar = crate::mojang::vanilla_server_jar(&self.http, &mc, vanilla_path).await?;
         Ok(Downloads::installer(location)
             .checksum(checksum)
             .java_major(java_major)
@@ -325,11 +364,6 @@ pub(crate) fn mc_to_neoforge_prefix(mc: &str) -> Option<String> {
     }
 }
 
-/// build 串是否为合法形状：能映射到 MC 版本即为合法
-fn is_valid_build(build: &str) -> bool {
-    neoforge_to_mc(build).is_some()
-}
-
 /// MC 版本比较键，用于 `latest` 取「真实最新」而非字典序最大
 ///
 /// `BTreeMap` 的字符串字典序会把 `26.1` 排在 `1.21.11` 之前（`'2' < '1'` 不成立，
@@ -371,6 +405,57 @@ fn resolve_mc_id(intent: &VersionId, grouped: &BuildsByMc) -> Option<String> {
 /// 在某 MC 版本下选 build：取列表末项（上游「旧在前」）
 fn select_build(mc: &str, grouped: &BuildsByMc) -> Option<String> {
     grouped.get(mc)?.last().cloned()
+}
+
+/// 把一个 neoForge 版本标识落到某 MC 上游列表里的**唯一一项**
+///
+/// - 精确命中：标识本身就是列表原文（`21.1.200`）
+/// - 前缀命中：标识是 MC 后面的 build 号（`200`），唯一命中 `{prefix}.{build}`
+///
+/// 命中多项说明无法确定该装哪个，返回 `None` 由上层报错，不猜。
+/// 返回值取自上游列表，天然满足路径安全要求。
+fn match_build(mc: &str, grouped: &BuildsByMc, wanted: &str) -> Option<String> {
+    let builds = grouped.get(mc)?;
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    // 1. 精确命中：调用方给的就是列表原文
+    if builds.iter().any(|build| build == wanted) {
+        return Some(wanted.to_owned());
+    }
+    // 2. 只给了 build 号：拼上该 MC 的 build 前缀再唯一匹配
+    let prefix = mc_to_neoforge_prefix(mc)?;
+    let tail = format!(".{wanted}");
+    let full = format!("{prefix}{tail}");
+    let mut hit: Option<&String> = None;
+    for build in builds {
+        if *build != full && !build.starts_with(&format!("{full}-")) {
+            continue;
+        }
+        if hit.is_some() {
+            // 有歧义：不猜
+            return None;
+        }
+        hit = Some(build);
+    }
+    hit.cloned()
+}
+
+/// `Picks::Fixed` 解析失败时的说明：带上该 MC 最近的几项
+fn fixed_build_message(mc: &str, grouped: &BuildsByMc, fixed: &str) -> String {
+    let tail: Vec<&str> = grouped
+        .get(mc)
+        .map(|builds| builds.iter().rev().take(3).map(String::as_str).collect())
+        .unwrap_or_default();
+    if tail.is_empty() {
+        format!("no neoforge build listed for Minecraft `{mc}`, cannot resolve `{fixed}`")
+    } else {
+        format!(
+            "neoforge build `{fixed}` is not listed for Minecraft `{mc}` (recent: {})",
+            tail.join(", ")
+        )
+    }
 }
 
 /// MC 版本 → 领域版本
@@ -637,20 +722,49 @@ mod tests {
         assert!(matches!(err, Err(SourceError::Init(_))));
     }
 
-    /// 固定 build 直接透传，不依赖索引选版
+    /// 固定 build 必须在索引里解析出唯一一项，不能直接透传
     #[test]
-    fn fixed_picks_are_exposed_verbatim() {
-        let source = NeoForgeSource::builder()
-            .picks(Picks::Fixed {
-                build: "21.1.200".to_owned(),
-            })
-            .build()
-            .expect("neoforge source");
+    fn fixed_build_resolves_against_upstream_index() {
+        let grouped = builds_by_mc(&index());
+        // 精确命中：清单写的就是索引原文
+        let full = grouped
+            .get("1.21.1")
+            .and_then(|builds| builds.last())
+            .expect("1.21.1 有 build")
+            .clone();
         assert_eq!(
-            source.picks,
-            Picks::Fixed {
-                build: "21.1.200".to_owned()
-            }
+            match_build("1.21.1", &grouped, &full).as_deref(),
+            Some(full.as_str())
+        );
+        // 只写 build 号：拼上该 MC 的前缀后唯一命中
+        let build_number = full.rsplit('.').next().expect("有 build 号");
+        assert_eq!(
+            match_build("1.21.1", &grouped, build_number).as_deref(),
+            Some(full.as_str())
+        );
+    }
+
+    /// 索引里没有的固定 build 报调用方级错误，并带上可选项
+    #[test]
+    fn unknown_fixed_build_reports_candidates() {
+        let grouped = builds_by_mc(&index());
+        assert_eq!(match_build("1.21.1", &grouped, "9.9.9"), None);
+        let message = fixed_build_message("1.21.1", &grouped, "9.9.9");
+        assert!(message.contains("9.9.9"), "{message}");
+        assert!(message.contains("1.21.1"), "{message}");
+    }
+
+    /// 前缀命中多项时不猜
+    #[test]
+    fn ambiguous_fixed_build_is_rejected() {
+        let grouped = BuildsByMc::from([(
+            "1.21.1".to_owned(),
+            vec!["21.1.200".to_owned(), "21.1.200-beta".to_owned()],
+        )]);
+        assert_eq!(match_build("1.21.1", &grouped, "200"), None);
+        assert_eq!(
+            match_build("1.21.1", &grouped, "200-beta").as_deref(),
+            Some("21.1.200-beta")
         );
     }
 }

@@ -48,8 +48,8 @@ use mcsup::port::{
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use testkit::FailingDownloader;
 use url::Url;
@@ -60,6 +60,8 @@ use url::Url;
 struct FixedSource {
     variant: ServerVariant,
     location: Url,
+    /// 固定版本请求的落地记录（与 `downloader` 同口径：由测试共享）
+    pins: Arc<Mutex<Vec<String>>>,
 }
 
 impl FixedSource {
@@ -67,7 +69,14 @@ impl FixedSource {
         Self {
             variant,
             location: Url::parse(&format!("http://127.0.0.1:1/{file}")).expect("url"),
+            pins: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// 记录固定版本请求，并回一个同变体的来源
+    fn with_pins(mut self, pins: Arc<Mutex<Vec<String>>>) -> Self {
+        self.pins = pins;
+        self
     }
 
     fn vanilla() -> Self {
@@ -108,6 +117,18 @@ impl ServerJarSource for FixedSource {
 
     fn name(&self) -> &'static str {
         "fixed"
+    }
+
+    fn pinned(&self, loader_version: &str) -> Option<Arc<dyn ServerJarSource>> {
+        self.pins
+            .lock()
+            .expect("pins")
+            .push(loader_version.to_owned());
+        Some(Arc::new(Self {
+            variant: self.variant.clone(),
+            location: self.location.clone(),
+            pins: Arc::clone(&self.pins),
+        }))
     }
 }
 
@@ -1399,6 +1420,78 @@ async fn install_modpack_onto_existing_server_layouts_content() {
     let staging =
         std::env::temp_dir().join(format!("mcsup-kit-modpack-{}-survival", std::process::id()));
     assert!(!staging.exists(), "暂存目录必须清掉");
+}
+
+/// 整合包清单写明的加载器版本必须落到来源上，不能装「最新 loader」
+///
+/// 回归：此前清单里的 `fabric-loader` / `forge` 版本被整体丢弃，装出来的核心
+/// 与清单不符，模组与加载器不匹配时直接启动失败。
+#[tokio::test]
+async fn modpack_loader_version_is_pinned_onto_the_source() {
+    let pins = Arc::new(Mutex::new(Vec::new()));
+    let fixture = harness(jar_bytes(), |builder| {
+        builder
+            .jar_sources(vec![Arc::new(
+                FixedSource::fabric().with_pins(Arc::clone(&pins)),
+            )])
+            .modpack_sources(vec![Arc::new(FakeModpackSource::new())])
+            .modpack_extractor(Arc::new(FakeModpackExtractor {
+                index: modpack_index(),
+                overrides: vec![],
+            }))
+    });
+
+    fixture
+        .mcsup
+        .kit(KitConfig::default())
+        .servers()
+        .create(
+            CreateServer::new("packed")
+                .workspace_dir(fixture.dir.path().join("workspace"))
+                .modpack("all-the-mods"),
+        )
+        .await
+        .expect("create from modpack");
+
+    assert_eq!(
+        pins.lock().expect("pins").as_slice(),
+        ["0.16.0"],
+        "清单里的 loader 版本必须传给来源"
+    );
+}
+
+/// 清单没写加载器版本时不猜加载器：建服被拒，也不固定任何版本
+#[tokio::test]
+async fn modpack_without_loader_version_is_rejected() {
+    let pins = Arc::new(Mutex::new(Vec::new()));
+    let mut index = modpack_index();
+    index.dependencies.raw.remove("fabric-loader");
+    let fixture = harness(jar_bytes(), |builder| {
+        builder
+            .jar_sources(vec![Arc::new(
+                FixedSource::fabric().with_pins(Arc::clone(&pins)),
+            )])
+            .modpack_sources(vec![Arc::new(FakeModpackSource::new())])
+            .modpack_extractor(Arc::new(FakeModpackExtractor {
+                index,
+                overrides: vec![],
+            }))
+    });
+
+    // 没有 loader 声明时无法确定变体，建服应当被拒而不是猜一个加载器
+    let err = fixture
+        .mcsup
+        .kit(KitConfig::default())
+        .servers()
+        .create(
+            CreateServer::new("packed")
+                .workspace_dir(fixture.dir.path().join("workspace"))
+                .modpack("all-the-mods"),
+        )
+        .await
+        .expect_err("清单缺加载器应拒绝");
+    assert_eq!(err.category(), ErrorCategory::Usage, "{err:?}");
+    assert!(pins.lock().expect("pins").is_empty(), "不应固定任何版本");
 }
 
 /// 装整合包的服务器不存在：装核心那一步如实报错，不留半成品

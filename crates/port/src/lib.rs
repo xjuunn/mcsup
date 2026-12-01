@@ -64,6 +64,21 @@ pub enum SourceError {
     /// 初始化失败
     #[error("failed to initialize source: {0}")]
     Init(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// 调用方给的参数在上游对应不到任何产物
+    ///
+    /// 与 [`Self::Decode`] 的区别：上游响应是好的，是请求侧选到了一个
+    /// **上游不存在的版本串**（例如整合包清单写死了某个 build，而该 build
+    /// 不在 Maven 列表里）。改参数即可成功，因此归 [`ErrorCategory::Usage`]；
+    /// 报成 `Decode` 会让用户以为下载源坏了，去重试一个永远不会成功的请求。
+    ///
+    /// 与 [`Self::NotFound`] 的区别：`NotFound` 带的是**请求的**版本标识，
+    /// 本变体带的是「请求里那一项在上游查无此物」的说明，通常来自固定版本 /
+    /// 固定 build 这类二级选择。
+    #[error("no such upstream artifact: {message}")]
+    UnknownArtifact {
+        /// 说明哪一项在上游不存在，含可选范围
+        message: String,
+    },
 }
 
 impl SourceError {
@@ -75,7 +90,9 @@ impl SourceError {
                 *status == 429 || *status >= 500
             }
             Self::Network(_) => true,
-            Self::NotFound(_) | Self::Decode(_) | Self::Init(_) => false,
+            Self::NotFound(_) | Self::Decode(_) | Self::Init(_) | Self::UnknownArtifact { .. } => {
+                false
+            }
         }
     }
 
@@ -102,6 +119,8 @@ impl SourceError {
                 }
             }
             Self::Network(_) | Self::Decode(_) | Self::Init(_) => ErrorCategory::Backend,
+            // 固定版本 / 固定 build 在上游查无此项：改参数即可成功，不是源坏了
+            Self::UnknownArtifact { .. } => ErrorCategory::Usage,
         }
     }
 }
@@ -231,6 +250,21 @@ pub trait ServerJarSource: Send + Sync {
     async fn artifact(&self, version: &VersionId) -> Result<ResolvedArtifact, SourceError>;
     /// 来源标识（如 `mojang`）；`server version` 的「来源」展示口径
     fn name(&self) -> &'static str;
+    /// 同一来源、但把加载器版本固定到 `loader_version` 的实例
+    ///
+    /// 整合包清单会写死加载器版本（`{"forge":"10.13.4.1614"}`），装出来的核心
+    /// 必须是那个版本，否则模组与之不匹配、启动即崩。默认 `None` 表示该变体
+    /// 没有「固定加载器版本」的概念（原版 / Paper …）。
+    ///
+    /// 为什么是来源自己的方法：镜像地址、HTTP 客户端、其它配置都由来源持有，
+    /// 由装配层另起一个来源会把注入过的镜像与自定义配置丢掉。固定版本只改
+    /// 「选哪个版本」，不该改变「从哪里取」。
+    ///
+    /// 默认 `None`：没有加载器版本的来源不需要实现。
+    fn pinned(&self, loader_version: &str) -> Option<Arc<dyn ServerJarSource>> {
+        let _ = loader_version;
+        None
+    }
 }
 
 /// 一次下载请求

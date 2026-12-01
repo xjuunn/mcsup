@@ -48,6 +48,7 @@ use port::{ServerJarSource, SourceError};
 use reqwest::Client;
 use serde::de::DeserializeOwned;
 use std::fmt;
+use std::sync::Arc;
 
 use super::manifest::{GameVersion, LoaderVersion};
 
@@ -76,6 +77,7 @@ pub enum Picks {
 ///
 /// [`QuiltSource::new`] 对接官方；镜像通过 [`QuiltSource::builder`] 改
 /// `meta_base` / `installer_url`。
+#[derive(Clone)]
 pub struct QuiltSource {
     http: Client,
     /// Meta 根地址（不带尾斜杠），官方或镜像
@@ -111,6 +113,19 @@ impl QuiltSource {
     #[must_use]
     pub fn builder() -> QuiltSourceBuilder {
         QuiltSourceBuilder::default()
+    }
+
+    /// 克隆本实例，只把版本策略换成「固定 loader」
+    ///
+    /// 镜像与安装器地址原样带过来；语义同 [`ForgeSource::pinned_clone`]。
+    #[must_use]
+    pub(crate) fn pinned_clone(&self, loader_version: &str) -> Self {
+        Self {
+            picks: Picks::Fixed {
+                loader: loader_version.to_owned(),
+            },
+            ..self.clone()
+        }
     }
 
     async fn get<T>(&self, url: &str, not_found: Option<VersionId>) -> Result<T, SourceError>
@@ -163,23 +178,67 @@ impl QuiltSource {
 
     /// 在某 MC 版本下选 loader 版本
     ///
-    /// `Picks::Fixed` 只校验「形状非空」，不校验是否在上游列表里：指定 loader 的
-    /// 场景往往是上游刚发布了列表还没同步的版本。
+    /// `Picks::Fixed` 的取值来自调用方（整合包清单 / 宿主），会被拼进安装器
+    /// 命令行与上游 URL，因此必须在 loader 列表里逐字命中才可用——直接透传
+    /// 调用方串等于跳过校验，拼错的版本只会换成一个难读的上游 400。
+    ///
+    /// 列表拉不到时退回「仅形状校验」：此时无法证明版本存在，但也不该把一个
+    /// 只差列表请求的安装判死；拼错的版本仍会被安装器如实拒绝。
     async fn pick_loader(&self) -> Result<String, SourceError> {
         if let Picks::Fixed { loader } = &self.picks {
-            if loader.is_empty() {
-                return Err(SourceError::Decode(Box::new(std::io::Error::other(
-                    "quilt loader version must not be empty",
-                ))));
+            crate::shared::require_safe_segment("quilt loader version", loader)?;
+            match self.loaders().await {
+                Ok(loaders) => resolve_fixed_loader(&loaders, loader),
+                Err(_) => Ok(loader.clone()),
             }
-            return Ok(loader.clone());
+        } else {
+            let loaders = self.loaders().await?;
+            select_loader(&loaders).ok_or_else(|| {
+                SourceError::Decode(Box::new(std::io::Error::other(
+                    "quilt returned no loader versions",
+                )))
+            })
         }
-        let loaders = self.loaders().await?;
-        select_loader(&loaders).ok_or_else(|| {
-            SourceError::Decode(Box::new(std::io::Error::other(
-                "quilt returned no loader versions",
-            )))
-        })
+    }
+}
+
+/// 把固定的 loader 版本落到上游列表里的一项
+///
+/// 命中条件按「先逐字、后前缀」：清单 / 宿主有时只写 `0.31.0`，上游发布的是
+/// `0.31.0-beta.4`。前缀命中多项说明无法确定，宁可报错也不猜。
+fn resolve_fixed_loader(loaders: &[LoaderVersion], loader: &str) -> Result<String, SourceError> {
+    if loaders.iter().any(|item| item.version == loader) {
+        return Ok(loader.to_owned());
+    }
+    let mut hit: Option<&str> = None;
+    for item in loaders {
+        let name = item.version.as_str();
+        let matched = name == loader
+            || name
+                .strip_prefix(loader)
+                .is_some_and(|rest| rest.starts_with('.') || rest.starts_with('-'));
+        if !matched {
+            continue;
+        }
+        if hit.is_some() {
+            // 有歧义：不猜
+            break;
+        }
+        hit = Some(name);
+    }
+    match hit {
+        Some(version) => Ok(version.to_owned()),
+        None => Err(SourceError::UnknownArtifact {
+            message: format!(
+                "quilt loader `{loader}` is not listed upstream (recent: {})",
+                loaders
+                    .iter()
+                    .take(3)
+                    .map(|item| item.version.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }),
     }
 }
 
@@ -191,6 +250,11 @@ impl ServerJarSource for QuiltSource {
 
     fn name(&self) -> &'static str {
         "quilt"
+    }
+
+    /// 固定 loader：沿用本实例的镜像与安装器地址
+    fn pinned(&self, loader_version: &str) -> Option<Arc<dyn ServerJarSource>> {
+        Some(Arc::new(self.pinned_clone(loader_version)))
     }
 
     async fn versions(&self) -> Result<Vec<ServerVersion>, SourceError> {
@@ -423,7 +487,7 @@ mod tests {
         assert_eq!(snapshot.kind, VersionKind::Snapshot);
     }
 
-    /// 固定 loader 直接透传，空串被拒
+    /// 固定 loader 直接透传，空串 / 不安全串被拒
     #[test]
     fn fixed_loader_is_exposed_verbatim() {
         let source = QuiltSource::builder()
@@ -438,5 +502,44 @@ mod tests {
                 loader: "0.31.0-beta.4".to_owned()
             }
         );
+    }
+
+    /// 固定 loader 落到上游列表里的原文（短版本按前缀解析）
+    #[test]
+    fn fixed_loader_resolves_against_upstream_list() {
+        let loaders = loaders();
+        assert_eq!(
+            resolve_fixed_loader(&loaders, "0.31.0-beta.4").expect("逐字命中"),
+            "0.31.0-beta.4"
+        );
+        // 清单只写 `0.31.0`，上游是 `0.31.0-beta.x`
+        assert!(
+            resolve_fixed_loader(&loaders, "0.31.0")
+                .expect("前缀命中")
+                .starts_with("0.31.0"),
+        );
+    }
+
+    /// 上游没有的 loader 报调用方级错误，不是「源坏了」
+    #[test]
+    fn unknown_fixed_loader_is_a_usage_error() {
+        let loaders = loaders();
+        let err = resolve_fixed_loader(&loaders, "9.9.9").expect_err("应报错");
+        assert!(
+            matches!(err, SourceError::UnknownArtifact { .. }),
+            "{err:?}"
+        );
+        assert_eq!(err.category(), port::ErrorCategory::Usage);
+    }
+
+    /// 形状不安全的 loader 串在拼 URL / 命令行前被挡住
+    #[test]
+    fn unsafe_loader_string_is_rejected() {
+        for bad in ["", "../evil", "0.31.0 x", "0.31.0:1"] {
+            assert!(
+                crate::shared::require_safe_segment("quilt loader version", bad).is_err(),
+                "应拒绝 {bad:?}"
+            );
+        }
     }
 }

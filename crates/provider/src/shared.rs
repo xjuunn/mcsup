@@ -30,8 +30,182 @@
 use domain::server::artifact::{Checksum, JarArtifact};
 use domain::server::version::VersionId;
 use port::{InstallKind, ResolvedArtifact, SourceError, VanillaServerJar};
+use std::io::Read;
 use std::path::PathBuf;
 use url::Url;
+
+/// 上游版本串能否安全地当作**单个路径段**使用
+///
+/// 版本串（`Forge` build `1.7.10-10.13.4.1614-1.7.10`、`NeoForge` build
+/// `21.1.200` …）会同时被拼进 URL、Maven 目录与本地文件名，因此真正要成立的
+/// 不变式是「它只是一个安全路径段」，而不是「它符合某个版本号语法」。
+///
+/// 早期实现按「`{mc}-{forge}` 两段 + 字符白名单」校验，上游一旦给旧版本多加
+/// 一段后缀（`1.7.10-10.13.4.1614-1.7.10`）就被判成坏数据，而对下载源本身
+/// 完全正常的响应报了 `failed to decode upstream response`。字符白名单同样
+/// 过窄：它把 `-` 排除在外，恰好是所有旧版 build 的分隔符。
+///
+/// 基础判定统一复用 `domain::path` 的跨平台路径段判定，与元数据落盘共用同一
+/// 把尺子；**空白在此额外拒绝**：路径允许内部空格（世界名、模组名），但版本
+/// 串进 URL 与安装器命令行，含空白只会拼出一个上游不存在的地址。
+#[must_use]
+pub(crate) fn is_safe_path_segment(raw: &str) -> bool {
+    domain::path::segment_is_safe(raw) && !raw.chars().any(char::is_whitespace)
+}
+
+/// 把上游标识校验成**单个安全路径段**，失败返回调用方级错误
+///
+/// # Errors
+///
+/// 形如 `.` / `..`、含分隔符 / 冒号 / 控制字符、Windows 保留设备名时返回
+/// [`SourceError::UnknownArtifact`]（改参数即可成功，不是源坏了）
+pub(crate) fn require_safe_segment(kind: &str, raw: &str) -> Result<(), SourceError> {
+    if is_safe_path_segment(raw) {
+        return Ok(());
+    }
+    Err(SourceError::UnknownArtifact {
+        message: format!("invalid {kind} `{raw}`: not a safe path segment"),
+    })
+}
+
+/// 原版服务端 jar 在服务器目录下的**惯用**落点（不含文件名时请勿硬套）
+///
+/// 这是 Mojang 1.14 之后安装器的约定位置；1.12.2 及更早的安装器读根目录的
+/// `minecraft_server.{mc}.jar`。安装器类来源应优先用
+/// [`installer_vanilla_jar_relative_path`]，只在上游不声明时退回这里。
+#[must_use]
+pub(crate) fn vanilla_jar_relative_path(mc: &str) -> PathBuf {
+    PathBuf::from(format!(
+        "libraries/net/minecraft/server/{mc}/server-{mc}.jar"
+    ))
+}
+
+/// 安装器读原版 jar 的落点（由安装器自己的 profile 判定，不猜文件名）
+///
+/// 各年代的 Forge / `NeoForge` 安装器对「原版 jar 放在哪」说法不一，且
+/// **大部分根本没有声明** 落点：
+///
+/// | 安装器 | profile | 读的原版 jar |
+/// | --- | --- | --- |
+/// | 1.6.4 – 1.10 | `install.minecraft`（无 `spec`） | `{ROOT}/minecraft_server.{mc}.jar` |
+/// | 1.12.2 – 1.16.5 | `spec 0`，无 `serverJarPath` | `{ROOT}/minecraft_server.{mc}.jar` |
+/// | 1.17 – 1.20.4 | `spec 1` + `serverJarPath` | `{LIBRARY_DIR}/net/minecraft/server/{mc}/server-{mc}.jar` |
+/// | 1.20.5+ | `spec 1` + `serverJarPath` | `…/server-{mc}-bundled.jar` |
+///
+/// 所以判定只能按 profile 事实走：
+///
+/// 1. 声明了 `serverJarPath` → 展开它（新版都走这条，唯一权威）
+/// 2. `spec < 1`（含无 `spec` 的旧格式）→ `minecraft_server.{mc}.jar`
+/// 3. 其余（spec 1 但漏声明）→ `libraries/…/server-{mc}.jar`
+///
+/// 第 2 步不能用「惯用落点」代替：spec 0 安装器只读根目录，把 jar 放进
+/// `libraries/` 等于没放，安装器仍会自己联网下载——那正是预置要避免的失败。
+///
+/// 模板展开经 [`domain::path`] 校验：安装器来自网络，模板内容不可盲信。
+///
+/// # Errors
+///
+/// 安装器无法下载 / 不是 zip 时返回 [`SourceError`]；读不到 profile 时按
+/// 「未声明」处理，返回惯用落点而不是失败。
+pub(crate) async fn installer_vanilla_jar_relative_path(
+    http: &reqwest::Client,
+    installer: Url,
+    mc: &str,
+) -> Result<PathBuf, SourceError> {
+    // 安装器约 5–9 MB；上限给足但仍设界，避免异常响应把内存吃满
+    const MAX_INSTALLER_BYTES: u64 = 64 * 1024 * 1024;
+    let bytes = http
+        .get(installer)
+        .send()
+        .await
+        .map_err(crate::http::map_transport)?
+        .bytes()
+        .await
+        .map_err(crate::http::map_transport)?;
+    if bytes.len() as u64 > MAX_INSTALLER_BYTES {
+        return Ok(vanilla_jar_relative_path(mc));
+    }
+    Ok(vanilla_jar_path_from_profile(&bytes, mc))
+}
+
+/// 按安装器 profile 决定原版 jar 落点；读不到时退回惯用落点
+fn vanilla_jar_path_from_profile(bytes: &[u8], mc: &str) -> PathBuf {
+    use std::io::Cursor;
+    let legacy = PathBuf::from(format!("minecraft_server.{mc}.jar"));
+    let profile = (|| {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+        let mut file = archive.by_name("install_profile.json").ok()?;
+        let mut raw = String::new();
+        file.read_to_string(&mut raw).ok()?;
+        serde_json::from_str::<serde_json::Value>(&raw).ok()
+    })();
+    let Some(profile) = profile else {
+        return vanilla_jar_relative_path(mc);
+    };
+    // 1. 声明的模板最权威（1.17+）
+    if let Some(template) = profile.get("serverJarPath").and_then(|v| v.as_str())
+        && let Some(path) = expand_installer_template(template, mc)
+    {
+        return path;
+    }
+    // 2. spec 0 / 更早的 legacy 格式只认根目录
+    let legacy_spec = profile
+        .get("spec")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+        < 1;
+    if legacy_spec {
+        return legacy;
+    }
+    // 3. spec 1 却漏声明：用现代安装器的惯用落点
+    vanilla_jar_relative_path(mc)
+}
+
+/// 展开安装器 `install_profile.json` 里的路径模板
+///
+/// 安装器用 `{ROOT}`（服务器目录）、`{LIBRARY_DIR}`（= `libraries`）与
+/// `{MINECRAFT_VERSION}` 三个占位符声明原版 jar 的落点。展开结果必须仍是
+/// 服务器目录内的安全相对路径——模板来自网络，不能直接信任。
+///
+/// # Errors
+///
+/// 含未知占位符、或展开后不是安全相对路径（绝对路径 / `..` / 冒号 …）时
+/// 返回 `None`
+#[must_use]
+pub(crate) fn expand_installer_template(template: &str, mc: &str) -> Option<PathBuf> {
+    let expanded = template
+        .replace("{ROOT}", "")
+        .replace("{LIBRARY_DIR}", "libraries")
+        .replace("{MINECRAFT_VERSION}", mc)
+        // 部分安装器模板带 `{SIDE}`（server / client）+ `server`，预置场景只有 server
+        .replace("{SIDE}", "server");
+    if expanded.contains('{') || expanded.contains('}') {
+        // 未知占位符：宁可放弃预置，也不要把半成品路径拼进服务器目录
+        return None;
+    }
+    let trimmed = expanded.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    // 逐段按跨平台路径规则校验：安装器模板来自网络，`..` / 盘符 / 冒号一律拒绝
+    let mut path = PathBuf::new();
+    for part in trimmed
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+    {
+        if !domain::path::segment_is_safe(part) {
+            return None;
+        }
+        path.push(part);
+    }
+    (!path.as_os_str().is_empty()).then_some(path)
+}
+
+/// 预置原版 jar 的最终落点：安装器声明优先，否则用惯用落点
+#[must_use]
+pub(crate) fn vanilla_jar_path_or_default(mc: &str) -> PathBuf {
+    vanilla_jar_relative_path(mc)
+}
 
 /// URL 处理失败
 ///
@@ -306,18 +480,6 @@ where
     }
 }
 
-/// `Forge` / `NeoForge` 安装器查找原版 server.jar 的固定相对路径
-///
-/// 现代安装器（`Forge` 1.13+、`NeoForge`）都用同一个约定：原版 jar 落在
-/// `libraries/net/minecraft/server/{mc}/server-{mc}.jar`。安装器自身下载失败时，
-/// 来源用此路径告诉 service 在跑安装器前把原版 jar 预置到该处。
-#[must_use]
-pub(crate) fn vanilla_jar_relative_path(mc: &str) -> PathBuf {
-    PathBuf::from(format!(
-        "libraries/net/minecraft/server/{mc}/server-{mc}.jar"
-    ))
-}
-
 /// 解析 sha1 侧车：纯 40 位十六进制
 ///
 /// `Forge` / `NeoForge` / `SpongeVanilla` 都在 JAR 旁给出同名 `.sha1`，内容就是
@@ -533,5 +695,125 @@ mod tests {
         assert_eq!(checksum.algorithm(), ChecksumAlgorithm::Sha256);
         assert!(parse_sha256_hex(&"a".repeat(63)).is_none());
         assert!(parse_sha256_hex(&"z".repeat(64)).is_none());
+    }
+
+    /// 版本串接受单一路径段，但不接受空白
+    ///
+    /// 路径允许内部空格（世界名、模组名），版本串进 URL 与安装器命令行时不行。
+    #[test]
+    fn version_segments_reject_whitespace_but_allow_dashes() {
+        for good in [
+            "1.7.10-10.13.4.1614-1.7.10",
+            "1.21.1-52.0.1",
+            "0.16.10",
+            "21.1.200",
+        ] {
+            assert!(is_safe_path_segment(good), "应接受 {good}");
+        }
+        for bad in [
+            "",
+            "1.21.1 52.0.1",
+            "1.21.1\t52.0.1",
+            "../1.21.1",
+            "1.21.1/52",
+            "1.21.1:52",
+        ] {
+            assert!(!is_safe_path_segment(bad), "应拒绝 {bad:?}");
+        }
+    }
+
+    // —— 安装器原版 jar 落点 ——
+    //
+    // 这些 profile 形态取自真实上游安装器（`forge/minecraftforge/forge`）：
+    // 1.6.4–1.10 只有 `install.minecraft`；1.12.2–1.16.5 是 `spec 0`；
+    // 1.17+ 才有 `serverJarPath`。落点判定必须按 profile 事实走，不能按
+    // 「惯例」猜，否则预置的 jar 不在安装器读取的位置，等于没预置。
+
+    /// 打包一个只含 `install_profile.json` 的安装器 zip
+    fn installer_zip(profile: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut buffer = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buffer));
+            zip.start_file(
+                "install_profile.json",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .expect("entry");
+            zip.write_all(profile.as_bytes()).expect("write");
+            zip.finish().expect("finish");
+        }
+        buffer
+    }
+
+    /// spec 1 + 声明模板：按模板展开（1.17+ 的现代安装器）
+    #[test]
+    fn declared_server_jar_path_wins() {
+        let bytes = installer_zip(
+            r#"{"spec":1,"serverJarPath":"{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}.jar"}"#,
+        );
+        assert_eq!(
+            vanilla_jar_path_from_profile(&bytes, "1.20.1"),
+            PathBuf::from("libraries/net/minecraft/server/1.20.1/server-1.20.1.jar")
+        );
+    }
+
+    /// spec 1 + bundled 文件名：同样按声明走，不套用旧文件名
+    #[test]
+    fn bundled_server_jar_path_is_taken_verbatim() {
+        let bytes = installer_zip(
+            r#"{"spec":1,"serverJarPath":"{LIBRARY_DIR}/net/minecraft/server/{MINECRAFT_VERSION}/server-{MINECRAFT_VERSION}-bundled.jar"}"#,
+        );
+        assert_eq!(
+            vanilla_jar_path_from_profile(&bytes, "1.21.1"),
+            PathBuf::from("libraries/net/minecraft/server/1.21.1/server-1.21.1-bundled.jar")
+        );
+    }
+
+    /// spec 0（1.12.2–1.16.5）：未声明落点，安装器只读根目录
+    ///
+    /// 回归：早期实现一律返回 `libraries/.../server-{mc}.jar`，spec 0 安装器
+    /// 根本不看那里，于是仍然自己联网下载——预置形同虚设。
+    #[test]
+    fn spec_zero_reads_vanilla_jar_from_server_root() {
+        let bytes =
+            installer_zip(r#"{"spec":0,"minecraft":"1.12.2","libraries":[],"processors":[]}"#);
+        assert_eq!(
+            vanilla_jar_path_from_profile(&bytes, "1.12.2"),
+            PathBuf::from("minecraft_server.1.12.2.jar")
+        );
+    }
+
+    /// 更早的 gregtech 风格 profile：没有 `spec`，只有 `install.minecraft`
+    #[test]
+    fn legacy_profile_without_spec_reads_from_server_root() {
+        let bytes = installer_zip(
+            r#"{"install":{"minecraft":"1.7.10","filePath":"forge-1.7.10-10.13.4.1614-1.7.10-universal.jar"},"versionInfo":{}}"#,
+        );
+        assert_eq!(
+            vanilla_jar_path_from_profile(&bytes, "1.7.10"),
+            PathBuf::from("minecraft_server.1.7.10.jar")
+        );
+    }
+
+    /// 读不到 profile：退回惯用落点，不把安装判死
+    #[test]
+    fn unreadable_profile_falls_back_to_conventional_path() {
+        assert_eq!(
+            vanilla_jar_path_from_profile(b"not a zip", "1.21.1"),
+            vanilla_jar_relative_path("1.21.1")
+        );
+    }
+
+    /// 模板里的未知占位符 / 跳出目录的路径一律拒绝
+    #[test]
+    fn template_expansion_rejects_unknown_and_escaping_paths() {
+        assert!(expand_installer_template("{UNKNOWN}/x.jar", "1.21.1").is_none());
+        assert!(expand_installer_template("/{ROOT}/../x.jar", "1.21.1").is_none());
+        assert!(expand_installer_template("{ROOT}/C:/x.jar", "1.21.1").is_none());
+        assert_eq!(
+            expand_installer_template("{ROOT}/minecraft_server.{MINECRAFT_VERSION}.jar", "1.12.2"),
+            Some(PathBuf::from("minecraft_server.1.12.2.jar"))
+        );
     }
 }

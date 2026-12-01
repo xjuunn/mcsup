@@ -18,6 +18,7 @@ use protocol::remote::wire::{
     WireVersion,
 };
 use protocol::remote::{ErrorKind, Request, Response};
+use provider::pinned_jar_source;
 use service::{
     InitOutcome, InstallJarError, InstallerContext, JavaError, LifecycleError, ModBlocked,
     ModBlocker, ModpackError, ModpackInstallOptions, PropsError, ServerInstaller,
@@ -569,7 +570,7 @@ impl Agent {
             Err(err) => return registry_failure(&err),
         };
         let installed = with_dispatch_runtime(|runtime| {
-            runtime.block_on(self.install_core_async(name, version, &variant, progress))
+            runtime.block_on(self.install_core_async(name, version, &variant, None, progress))
         });
         match installed {
             Ok(Ok(item)) => Response::Servers { items: vec![item] },
@@ -616,9 +617,14 @@ impl Agent {
         name: &str,
         version: &str,
         variant: &ServerVariant,
+        loader_pin: Option<&str>,
         progress: &dyn TaskObserver,
     ) -> Result<WireServer, Box<Response>> {
-        let Some(source) = pick_source(&self.core.jar_sources, variant) else {
+        // 整合包清单固定了加载器版本时用它；该变体没有固定版本概念时才退回默认来源
+        let pinned = loader_pin.and_then(|loader_version| {
+            pinned_jar_source(&self.core.jar_sources, variant, loader_version)
+        });
+        let Some(source) = pinned.or_else(|| pick_source(&self.core.jar_sources, variant)) else {
             return Err(Box::new(
                 RemoteFailure::new(
                     ErrorKind::INVALID,
@@ -705,8 +711,9 @@ impl Agent {
                     Err(err) => return registry_failure(&err),
                 };
                 // 先装核心再铺文件：失败留在「已登记」状态，重试入口是 `server install`
+                let pin = prepared.index.loader().map(|(_loader, version)| version);
                 if let Err(response) = self
-                    .install_core_async(name, &minecraft, &variant, progress)
+                    .install_core_async(name, &minecraft, &variant, pin, progress)
                     .await
                 {
                     return *response;

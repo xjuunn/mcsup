@@ -230,6 +230,32 @@ pub(crate) fn source_for(variant: &ServerVariant, lang: Lang) -> Result<Arc<dyn 
     })
 }
 
+/// 变体 → **固定加载器版本**的来源
+///
+/// 整合包清单写明了 loader 版本（如 `{"forge":"10.13.4.1614"}`），装出来的
+/// 核心必须是那个版本，否则模组与之不匹配、启动即崩。CLI 只负责把清单里的
+/// 版本传下来；「该版本如何落到来源的 build 上」由 provider 决定。
+///
+/// 来源从已装配的那一份派生（见 `ServerJarSource::pinned`），因此镜像等注入
+/// 配置照旧生效。该变体没有固定版本概念时退回 [`source_for`]：拿最新 build
+/// 好过直接拒绝安装。
+pub(crate) fn source_for_pinned(
+    variant: &ServerVariant,
+    loader_version: &str,
+    lang: Lang,
+) -> Result<Arc<dyn ServerJarSource>> {
+    let sources = jar_sources()?;
+    if let Some(source) = mcsup::provider::pinned_jar_source(&sources, variant, loader_version) {
+        return Ok(source);
+    }
+    pick_source(variant, &sources).ok_or_else(|| {
+        anyhow!(
+            "{}",
+            unsupported_message(variant, &available_of(&sources), lang)
+        )
+    })
+}
+
 /// 未支持 / 未知变体的统一错误文案（纯逻辑，入口与测试共用）
 pub(crate) fn unsupported_message(
     variant: &ServerVariant,

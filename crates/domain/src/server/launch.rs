@@ -111,6 +111,10 @@ pub fn installer_maven_base(variant: &ServerVariant) -> Option<&'static str> {
 /// 这些版本不写 `user_jvm_args.txt` / 平台参数文件，启动方式是
 /// `java -jar <jar> nogui`；入口 JAR 通常落在服务器目录根部，个别构建同时
 /// 铺到 Maven 坐标下。按「先根部、后坐标」返回第一个确实存在的。
+///
+/// 根部不按 `{artifact}-{build}.jar` 拼名（旧版产物带 `-universal` 等后缀），
+/// 而是用 `is_legacy_entry_name` 扫目录；找到多个时优先文件名里含本 `build`
+/// 的那个，避免升级后残留的旧版本 jar 被拉到前面。
 #[must_use]
 pub fn installer_entry_jar<P: DirProbe + ?Sized>(
     probe: &P,
@@ -119,9 +123,32 @@ pub fn installer_entry_jar<P: DirProbe + ?Sized>(
     dir: &Path,
 ) -> Option<PathBuf> {
     let artifact = installer_artifact_name(variant)?;
-    let root = format!("{artifact}-{build}.jar");
-    if probe.is_file(&dir.join(&root)) {
-        return Some(PathBuf::from(root));
+    if let Some(entries) = probe.list(dir) {
+        let mut candidates: Vec<PathBuf> = entries
+            .into_iter()
+            .filter(|entry| !entry.is_dir)
+            .filter(|entry| {
+                entry
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(is_legacy_entry_name)
+            })
+            .map(|entry| entry.path)
+            .collect();
+        // 含本 build 的优先；同优先级按名字排序，结果不随目录返回顺序变化
+        candidates.sort_by_key(|path| {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default();
+            (!name.contains(build), name.to_owned())
+        });
+        if let Some(path) = candidates.first()
+            && let Ok(relative) = path.strip_prefix(dir)
+        {
+            return Some(relative.to_path_buf());
+        }
     }
     let base = installer_maven_base(variant)?;
     let maven = format!("{base}/{build}/{artifact}-{build}.jar");
@@ -173,13 +200,27 @@ pub fn find_installer_entry_jar<P: DirProbe + ?Sized>(probe: &P, dir: &Path) -> 
     None
 }
 
-/// 旧版入口 JAR 的文件名：`forge-<build>.jar` / `neoforge-<build>.jar`
+/// 旧版安装器释放的可执行入口 JAR 的文件名
+///
+/// 各版本的产物名互不相同，**没有一个可以推导出来的统一格式**：
+///
+/// - 1.6.4：`minecraftforge-universal-1.6.4-9.11.1.965-v164-pregradle.jar`
+/// - 1.7.10：`forge-1.7.10-10.13.4.1614-1.7.10-universal.jar`
+/// - 1.12.2：`forge-1.12.2-14.23.5.2864.jar`
+/// - 1.16.5：`forge-1.16.5-36.2.39.jar`
+///
+/// 因此这里只认「安装器释放的 jar」这个可验证的特征：`forge` / `neoforge` /
+/// `minecraftforge` 前缀 + `.jar` 后缀，且不是安装器本体、不是隐藏文件。
+/// 不匹配 `{artifact}-{build}.jar` 这类自造格式——上游从不保证它成立。
 fn is_legacy_entry_name(name: &str) -> bool {
     Path::new(name)
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("jar"))
-        && (name.starts_with("forge-") || name.starts_with("neoforge-"))
+        && (name.starts_with("forge-")
+            || name.starts_with("neoforge-")
+            || name.starts_with("minecraftforge-"))
         && !name.starts_with('.')
+        && !name.ends_with("-installer.jar")
 }
 
 /// 安装器产物的 artifact 前缀：`forge-{build}.jar` / `neoforge-{build}.jar`
@@ -541,7 +582,9 @@ mod tests {
     fn legacy_entry_jar_prefers_server_dir_root() {
         let dir = Path::new("/srv/mc");
         let build = "1.12.2-14.23.5.2859";
-        let probe = FakeProbe::default().file(dir.join(format!("forge-{build}.jar")));
+        let probe = FakeProbe::default()
+            .dir(dir.to_path_buf())
+            .file(dir.join(format!("forge-{build}.jar")));
 
         assert_eq!(
             installer_entry_jar(&probe, &ServerVariant::Forge, build, dir),
@@ -591,5 +634,71 @@ mod tests {
                 "libraries/net/minecraftforge/forge/1.12.2-14.23.5.2859/forge-1.12.2-14.23.5.2859.jar"
             ))
         );
+    }
+
+    /// 真实安装器释放的入口名都能被识别（没有一个统一推导格式）
+    ///
+    /// 回归：旧实现只认 `{artifact}-{build}.jar`，1.7.10 的
+    /// `forge-…-1.7.10-universal.jar` 与 1.6.4 的
+    /// `minecraftforge-universal-…-pregradle.jar` 全被漏掉，安装成功后报
+    /// 「找不到启动参数文件或入口 JAR」。
+    #[test]
+    fn legacy_entry_names_cover_every_real_installer_output() {
+        for (build, file) in [
+            (
+                "1.6.4-9.11.1.965",
+                "minecraftforge-universal-1.6.4-9.11.1.965-v164-pregradle.jar",
+            ),
+            (
+                "1.7.10-10.13.4.1614-1.7.10",
+                "forge-1.7.10-10.13.4.1614-1.7.10-universal.jar",
+            ),
+            ("1.12.2-14.23.5.2864", "forge-1.12.2-14.23.5.2864.jar"),
+            ("1.16.5-36.2.39", "forge-1.16.5-36.2.39.jar"),
+            ("1.21.1-52.0.1", "forge-1.21.1-52.0.1-shim.jar"),
+        ] {
+            let dir = Path::new("/srv/mc");
+            let probe = FakeProbe::default()
+                .dir(dir.to_path_buf())
+                .file(dir.join(file));
+            assert_eq!(
+                installer_entry_jar(&probe, &ServerVariant::Forge, build, dir),
+                Some(PathBuf::from(file)),
+                "{file} 应被识别为入口 JAR"
+            );
+        }
+    }
+
+    /// 升级后残留多个 jar 时，优先本 build；不会把旧版本拉起来
+    #[test]
+    fn legacy_entry_jar_prefers_current_build_among_leftovers() {
+        let dir = Path::new("/srv/mc");
+        let probe = FakeProbe::default()
+            .dir(dir.to_path_buf())
+            .file(dir.join("forge-1.7.10-10.13.4.1566-1.7.10-universal.jar"))
+            .file(dir.join("forge-1.7.10-10.13.4.1614-1.7.10-universal.jar"));
+
+        assert_eq!(
+            installer_entry_jar(
+                &probe,
+                &ServerVariant::Forge,
+                "1.7.10-10.13.4.1614-1.7.10",
+                dir
+            ),
+            Some(PathBuf::from(
+                "forge-1.7.10-10.13.4.1614-1.7.10-universal.jar"
+            ))
+        );
+    }
+
+    /// 安装器本体不是入口；隐藏文件也不算
+    #[test]
+    fn installer_jar_and_hidden_files_are_not_entries() {
+        let dir = Path::new("/srv/mc");
+        let probe = FakeProbe::default()
+            .dir(dir.to_path_buf())
+            .file(dir.join(".forge-installer.jar"))
+            .file(dir.join("forge-1.21.1-52.0.1-installer.jar"));
+        assert_eq!(find_installer_entry_jar(&probe, dir), None);
     }
 }

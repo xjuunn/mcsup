@@ -10,6 +10,7 @@ use domain::java::JavaMajor;
 use domain::server::variant::ServerVariant;
 use domain::server::version::VersionId;
 use port::{ScannedJava, StopOutcome, SupervisorStartOutcome, SupervisorStatus};
+use provider::pinned_jar_source;
 use service::{
     InstalledServerJar, ModpackApplied, ModpackInstallOptions, ModpackPrepared, ServerRemoveOutcome,
 };
@@ -614,7 +615,12 @@ impl Servers<'_> {
         }
 
         // 来源先查：未知变体不该留下一个装不了核心的空目录
-        let core_spec = CoreSpec::new(self.core, &variant, &core_version)?;
+        let loader_pin = prepared
+            .as_ref()
+            .and_then(|pack| pack.index.loader())
+            .map(|(_loader, version)| version.to_owned());
+        let core_spec =
+            CoreSpec::pinned(self.core, &variant, &core_version, loader_pin.as_deref())?;
 
         let workspace = match &resolved.workspace_dir {
             Some(dir) => {
@@ -707,7 +713,8 @@ impl Servers<'_> {
         // 清单决定加载器核心：先装核心（此步同时写回 MC 版本元数据），再布置
         let variant = prepared.require_loader()?;
         let core_version = VersionId::new(prepared.minecraft_version()?);
-        CoreSpec::new(self.core, &variant, &core_version)?
+        let loader_pin = prepared.index.loader().map(|(_loader, version)| version);
+        CoreSpec::pinned(self.core, &variant, &core_version, loader_pin)?
             .install(name, &options.run)
             .await?;
 
@@ -869,6 +876,31 @@ impl<'a> CoreSpec<'a> {
             .ok_or_else(|| KitError::UnsupportedVariant {
                 variant: variant.as_str().to_owned(),
             })?;
+        Ok(Self {
+            core,
+            source,
+            version: version.clone(),
+            needs_installer: variant.needs_installer(),
+        })
+    }
+
+    /// 同上，但加载器版本由调用方固定（整合包清单声明）
+    ///
+    /// 清单给的加载器版本必须落到核心里：装一个「最新 forge」而清单要的是
+    /// 1.7.10 的某个 build，模组与之不匹配时会直接启动失败。
+    /// 来源没有固定版本概念（原版等）时退回 [`Self::new`] 的默认口径。
+    fn pinned(
+        core: &'a crate::bootstrap::Mcsup,
+        variant: &ServerVariant,
+        version: &VersionId,
+        loader_version: Option<&str>,
+    ) -> Result<Self, KitError> {
+        let Some(loader_version) = loader_version else {
+            return Self::new(core, variant, version);
+        };
+        let Some(source) = pinned_jar_source(&core.jar_sources, variant, loader_version) else {
+            return Self::new(core, variant, version);
+        };
         Ok(Self {
             core,
             source,

@@ -31,6 +31,7 @@ use port::{ResolvedArtifact, ServerJarSource, SourceError};
 use reqwest::Client;
 use serde::de::DeserializeOwned;
 use std::fmt;
+use std::sync::Arc;
 use url::Url;
 
 use super::manifest::{GameVersion, InstallerVersion, LoaderVersion};
@@ -66,6 +67,7 @@ pub enum Picks {
 /// [`FabricSource::builder`] 改 `base_url`，自定义版本策略改 `picks`。
 ///
 /// [`FabricSource::new`] 是唯一的出厂路径，CLI 与库侧组合根都用它。
+#[derive(Clone)]
 pub struct FabricSource {
     http: Client,
     /// Meta 根地址（不带尾斜杠），官方或镜像
@@ -100,6 +102,21 @@ impl FabricSource {
         FabricSourceBuilder::default()
     }
 
+    /// 克隆本实例，只把版本策略换成「固定 loader」
+    ///
+    /// 安装器留空，由 [`Self::pick_versions`] 在解析期补官方最新稳定版：构造
+    /// 期仍然不打网络。语义同 [`ForgeSource::pinned_clone`]。
+    #[must_use]
+    pub(crate) fn pinned_clone(&self, loader_version: &str) -> Self {
+        Self {
+            picks: Picks::Fixed {
+                loader: loader_version.to_owned(),
+                installer: String::new(),
+            },
+            ..self.clone()
+        }
+    }
+
     async fn get<T>(&self, url: &str, not_found: Option<VersionId>) -> Result<T, SourceError>
     where
         T: DeserializeOwned,
@@ -124,6 +141,11 @@ impl ServerJarSource for FabricSource {
 
     fn name(&self) -> &'static str {
         "fabric"
+    }
+
+    /// 固定 loader：安装器留空，由本来源在解析期补官方最新稳定版
+    fn pinned(&self, loader_version: &str) -> Option<Arc<dyn ServerJarSource>> {
+        Some(Arc::new(self.pinned_clone(loader_version)))
     }
 
     async fn versions(&self) -> Result<Vec<ServerVersion>, SourceError> {
@@ -176,12 +198,31 @@ impl FabricSource {
 
     /// 按 [`Picks`] 选出 loader 与安装器版本
     ///
-    /// `Fixed` 直接透传：上游对不存在的 loader / installer 会回 `400` 并附
-    /// `Unable to find valid version for ...`，该说明由 [`SourceError::Upstream`]
-    /// 保留下来，比本地再拉一遍列表更准确，也省掉两次请求。
+    /// `Fixed` 不做「是否在列表里」的校验：上游对不存在的 loader / installer
+    /// 会回 `400` 并附 `Unable to find valid version for ...`，该说明由
+    /// [`SourceError::Upstream`] 保留下来，比本地再拉一遍列表更准确。
+    ///
+    /// 但**形状**必须在拼 URL 前校验：两个版本号都会进入
+    /// `/v2/versions/loader/{game}/{loader}/{installer}/server/jar` 的路径段，
+    /// 含 `../`、分隔符或空白时能跳出预期目录，且一定会拼出一个上游不存在的地址。
+    ///
+    /// `installer` 为空表示「只钉死 loader，安装器取官方最新稳定版」：整合包
+    /// 清单只声明 loader 版本，安装器版本并不属于清单语义；这里在解析期补出
+    /// 稳定值，既让 loader 真正被固定，又不把联网塞进来源构造。
     async fn pick_versions(&self, game: &str) -> Result<(String, String), SourceError> {
         if let Picks::Fixed { loader, installer } = &self.picks {
-            return Ok((loader.clone(), installer.clone()));
+            crate::shared::require_safe_segment("fabric loader version", loader)?;
+            if !installer.is_empty() {
+                crate::shared::require_safe_segment("fabric installer version", installer)?;
+                // 两个都给了就不用列表：上游对不存在的组合会回 400 并附原因
+                return Ok((loader.clone(), installer.clone()));
+            }
+            // 只钉死 loader：安装器取官方最新稳定版
+            let url = format!("{}/v2/versions/installer", self.base_url);
+            let installers: Vec<InstallerVersion> = self.get(&url, None).await?;
+            let picked = select_versions(&self.picks, &[], &installers)
+                .ok_or_else(|| SourceError::NotFound(VersionId::new(game)))?;
+            return Ok(picked);
         }
         let loaders: Vec<LoaderVersion> = self
             .get(&format!("{}/v2/versions/loader", self.base_url), None)
@@ -196,15 +237,20 @@ impl FabricSource {
 
 /// 按 [`Picks`] 选出 loader 与安装器版本，`LatestStable` 无稳定版时返回 `None`
 ///
-/// 纯函数：不碰网络，便于覆盖「没有稳定版」这类分支。
+/// 纯函数：不碰网络，便于覆盖「没有稳定版」这类分支。`Fixed` 分支只处理
+/// 「安装器留空」的情形——此时 loader 原样保留，安装器按稳定版补出；两者都
+/// 给定时 `pick_versions` 已提前返回，不走到这里。
 fn select_versions(
     picks: &Picks,
     loaders: &[LoaderVersion],
     installers: &[InstallerVersion],
 ) -> Option<(String, String)> {
     match picks {
-        // 不会走到：`Fixed` 在 `pick_versions` 里已提前返回
-        Picks::Fixed { loader, installer } => Some((loader.clone(), installer.clone())),
+        Picks::Fixed { loader, .. } => {
+            let loader = (!loader.is_empty()).then(|| loader.clone())?;
+            let installer = pick_stable(installers.iter().map(|v| (v.version.as_str(), v.stable)))?;
+            Some((loader, installer))
+        }
         Picks::LatestStable => {
             let loader = pick_stable(loaders.iter().map(|v| (v.version.as_str(), v.stable)))?;
             let installer = pick_stable(installers.iter().map(|v| (v.version.as_str(), v.stable)))?;
@@ -463,7 +509,7 @@ mod tests {
         );
     }
 
-    /// 固定 loader / installer：直接透传，不再拉列表校验
+    /// 固定 loader / installer：不拉列表，但形状必须在拼 URL 前校验
     ///
     /// 上游对不存在的组合回 `400` + `Unable to find valid version for ...`，
     /// 由 `SourceError::Upstream` 带出，比本地多拉两次列表更准确
@@ -477,11 +523,62 @@ mod tests {
             .base_url("https://example.invalid/fabric-meta")
             .build()
             .expect("fabric source");
-        // 不存在的 loader / installer 也必须原样返回：不联网、不校验
+        // 不存在的 loader / installer 原样返回：不联网、不校验存在性
         assert_eq!(
             source.pick_versions("1.21.1").await.expect("透传"),
             ("9.9.9".to_owned(), "8.8.8".to_owned())
         );
+    }
+
+    /// 只钉死 loader 时，安装器版本由来源在解析期补官方最新稳定版
+    ///
+    /// 回归：整合包清单只声明 loader 版本，此前该固定值被整体丢弃（退回
+    /// 「最新 loader」），装出来的核心与清单不符。
+    #[tokio::test]
+    async fn empty_installer_resolves_to_latest_stable() {
+        let installers = installers();
+        let expected = pick_stable(installers.iter().map(|v| (v.version.as_str(), v.stable)))
+            .expect("有稳定安装器");
+        let source = FabricSource::builder()
+            .picks(Picks::Fixed {
+                loader: "0.16.10".to_owned(),
+                installer: String::new(),
+            })
+            .base_url("https://example.invalid/fabric-meta")
+            .build()
+            .expect("fabric source");
+        // 纯函数口径：与来源内使用的挑选规则一致（不联网断言）
+        assert_eq!(
+            select_versions(&source.picks, &loaders(), &installers),
+            Some(("0.16.10".to_owned(), expected.clone())),
+            "固定 loader 必须原样保留"
+        );
+    }
+
+    /// 形状不安全的 loader / installer 在拼 URL 前被拒（调用方级错误）
+    #[tokio::test]
+    async fn unsafe_fixed_versions_are_rejected_before_url_building() {
+        for (loader, installer) in [
+            ("../evil", "1.0.1"),
+            ("0.16.10", "../../evil"),
+            ("0.16.10 x", "1.0.1"),
+            ("", "1.0.1"),
+            ("0.16.10", "1.0.1:2"),
+        ] {
+            let source = FabricSource::builder()
+                .picks(Picks::Fixed {
+                    loader: loader.to_owned(),
+                    installer: installer.to_owned(),
+                })
+                .base_url("https://example.invalid/fabric-meta")
+                .build()
+                .expect("fabric source");
+            let err = source.pick_versions("1.21.1").await.expect_err("应拒绝");
+            assert!(
+                matches!(err, SourceError::UnknownArtifact { .. }),
+                "{loader:?}/{installer:?} → {err:?}"
+            );
+        }
     }
 
     /// 默认策略选最新稳定 loader + 最新稳定 installer

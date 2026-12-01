@@ -38,6 +38,8 @@ use port::{ResolvedArtifact, ServerJarSource, SourceError};
 use reqwest::Client;
 use serde::de::DeserializeOwned;
 use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
 use url::Url;
 
 use super::manifest::{ForgeBuild, MavenMetadata, Promotions};
@@ -74,6 +76,7 @@ pub enum Picks {
 /// `picks`。
 ///
 /// [`ForgeSource::new`] 是唯一的出厂路径，CLI 与库侧组合根都用它。
+#[derive(Clone)]
 pub struct ForgeSource {
     http: Client,
     /// Maven 根地址（installer 与 `.sha1`），官方或镜像，不带尾斜杠
@@ -109,6 +112,21 @@ impl ForgeSource {
     #[must_use]
     pub fn builder() -> ForgeSourceBuilder {
         ForgeSourceBuilder::default()
+    }
+
+    /// 克隆本实例，只把版本策略换成「固定 build」
+    ///
+    /// 镜像地址与 HTTP 客户端原样带过来——固定版本只改「选哪个 build」，不改
+    /// 「从哪里取」。`Client` 本身可克隆，因此这里不需要重建连接池，也就不存在
+    /// 「重建失败」这种需要退回默认口径的分支。
+    #[must_use]
+    pub(crate) fn pinned_clone(&self, loader_version: &str) -> Self {
+        Self {
+            picks: Picks::Fixed {
+                build: loader_version.to_owned(),
+            },
+            ..self.clone()
+        }
     }
 
     async fn get<T>(&self, url: &str, not_found: Option<VersionId>) -> Result<T, SourceError>
@@ -159,48 +177,45 @@ impl ForgeSource {
         self.get(&self.metadata_url(), None).await
     }
 
-    /// 把版本标识（含 `latest` 别名）解析为具体 MC 版本
-    ///
-    /// 与 Fabric 不同，Forge 的 `maven-metadata.json` 没有 stable 标记：
-    /// Forge 只发布正式 MC 版本对应的 build，快照 MC 没有 Forge 支持。
-    /// 因此 `latest` 取列表中**排序最后**的 MC 版本（`BTreeMap` 字典序）；
-    /// `latest-snapshot` 不参与解析，会被如实报成「该版本没有 Forge」。
-    ///
-    /// 上游对不存在的 MC 版本会回 404；这里先对列表做存在性检查，把
-    /// 「版本不存在」如实报成 [`SourceError::NotFound`]。
-    async fn resolve_mc(&self, version: &VersionId) -> Result<String, SourceError> {
-        let metadata = self.metadata().await?;
-        resolve_mc_id(version.as_str(), &metadata)
-            .ok_or_else(|| SourceError::NotFound(version.clone()))
-    }
-
     /// 在某个 MC 版本下选出 build 串
     ///
-    /// `Picks::Fixed` 只认「形如 `{mc}-{forge}` 且 `mc` 就是请求的版本」：
-    /// 注入串同样会被拼进 URL 与文件名，不能只信调用方。
-    async fn pick_build(&self, mc: &str) -> Result<String, SourceError> {
+    /// `Picks::Fixed` 的取值来自调用方（整合包清单、第三方宿主），可能是**短版本**
+    /// （`10.13.4.1614`，`promotions_slim.json` 的口径），也可能是完整 build 串。
+    /// 无论哪种，都必须在**该 MC 的上游列表里解析出唯一一项**才可用：build 串会
+    /// 拼进 URL 与文件名，直接透传调用方串等于跳过所有校验。
+    async fn pick_build(&self, mc: &str, metadata: &MavenMetadata) -> Result<String, SourceError> {
         if let Picks::Fixed { build } = &self.picks {
-            let forge_build = ForgeBuild { full: build };
-            let consistent = forge_build.is_valid()
-                && build
-                    .split_once('-')
-                    .is_some_and(|(build_mc, _)| build_mc == mc);
-            if !consistent {
-                return Err(SourceError::Decode(Box::new(std::io::Error::other(
-                    format!("fixed forge build `{build}` does not belong to Minecraft `{mc}`"),
-                ))));
-            }
-            return Ok(build.clone());
+            return match_build(mc, metadata, build).ok_or_else(|| SourceError::UnknownArtifact {
+                message: fixed_build_message(mc, metadata, build),
+            });
         }
-        let metadata = self.metadata().await?;
         // 官方推荐优先；拿不到推荐时不额外请求 promotions，直接用末项
         let promoted = match self.get::<Promotions>(&self.promotions_url(), None).await {
-            Ok(promotions) => promotions.preferred(mc),
+            Ok(promotions) => promotions.preferred(mc).map(str::to_owned),
             // 推荐表是加速项而非必需项：拉不到就退回末项，不让安装失败
             Err(_) => None,
         };
-        select_build(mc, &metadata, promoted.as_deref())
+        select_build(mc, metadata, promoted.as_deref())
             .ok_or_else(|| SourceError::NotFound(VersionId::new(mc)))
+    }
+
+    /// 原版 jar 的预置落点：按安装器自己的 profile 判定
+    ///
+    /// 读安装器需要多下一次约 9MB 的包，故只在「确实要跑安装器」的
+    /// [`Self::artifact`] 里调用；读不到 profile 时退回惯用落点，不让预置本身
+    /// 成为失败点（安装器会自己下载，只是慢且可能失败）。
+    async fn installer_vanilla_jar_path(&self, mc: &str, installer: Url) -> PathBuf {
+        match crate::shared::installer_vanilla_jar_relative_path(&self.http, installer, mc).await {
+            Ok(path) => path,
+            Err(err) => {
+                tracing::debug!(
+                    mc,
+                    error = %err,
+                    "cannot read installer profile; falling back to default vanilla jar path"
+                );
+                crate::shared::vanilla_jar_path_or_default(mc)
+            }
+        }
     }
 
     /// 读取某 build 的 SHA1 与大小
@@ -216,20 +231,6 @@ impl ForgeSource {
             ))))
         })
     }
-
-    /// 解析版本 → 具体 build 串（含 `Picks` 口径）
-    ///
-    /// 版本 → MC 版本 → build 是一条有校验的链，集中在这里避免调用方各拼一次。
-    async fn resolve_build(&self, version: &VersionId) -> Result<String, SourceError> {
-        let mc = self.resolve_mc(version).await?;
-        let build = self.pick_build(&mc).await?;
-        if !(ForgeBuild { full: &build }).is_valid() {
-            return Err(SourceError::Decode(Box::new(std::io::Error::other(
-                format!("invalid forge build `{build}`"),
-            ))));
-        }
-        Ok(build)
-    }
 }
 
 #[async_trait]
@@ -240,6 +241,11 @@ impl ServerJarSource for ForgeSource {
 
     fn name(&self) -> &'static str {
         "forge"
+    }
+
+    /// 固定 build：沿用本实例的镜像与客户端，只换版本策略
+    fn pinned(&self, loader_version: &str) -> Option<Arc<dyn ServerJarSource>> {
+        Some(Arc::new(self.pinned_clone(loader_version)))
     }
 
     async fn versions(&self) -> Result<Vec<ServerVersion>, SourceError> {
@@ -254,8 +260,18 @@ impl ServerJarSource for ForgeSource {
     }
 
     async fn artifact(&self, version: &VersionId) -> Result<ResolvedArtifact, SourceError> {
-        let build = self.resolve_build(version).await?;
+        // MC 版本由请求标识解析：build 串本身不能再按「第一段是 MC」拆
+        // （`1.7.10_pre4-…`、`1.9-…-1.9.0` 都拆不出请求的 MC 版本）。
+        let metadata = self.metadata().await?;
+        let mc = resolve_mc_id(version.as_str(), &metadata)
+            .ok_or_else(|| SourceError::NotFound(version.clone()))?;
+        let build = self.pick_build(&mc, &metadata).await?;
         let forge_build = ForgeBuild { full: &build };
+        if !forge_build.is_valid() {
+            return Err(SourceError::UnknownArtifact {
+                message: format!("invalid forge build `{build}`: not a safe path segment"),
+            });
+        }
         let location = parse_https_url(&self.installer_url(&forge_build))?;
         let checksum = self.fetch_checksum(&forge_build).await?;
         // 大小：`.sha1` 侧车不含大小，单独发 HEAD 取。取不到就按「未声明」
@@ -266,15 +282,18 @@ impl ServerJarSource for ForgeSource {
             .flatten()
             .unwrap_or(0);
         // Forge 的元数据不声明 Java 要求，按 MC 版本推算，避免启动时挑错 JVM
-        let mc = build.split_once('-').map_or(build.as_str(), |(mc, _)| mc);
-        let java_major = domain::server::version::required_java_major(mc);
-        // Forge 安装器会自行联网下载同一份原版 server.jar（单连接、无重试，网络
-        // 抖动让 TLS 握手超时后安装器失败）。这里把原版 jar 的下载信息一并解析，
+        let java_major = domain::server::version::required_java_major(&mc);
+        // 安装器会自行联网下载同一份原版 server.jar（单连接、无重试，网络抖动
+        // 让 TLS 握手超时后安装器失败）。这里把原版 jar 的下载信息一并解析，
         // 交给 service 用自己的多段重试下载器在跑安装器前预置。
+        //
+        // 落点由安装器自己的 `install_profile.json` 声明：各个年代的安装器读法
+        // 不同（1.6.4/1.7.10 读根目录的 `minecraft_server.{mc}.jar`，1.12.2 起
+        // 读 `libraries/...` 下带 sha1 的文件名），猜文件名必然踩空。
         let vanilla_jar = crate::mojang::vanilla_server_jar(
             &self.http,
-            mc,
-            crate::shared::vanilla_jar_relative_path(mc),
+            &mc,
+            self.installer_vanilla_jar_path(&mc, location.clone()).await,
         )
         .await?;
         Ok(ResolvedArtifact {
@@ -297,6 +316,9 @@ impl ServerJarSource for ForgeSource {
 ///
 /// - `latest`：取 `BTreeMap` 排序最后的 MC 版本（最新正式版）
 /// - 字面版本：必须出现在列表里，否则 `None`（上层报 `NotFound`）
+/// - 字面版本带多余的 `.0`（`1.9.0` / `1.10.0`）：上游 key 是 `1.9` / `1.10`，
+///   归一后命中同样算数。整合包清单与用户常用 `x.y.0` 写法，若因此报「没有这个
+///   版本」会让人以为 Forge 不支持该 MC
 ///
 /// `latest-snapshot` 刻意**不**等同于 `latest`：Forge 只为正式版发布 build，
 /// 快照版没有对应产物。把两者混同会让用户以为在跑快照版，实际拿到正式版；
@@ -304,7 +326,14 @@ impl ServerJarSource for ForgeSource {
 fn resolve_mc_id(raw: &str, metadata: &MavenMetadata) -> Option<String> {
     match raw {
         "latest" => latest_mc(metadata),
-        other => metadata.contains_key(other).then(|| other.to_owned()),
+        other => {
+            if metadata.contains_key(other) {
+                return Some(other.to_owned());
+            }
+            // `x.y.0` → `x.y`；只做这一种收敛，其余形状不猜
+            let trimmed = other.strip_suffix(".0")?;
+            metadata.contains_key(trimmed).then(|| trimmed.to_owned())
+        }
     }
 }
 
@@ -328,18 +357,86 @@ fn latest_mc(metadata: &MavenMetadata) -> Option<String> {
         .map(|version| version.id.as_str().to_owned())
 }
 
-/// 在某 MC 版本下选 build：推荐值须存在于该 MC 的列表里，否则退回末项
+/// 在某 MC 版本下选 build：推荐值须能在该 MC 的列表里解析出唯一一项，否则退回末项
 ///
 /// 末项是该 MC 下最新 build（`maven-metadata.json` 的「旧在前」顺序）。
 fn select_build(mc: &str, metadata: &MavenMetadata, promoted: Option<&str>) -> Option<String> {
     let builds = metadata.get(mc)?;
-    // 推荐值可能存在，但不是该 MC 的合法 build（上游偶有串版本号）：校验后采用
+    // 推荐值可能缺失或对不上（上游偶有串版本号）：解析不出就退回末项
     if let Some(promoted) = promoted
-        && builds.iter().any(|b| b == promoted)
+        && let Some(build) = match_build(mc, metadata, promoted)
     {
-        return Some(promoted.to_owned());
+        return Some(build);
     }
     builds.last().cloned()
+}
+
+/// `Picks::Fixed` 解析失败时的说明：带上该 MC 最近的几项，用户能直接看出该填什么
+///
+/// 返回的串随 [`SourceError::UnknownArtifact`] 直接展示，因此要写清「谁不在、
+/// 该去哪看」，而不是只丢一句 invalid。
+fn fixed_build_message(mc: &str, metadata: &MavenMetadata, fixed: &str) -> String {
+    let tail: Vec<&str> = metadata
+        .get(mc)
+        .map(|builds| builds.iter().rev().take(3).map(String::as_str).collect())
+        .unwrap_or_default();
+    if tail.is_empty() {
+        format!("no forge build listed for Minecraft `{mc}`, cannot resolve `{fixed}`")
+    } else {
+        format!(
+            "forge build `{fixed}` is not listed for Minecraft `{mc}` (recent: {})",
+            tail.join(", ")
+        )
+    }
+}
+
+/// 把一个 forge 版本标识落到某 MC 上游列表里的**唯一一项**
+///
+/// 这是 Forge 版本口径的唯一定义。上游 `maven-metadata.json` 是判断「存在哪个
+/// build」的唯一事实来源，本函数只做匹配，不自己拼标识：
+///
+/// - **精确命中**：标识本身就是完整 build 串（`1.7.10-10.13.4.1614-1.7.10`、
+///   `1.21.1-52.0.1`）。
+/// - **前缀命中**：标识是短版本（`52.0.1`，`promotions_slim.json` 与整合包清单
+///   的口径），唯一命中 `{mc}-{短版本}` 或 `{mc}-{短版本}-{后缀}`。旧版 Forge 的
+///   build 末尾带一段后缀（`1.7.10-10.13.4.1614-1.7.10`、`1.9-…-1.9.0`、
+///   `1.7.2-…-mc172`），只靠前缀比较才不会漏。
+///
+/// 「唯一」是硬条件：同一个短版本若命中多项，说明无法确定该装哪个，宁可报错
+/// 也不猜——猜错的结果是装出一个启动参数对不上的服务端。
+///
+/// 返回值直接取自上游列表，因此天生满足 [`ForgeBuild::is_valid`] 之外的所有
+/// 路径安全要求；调用方仍可在拼 URL 前再校验一次。
+fn match_build(mc: &str, metadata: &MavenMetadata, wanted: &str) -> Option<String> {
+    let builds = metadata.get(mc)?;
+    let wanted = wanted.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    // 1. 精确命中：调用方给的就是列表原文
+    if builds.iter().any(|build| build == wanted) {
+        return Some(wanted.to_owned());
+    }
+    // 2. 短版本 → `{mc}-{短版本}` 前缀，唯一才算命中
+    let prefix = format!("{mc}-{wanted}-");
+    let exact = format!("{mc}-{wanted}");
+    let mut hit: Option<&String> = None;
+    for build in builds {
+        let matches = *build == exact || build.starts_with(&prefix);
+        if !matches {
+            continue;
+        }
+        if hit.is_some() {
+            // 有歧义：不猜
+            return None;
+        }
+        hit = Some(build);
+    }
+    hit.map(|build| {
+        let build = build.clone();
+        debug_assert!((ForgeBuild { full: &build }).is_valid());
+        build
+    })
 }
 
 /// 一条上游记录 → 领域版本
@@ -488,6 +585,25 @@ mod tests {
         serde_json::from_str(PROMOTIONS).expect("forge_promotions_slim fixture")
     }
 
+    /// 固定 build 沿用原实例的镜像地址，不能退回官方
+    ///
+    /// 回归：曾在装配层按变体新造来源，宿主注入的镜像与自定义配置被丢弃，
+    /// 固定版本安装就悄悄走了官方地址。
+    #[test]
+    fn pinned_clone_keeps_injected_mirrors() {
+        let source = ForgeSource::builder()
+            .maven_base("https://mirror.invalid/maven")
+            .files_base("https://mirror.invalid/files")
+            .build()
+            .expect("forge source");
+        let pinned = source.pinned_clone("1.7.10-10.13.4.1614-1.7.10");
+        let debug = format!("{pinned:?}");
+        assert!(debug.contains("https://mirror.invalid/maven"), "{debug}");
+        assert!(debug.contains("https://mirror.invalid/files"), "{debug}");
+        assert!(debug.contains("10.13.4.1614"), "{debug}");
+        assert!(matches!(pinned.picks, Picks::Fixed { .. }));
+    }
+
     /// 能力查询：Forge 来源声明 forge 变体
     #[test]
     fn declares_forge_variant() {
@@ -586,22 +702,35 @@ mod tests {
         assert_eq!(resolve_mc_id("latest-snapshot", &meta), None);
     }
 
-    /// 选中推荐 build：推荐值须存在于该 MC 列表
+    /// 清单 / 用户写 `x.y.0` 时归一到上游 key（`1.9.0` → `1.9`）
+    ///
+    /// 只归一「值恰好等于 0 的补位」，不猜其它形状：`1.9` 存在就直接命中，
+    /// `1.99.0` 不存在则如实返回 `None`。
+    #[test]
+    fn trailing_zero_patch_maps_to_upstream_key() {
+        let meta = metadata();
+        assert_eq!(resolve_mc_id("1.9.0", &meta).as_deref(), Some("1.9"));
+        assert_eq!(resolve_mc_id("1.10.0", &meta).as_deref(), Some("1.10"));
+        assert_eq!(resolve_mc_id("1.9.4", &meta).as_deref(), Some("1.9.4"));
+        assert_eq!(resolve_mc_id("1.99.0", &meta), None);
+    }
+
+    /// 选中推荐 build：推荐值是短版本，要在列表里落到完整串
     #[test]
     fn select_build_uses_promotion_when_present() {
         let meta = metadata();
-        let promoted = promotions().preferred("1.21.1");
+        let promoted = promotions().preferred("1.21.1").map(str::to_owned);
         let picked = select_build("1.21.1", &meta, promoted.as_deref()).expect("build");
-        assert_eq!(picked, promoted.expect("有推荐"));
-        // 推荐值应为完整串且在该 MC 的列表里
+        // 推荐值不是列表原文（短版本），必须落到 `{mc}-{short}` 那一项
         assert!(meta.get("1.21.1").expect("有").contains(&picked));
+        assert!(picked.starts_with("1.21.1-52.1.20"), "实际取到 {picked}");
     }
 
     /// 推荐值不在列表里时退回末项（末项是最新 build）
     #[test]
     fn select_build_falls_back_to_last_when_promotion_missing() {
         let meta = metadata();
-        let picked = select_build("1.21.1", &meta, Some("1.21.1-0.0.0")).expect("build");
+        let picked = select_build("1.21.1", &meta, Some("0.0.0")).expect("build");
         let builds = meta.get("1.21.1").expect("有 1.21.1");
         assert_eq!(Some(&picked), builds.last());
     }
@@ -731,18 +860,165 @@ mod tests {
         );
     }
 
-    /// 非法 build 串在解析阶段被拒（防止把坏串拼进 URL）
+    /// 用真实上游 fixture 验证：每个 MC 的推荐短版本都能落到列表里的某一项
+    ///
+    /// 回归：旧实现在 `promotions_slim` 的短版本上拼 `{mc}-{forge}` 再精确相等
+    /// 比较，10 个 legacy 推荐项全部落空；同时 7 个 build 过不了形状校验。
     #[test]
-    fn invalid_fixed_build_is_rejected_without_network() {
-        let source = ForgeSource::builder()
-            .picks(Picks::Fixed {
-                build: "no-dash".to_owned(),
-            })
-            .build()
-            .expect("forge source");
-        // "no-dash" 含 `-`，属合法形状；这里用缺 `-` 的串验证形状校验
-        let bad = ForgeBuild { full: "nodash" };
-        assert!(!bad.is_valid());
-        assert!(matches!(source.picks, Picks::Fixed { .. }));
+    fn every_promoted_short_version_resolves_against_fixture() {
+        let meta = metadata();
+        let promos = promotions();
+        let mut checked = 0;
+        for (mc, builds) in &meta {
+            let Some(short) = promos.preferred(mc) else {
+                continue;
+            };
+            let picked = match_build(mc, &meta, short)
+                .unwrap_or_else(|| panic!("{mc} 的推荐 {short} 无法解析到上游列表"));
+            assert!(builds.contains(&picked), "{mc}: {picked} 应来自列表");
+            assert!(ForgeBuild { full: &picked }.is_valid(), "{picked}");
+            checked += 1;
+        }
+        assert!(checked >= 10, "fixture 覆盖的推荐项太少：{checked}");
+    }
+
+    /// fixture 里 7 个「多一段后缀」的 legacy build 全部可精确命中
+    #[test]
+    fn fixture_legacy_suffixed_builds_are_all_reachable() {
+        let meta = metadata();
+        for build in [
+            "1.7.2-10.12.2.1161-mc172",
+            "1.7.10_pre4-10.12.2.1149-prerelease",
+            "1.7.10-10.13.4.1614-1.7.10",
+            "1.8.9-11.15.1.2318-1.8.9",
+            "1.9-12.16.1.1938-1.9.0",
+            "1.9.4-12.17.0.2317-1.9.4",
+            "1.10-12.18.0.2000-1.10.0",
+        ] {
+            let mc = build.split('-').next().expect("有 MC 前缀");
+            assert_eq!(
+                match_build(mc, &meta, build).as_deref(),
+                Some(build),
+                "fixture 应能解析 {build}"
+            );
+        }
+    }
+
+    /// 非法 build 串不会被当成有效路径段
+    #[test]
+    fn invalid_build_strings_are_not_safe_segments() {
+        for bad in ["../evil", "1.21.1-52 0.1", "1.21.1:52.0.1", "", "1.21.1/.."] {
+            assert!(!ForgeBuild { full: bad }.is_valid(), "应拒绝 {bad:?}");
+        }
+    }
+
+    // —— 回归：旧版 Forge build 的「多一段后缀」形态 ——
+    //
+    // 现象：`server install --variant forge --version 1.7.10`（以及任何
+    // 1.7.2 / 1.8.9 / 1.9 / 1.9.4 / 1.10 / 1.7.10_pre4 的安装）报
+    // `failed to decode upstream response: invalid forge build …`。
+    // 根因是校验按「{mc}-{forge} 恰好两段 + 字符白名单」判定，而旧版 build
+    // 末尾还带一段（`-1.7.10` / `-1.9.0` / `-mc172`）。以下用例钉住真实上游
+    // 字符串，防止再次按臆想的版本语法收紧校验。
+
+    /// 旧版 build 串本身就是上游列表原文，必须被视为合法
+    #[test]
+    fn legacy_build_strings_pass_validation() {
+        // 受影响的最新 build（键来自 maven-metadata.json）
+        for (mc, build) in [
+            ("1.7.2", "1.7.2-10.12.2.1161-mc172"),
+            ("1.7.10_pre4", "1.7.10_pre4-10.12.2.1149-prerelease"),
+            ("1.7.10", "1.7.10-10.13.4.1614-1.7.10"),
+            ("1.8.9", "1.8.9-11.15.1.2318-1.8.9"),
+            ("1.9", "1.9-12.16.1.1938-1.9.0"),
+            ("1.9.4", "1.9.4-12.17.0.2317-1.9.4"),
+            ("1.10", "1.10-12.18.0.2000-1.10.0"),
+        ] {
+            let meta = MavenMetadata::from([(mc.to_owned(), vec![build.to_owned()])]);
+            let picked = match_build(mc, &meta, build).expect("精确命中");
+            assert_eq!(picked, build, "{mc} 应解析出 {build}");
+            assert!(
+                ForgeBuild { full: &picked }.is_valid(),
+                "{build} 应是安全路径段"
+            );
+        }
+    }
+
+    /// 短版本（`promotions_slim` / 整合包清单口径）按前缀落到唯一 build
+    ///
+    /// 回归：清单写 `{"forge":"10.13.4.1614","minecraft":"1.7.10"}` 时，
+    /// 自造的 `1.7.10-10.13.4.1614` 与上游 `1.7.10-10.13.4.1614-1.7.10`
+    /// 永远对不上，只能靠前缀匹配。
+    #[test]
+    fn short_promotion_resolves_to_suffixed_build() {
+        for (mc, short, full) in [
+            ("1.7.2", "10.12.2.1161", "1.7.2-10.12.2.1161-mc172"),
+            ("1.7.10", "10.13.4.1614", "1.7.10-10.13.4.1614-1.7.10"),
+            ("1.8.9", "11.15.1.2318", "1.8.9-11.15.1.2318-1.8.9"),
+            ("1.9", "12.16.1.1938", "1.9-12.16.1.1938-1.9.0"),
+            ("1.9.4", "12.17.0.2317", "1.9.4-12.17.0.2317-1.9.4"),
+            ("1.10", "12.18.0.2000", "1.10-12.18.0.2000-1.10.0"),
+        ] {
+            let meta = MavenMetadata::from([(
+                mc.to_owned(),
+                vec![format!("{mc}-0.0.0.1"), full.to_owned()],
+            )]);
+            assert_eq!(
+                match_build(mc, &meta, short).as_deref(),
+                Some(full),
+                "{mc} 短版本 {short} 应解析出 {full}"
+            );
+        }
+    }
+
+    /// 短版本命中多项时不猜：宁可报错也不装错版本
+    #[test]
+    fn ambiguous_short_version_is_rejected() {
+        let meta = MavenMetadata::from([(
+            "1.21.1".to_owned(),
+            vec!["1.21.1-52.0.1".to_owned(), "1.21.1-52.0.1-foo".to_owned()],
+        )]);
+        assert_eq!(match_build("1.21.1", &meta, "52.0.1"), None);
+    }
+
+    /// 前缀匹配不会跨 MC 版本：`1.7.10` 的短版本不能落到 `1.7.10_pre4` 的项
+    #[test]
+    fn prefix_match_is_scoped_to_the_requested_mc() {
+        let meta = MavenMetadata::from([
+            (
+                "1.7.10".to_owned(),
+                vec!["1.7.10-10.13.4.1614-1.7.10".to_owned()],
+            ),
+            (
+                "1.7.10_pre4".to_owned(),
+                vec!["1.7.10_pre4-10.12.2.1149-prerelease".to_owned()],
+            ),
+        ]);
+        assert_eq!(
+            match_build("1.7.10", &meta, "10.13.4.1614").as_deref(),
+            Some("1.7.10-10.13.4.1614-1.7.10")
+        );
+        assert_eq!(
+            match_build("1.7.10_pre4", &meta, "10.13.4.1614"),
+            None,
+            "跨 MC 不应命中"
+        );
+    }
+
+    /// 完全对不上的固定 build 给出带候选的说明（不是 `Decode`）
+    #[test]
+    fn unknown_fixed_build_reports_available_candidates() {
+        let meta = MavenMetadata::from([(
+            "1.7.10".to_owned(),
+            vec![
+                "1.7.10-10.13.4.1566-1.7.10".to_owned(),
+                "1.7.10-10.13.4.1614-1.7.10".to_owned(),
+            ],
+        )]);
+        assert_eq!(match_build("1.7.10", &meta, "9.9.9"), None);
+        let message = fixed_build_message("1.7.10", &meta, "9.9.9");
+        assert!(message.contains("9.9.9"), "{message}");
+        assert!(message.contains("1.7.10-10.13.4.1614-1.7.10"), "{message}");
+        assert!(message.contains("1.7.10-10.13.4.1566-1.7.10"), "{message}");
     }
 }

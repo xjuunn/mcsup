@@ -34,26 +34,28 @@ pub(crate) struct Promotions {
 }
 
 impl Promotions {
-    /// 某 MC 版本官方推荐的**完整 build 串**（`{mc}-{forge}`）
+    /// 某 MC 版本官方推荐的**短 forge 版本**（如 `52.1.20`）
     ///
-    /// 官方文档把 `recommended` 视为生产可用版本，`latest` 是尝鲜版；
-    /// 两者都没有时返回 `None`，由调用方退回 maven-metadata 的末项。
+    /// `recommended` 视为生产可用版本，`latest` 是尝鲜版；两者都没有时返回
+    /// `None`，由调用方退回 maven-metadata 的末项。
     ///
-    /// 注意：`promos` 里存的是**短版本**（如 `52.1.20`），需要拼上 `{mc}-`
-    /// 才能与 maven-metadata 的完整串（`1.21.1-52.1.20`）对上。
+    /// **返回上游原值，不拼 `{mc}-` 前缀**：拼出来的串只是「看起来像 build」
+    /// 的自造标识，旧版 Forge 的 build 末尾还带一段后缀
+    /// （`1.7.10-10.13.4.1614-1.7.10`），自造串永远不可能与它对上。
+    /// 调用方用 [`super::client::select_build`] 在真实列表里做前缀匹配。
     #[must_use]
-    pub(crate) fn preferred(&self, mc: &str) -> Option<String> {
+    pub(crate) fn preferred(&self, mc: &str) -> Option<&str> {
         self.promos
             .get(&format!("{mc}-recommended"))
             .or_else(|| self.promos.get(&format!("{mc}-latest")))
-            .map(|forge| format!("{mc}-{forge}"))
+            .map(String::as_str)
     }
 }
 
-/// 一个 Forge build 的三个坐标分量
+/// 一个 Forge build 的 Maven 坐标
 ///
-/// Forge 的版本串统一为 `{mc}-{forge}`（如 `1.21.1-52.0.1`），据此拼出
-/// Maven 路径。
+/// build 串取自上游 `maven-metadata.json` 的**原文**（如 `1.21.1-52.0.1`、
+/// `1.7.10-10.13.4.1614-1.7.10`），据此拼出 Maven 路径与文件名。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ForgeBuild<'a> {
     /// 完整串，如 `1.21.1-52.0.1`
@@ -63,18 +65,19 @@ pub(crate) struct ForgeBuild<'a> {
 impl ForgeBuild<'_> {
     /// 是否为合法 build 串（会被拼进 URL 与文件名，必须严查）
     ///
-    /// 形如 `{mc}-{forge}`，两段都只允许 ASCII 数字、字母与 `.` `_` `+`。
-    /// 这段字符串最终进入 `maven_dir()` / `installer_file()` 拼 URL 与本地路径，
-    /// 只挡 `-` 是不够的：`1.21.1-../../evil` 能一路穿到 URL 与文件系统。
+    /// 真正要成立的不变式只有一条：**它是一个安全的单一路径段**。校验的是
+    /// 「能不能原样落进 URL / 目录 / 文件名」，而不是「像不像版本号」：
+    ///
+    /// - `1.21.1-52.0.1`、`1.7.10-10.13.4.1614-1.7.10`、`1.9-12.16.1.1938-1.9.0`
+    ///   都是上游真实存在的形态，段数各不相同，任何「段数 / 字符集」假设都会
+    ///   在某条老版本上失效。
+    /// - `../`、盘符、冒号、控制字符、Windows 设备名必须挡住。
+    ///
+    /// 复用 `domain::path` 的跨平台路径段判定，与元数据落盘同一把尺子；
+    /// build 串还会进 URL 与安装器命令行，因此额外拒绝空白。
     #[must_use]
     pub(crate) fn is_valid(&self) -> bool {
-        let Some((mc, forge)) = self.full.split_once('-') else {
-            return false;
-        };
-        !mc.is_empty()
-            && !forge.is_empty()
-            && mc.chars().all(is_safe_build_char)
-            && forge.chars().all(is_safe_build_char)
+        crate::shared::is_safe_path_segment(self.full)
     }
 
     /// Maven 相对路径：`net/minecraftforge/forge/{full}`
@@ -88,14 +91,6 @@ impl ForgeBuild<'_> {
     pub(crate) fn installer_file(&self) -> String {
         format!("forge-{}-installer.jar", self.full)
     }
-}
-
-/// build 串里允许出现的字符
-///
-/// 覆盖真实版本号用到的字符（`1.21.1`、`52.0.1`、`1.7.10-10.13.4.1614`），
-/// 同时把 `/` `\` `:` 与空白挡在外面。
-fn is_safe_build_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+')
 }
 
 #[cfg(test)]
@@ -112,19 +107,20 @@ mod tests {
         }
     }
 
+    /// 上游给的是**短版本**，这里必须原样返回，不能拼成自造的完整串
     #[test]
     fn promotions_prefers_recommended_over_latest() {
         let p = promos(&[
             ("1.21.1-latest", "52.1.20"),
             ("1.21.1-recommended", "52.0.1"),
         ]);
-        assert_eq!(p.preferred("1.21.1").as_deref(), Some("1.21.1-52.0.1"));
+        assert_eq!(p.preferred("1.21.1"), Some("52.0.1"));
     }
 
     #[test]
     fn promotions_falls_back_to_latest() {
         let p = promos(&[("1.21.1-latest", "52.1.20")]);
-        assert_eq!(p.preferred("1.21.1").as_deref(), Some("1.21.1-52.1.20"));
+        assert_eq!(p.preferred("1.21.1"), Some("52.1.20"));
     }
 
     #[test]
@@ -133,23 +129,35 @@ mod tests {
         assert_eq!(p.preferred("1.21.1"), None);
     }
 
+    /// 真实 build 串形态千差万别，全部来自上游，都必须通过
+    ///
+    /// 回归：早期实现要求「恰好两段 `{mc}-{forge}`」，把下面这些全都判成非法，
+    /// 而它们正是 `1.7.2` / `1.7.10` / `1.8.9` / `1.9` / `1.9.4` / `1.10` 的
+    /// 唯一 build。
     #[test]
-    fn build_validity_requires_two_parts() {
-        assert!(
-            ForgeBuild {
-                full: "1.21.1-52.0.1"
-            }
-            .is_valid()
-        );
-        assert!(!ForgeBuild { full: "1.21.1" }.is_valid());
-        assert!(!ForgeBuild { full: "-52.0.1" }.is_valid());
-        assert!(!ForgeBuild { full: "1.21.1-" }.is_valid());
+    fn build_validity_accepts_every_real_upstream_shape() {
+        for good in [
+            "1.21.1-52.0.1",
+            "1.16.5-36.2.39",
+            "1.12.2-14.23.5.2864",
+            "1.7.2-10.12.2.1161-mc172",
+            "1.7.10_pre4-10.12.2.1149-prerelease",
+            "1.7.10-10.13.4.1614-1.7.10",
+            "1.8.9-11.15.1.2318-1.8.9",
+            "1.9-12.16.1.1938-1.9.0",
+            "1.9.4-12.17.0.2317-1.9.4",
+            "1.10-12.18.0.2000-1.10.0",
+            "1.6.4-9.11.1.965",
+        ] {
+            assert!(ForgeBuild { full: good }.is_valid(), "应接受 {good}");
+        }
     }
 
-    /// build 串会被拼进 URL 与文件名：路径分隔符与空白一律非法
+    /// build 串会被拼进 URL 与文件名：任何能跳出单一路径段的形态一律非法
     #[test]
     fn build_validity_rejects_path_injection() {
         for bad in [
+            "",
             "1.21.1-../../evil",
             "1.21.1-52.0.1/../..",
             "../1.21.1-52.0.1",
@@ -157,12 +165,11 @@ mod tests {
             "1.21.1-52.0.1\t",
             "1.21.1-52\\0.1",
             "1.21.1:52.0.1",
+            "1.21.1-52.0.1/",
+            ".",
+            "..",
         ] {
-            assert!(!ForgeBuild { full: bad }.is_valid(), "应拒绝 {bad}");
-        }
-        // 真实存在的各种形态仍然通过
-        for good in ["1.21.1-52.0.1", "1.7.10-10.13.4.1614", "1.16.5-36.2.39"] {
-            assert!(ForgeBuild { full: good }.is_valid(), "应接受 {good}");
+            assert!(!ForgeBuild { full: bad }.is_valid(), "应拒绝 {bad:?}");
         }
     }
 
@@ -191,7 +198,7 @@ mod tests {
         let raw = r#"{"homepage":"x","promos":{"1.21.1-latest":"52.1.20"}}"#;
         let p: Promotions = serde_json::from_str(raw).expect("parse");
         assert_eq!(p.promos.len(), 1);
-        assert_eq!(p.preferred("1.21.1").as_deref(), Some("1.21.1-52.1.20"));
+        assert_eq!(p.preferred("1.21.1"), Some("52.1.20"));
     }
 
     #[test]

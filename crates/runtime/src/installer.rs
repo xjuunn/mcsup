@@ -139,7 +139,33 @@ impl InstallerRunner for LocalInstallerRunner {
         }
         // 安装器自己的日志不是服务端的一部分，留着会被备份一并打包
         let _ = std::fs::remove_file(invocation.dir.join(INSTALLER_LOG));
+        remove_installer_logs(invocation.dir);
         Ok(())
+    }
+}
+
+/// 清掉安装器遗留的日志文件
+///
+/// 日志名由安装器自己的类名决定（`inst.jar.log`、`forge-…-installer.jar.log`
+/// 等），旧版 `Forge` 安装器还会把几 MB 的下载日志直接写在服务器目录根部。
+/// 这些都不是服务端产物：留着会被备份打包，也会让「目录里多了个不认识的文件」
+/// 干扰用户判断。只删根部、只删 `*.jar.log`，不碰任何其它内容。
+fn remove_installer_logs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let is_installer_log = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".jar.log"));
+        if is_installer_log {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 
@@ -588,6 +614,35 @@ mod tests {
             dir.path(),
             port::InstallKind::Installer
         ));
+    }
+
+    /// 1.7.10 之类旧安装器释放的是 `-universal` 后缀的 jar，同样算装好
+    #[test]
+    fn legacy_universal_jar_counts_as_installed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path()
+                .join("forge-1.7.10-10.13.4.1614-1.7.10-universal.jar"),
+            b"universal",
+        )
+        .expect("write");
+        assert!(has_expected_marker_for(
+            dir.path(),
+            port::InstallKind::Installer
+        ));
+    }
+
+    /// 安装器日志不属于服务端产物：跑完要清掉，且不误删其它文件
+    #[test]
+    fn installer_logs_are_removed_but_other_files_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("inst.jar.log"), b"2MB of noise").expect("write");
+        std::fs::write(dir.path().join("eula.txt"), b"eula=true").expect("write");
+        std::fs::write(dir.path().join("server.properties"), b"motd=x").expect("write");
+        remove_installer_logs(dir.path());
+        assert!(!dir.path().join("inst.jar.log").exists());
+        assert!(dir.path().join("eula.txt").exists());
+        assert!(dir.path().join("server.properties").exists());
     }
 
     /// 从参数文件里找不到 `-jar` 时视为入口未知（`None`），不据此判失败

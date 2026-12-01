@@ -140,7 +140,18 @@ pub struct InvalidRelPath {
 ///
 /// 这些限制对 unix 文件名是多余的，但「unix 上能写、Windows 上不能读」
 /// 等于记录失效，宁可在构造路径时就拒绝。
-fn segment_is_safe(part: &str) -> bool {
+///
+/// 这是全仓库唯一的「单个文件 / 目录名是否安全」判定。上游版本串（Forge
+/// build、`NeoForge` build 等）最终会拼进 URL、Maven 目录与本地文件名，因此
+/// 必须按同一把尺子校验：校验成「版本号语法」会随上游命名演进失准（Forge
+/// 1.7.10 的 `1.7.10-10.13.4.1614-1.7.10` 就因为多一段后缀被当成非法）。
+/// 真正的不变式是「它只是一个安全路径段」，与它长什么样无关。
+///
+/// 内部空格**不**在此拒绝：世界目录名（`level-name=My World`）与部分模组名
+/// 带空格是合法的，它们同样要能被备份与插件读写。需要「不含空白」的标识
+/// （版本串、build 串这类会进 URL 与命令行的值）由使用方自行收紧。
+#[must_use]
+pub fn segment_is_safe(part: &str) -> bool {
     if part.is_empty() || part == "." || part == ".." {
         return false;
     }
@@ -266,5 +277,24 @@ mod tests {
         assert!(RelPath::from_path(Path::new("world/C:foo")).is_err());
         assert!(RelPath::from_path(Path::new("CON")).is_err());
         assert!(RelPath::from_path(Path::new("world/trail.")).is_err());
+    }
+
+    /// 世界名与模组名带内部空格是合法的：备份与插件读写要能处理它们
+    ///
+    /// 回归：曾把「不含空白」塞进这条通用判定，`level-name=My World` 下的
+    /// 文件会在备份时被判成非法路径。
+    #[test]
+    fn internal_spaces_are_allowed_in_segments() {
+        for name in ["My World", "level-name=My World", "a b c.dat"] {
+            assert!(segment_is_safe(name), "应接受 {name:?}");
+        }
+        assert_eq!(
+            RelPath::parse("world/My World/level.dat")
+                .expect("ok")
+                .as_str(),
+            "world/My World/level.dat"
+        );
+        // 结尾空格仍被 Win32 裁掉，必须拒绝
+        assert!(!segment_is_safe("trail "));
     }
 }

@@ -385,6 +385,14 @@ Provider 对外提供两个互不重叠的端口：
 `ServerJarSource` 装对应加载器（与 `server install` 同一套流程，Forge /
 NeoForge 的安装器运行与 Java 选择不出现第二份实现）→ `apply` 落文件。
 
+清单同时写明了**加载器版本**，装出来的核心必须是那个版本：装一个「最新
+Forge」而清单要的是 1.7.10 的某个 build，模组与加载器不匹配会直接启动失败。
+固定版本经 `ServerJarSource::pinned` 从**已装配的来源**派生——只替换版本策略，
+镜像与 HTTP 客户端原样沿用；另起一个来源会把宿主注入的镜像丢掉。来源把
+「加载器版本」映射成自己的 `Picks::Fixed` 口径（Forge 认短版本或完整 build
+串、Fabric / Quilt 认 loader 版本、NeoForge 认完整 build），并统一落到上游
+列表里的**唯一一项**：直接透传调用方串等于跳过校验。
+
 `.mrpack` 是外部格式，解析放在 Provider（领域层不引入 serde）；领域层只做
 校验与判定，因此 `ModpackIndex` 由 Provider 反序列化后经 `ModpackIndex::new`
 构造。

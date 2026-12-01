@@ -640,6 +640,21 @@ fn join_versions(versions: &[String]) -> String {
     format!("{} 等 {} 个", versions[..SHOW].join(", "), versions.len())
 }
 
+/// 整合包核心的来源：清单若有加载器版本就固定它
+///
+/// 装一个「最新 forge」而清单要的是 1.7.10 的某个 build，模组与之不匹配时
+/// 会直接启动失败。清单没写版本时退回默认口径（拿最新 build 好过拒绝安装）。
+fn core_source_for_modpack(
+    prepared: &mcsup::service::ModpackPrepared,
+    variant: &ServerVariant,
+    lang: crate::locale::Lang,
+) -> Result<std::sync::Arc<dyn mcsup::port::ServerJarSource>> {
+    match prepared.index.loader() {
+        Some((_loader, version)) => bootstrap::source_for_pinned(variant, version, lang),
+        None => bootstrap::source_for(variant, lang),
+    }
+}
+
 /// 把整合包布置到服务端目录
 ///
 /// 顺序：装加载器核心 → 铺 overrides → 下载清单文件。核心安装复用
@@ -696,7 +711,7 @@ pub(crate) async fn install_modpack(
     let variant = prepared
         .require_loader()
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    let core_source = bootstrap::source_for(&variant, printer.lang())?;
+    let core_source = core_source_for_modpack(&prepared, &variant, printer.lang())?;
     let version_id = mcsup::domain::server::version::VersionId::new(
         prepared
             .minecraft_version()
