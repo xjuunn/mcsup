@@ -26,13 +26,15 @@ fn inspect(name: &str) -> domain::mod_::ModCapability {
 }
 
 #[test]
-fn explicit_client_environment_is_blocking_for_server() {
+fn explicit_client_environment_is_review_for_server() {
     let cap = inspect("client_explicit.jar");
     assert_eq!(cap.id.as_deref(), Some("optifine_like"));
     assert_eq!(cap.loaders, vec![ModLoader::Fabric]);
     assert_eq!(cap.side.server, SideSupport::Unsupported);
     assert_eq!(cap.side.confidence, Confidence::Certain);
-    assert_eq!(cap.risk(), Risk::Blocking);
+    // 加载器在专用服务端会整个跳过它，不可能让启动失败 → 待确认，不判死
+    assert!(cap.loader_skips_on_server);
+    assert_eq!(cap.risk(), Risk::Review);
 }
 
 #[test]

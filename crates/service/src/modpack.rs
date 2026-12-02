@@ -25,7 +25,7 @@ use crate::lifecycle::LifecycleError;
 use crate::mod_inspect::ModBlocked;
 use crate::modpack_manifest::ModpackManifestSnapshot;
 use domain::mod_::{ModLoader, ServerTarget};
-use domain::server::modpack::{ModpackFile, ModpackIndex, PackMemberGraph};
+use domain::server::modpack::{MemberFacts, ModpackFile, ModpackIndex, PackMemberGraph};
 use domain::server::version::ServerVariant;
 use port::mod_::ModInspector;
 use port::modpack::{
@@ -33,7 +33,7 @@ use port::modpack::{
     PackMemberVerdicts, ResolvedModpack,
 };
 use port::{ArtifactDownloader, CancellationToken, DownloadRequest, ProgressSink, SourceError};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
@@ -438,17 +438,33 @@ impl ModpackService {
 
         // 3. 清单文件：逐个按 [`PackMemberGraph::installs`] 判定后并行下载，
         //    进度收敛为整包口径（见 [`Self::download_files`]）
-        let (jobs, skipped_client_only) = self
+        let (jobs, mut skipped_client_only) = self
             .classify_files(prepared, server_dir, &verdicts.graph, &retained)
             .await?;
+        let mut applied = self
+            .download_files(prepared, source.as_ref(), &jobs, progress, cancel)
+            .await?;
+
+        // 3.5 落盘后用 jar 自己的 `depends` 复核「救援边」
+        //
+        //    第 2 步把「被丢弃但被上游声明必需」的成员救回来，依据是 Modrinth
+        //    版本元数据里的 `dependencies[].required`——下载前无 jar 可核。实测
+        //    这份声明常与 jar 不符（Aged 的 `modmenu` / `mcqoy`，上游称
+        //    `surveyor` / `structurify` 必需它们，jar 里却没有对应 `depends`）。
+        //    加载器解析只读 jar 的 `depends`，所以没有 jar 声明它，删掉也不会
+        //    触发解析期缺失。这里撤回假边：删除刚落盘的文件，并记入跳过清单。
+        let rescues = self
+            .settle_rescues(prepared, server_dir, &verdicts.graph, &retained)
+            .await?;
+        let rescues_withdrawn: Vec<String> = rescues.iter().map(|r| r.file.clone()).collect();
+        skipped_client_only.extend(rescues_withdrawn);
+
+        // 装在服务端目录里的文件数 = 清单文件数减去（声明跳过 + 复核撤回）
         let installed = prepared
             .index
             .files
             .len()
             .saturating_sub(skipped_client_only.len());
-        let mut applied = self
-            .download_files(prepared, source.as_ref(), &jobs, progress, cancel)
-            .await?;
 
         // 4. 落盘后按文件本身复核一次
         //
@@ -462,6 +478,7 @@ impl ModpackService {
         applied.file_count = installed;
         applied.skipped_client_only = skipped_client_only.len();
         applied.skipped_client_only_files = skipped_client_only;
+        applied.withdrawn_rescues = rescues;
 
         // 5. 把清单留一份：项目 / 版本 ID 都在下载地址里，装完就有了权威数据，
         //    后续补依赖与整合包更新按 ID 直接定位，不必拿 modid 去搜索
@@ -586,6 +603,148 @@ impl ModpackService {
             jobs.push((file, target));
         }
         Ok((jobs, skipped_client_only))
+    }
+
+    /// 用落盘 jar 的 `depends` 复核「救援边」，撤回不实的那部分
+    ///
+    /// 第 2 步的救援依据是上游 **声明**（Modrinth 版本元数据 / 清单 env），
+    /// 下载前无 jar 可核。这里在文件落盘之后，读本次安装集合（
+    /// [`PackMemberGraph::retained`]）里每个 jar 的必需依赖，交领域层
+    /// [`PackMemberGraph::retained_from_jars`] 重新算一遍安装集合：只有在
+    /// jar 的 `depends` 里真的被声明过的「被丢弃」成员才留下，其余撤回。
+    ///
+    /// 撤回动作与 [`Self::classify_files`] 清理陈旧文件一致：删掉落盘文件，
+    /// 路径进「跳过」清单，交由入口回显。判定全部收敛在领域层，这里只读
+    /// jar、执行删除。
+    ///
+    /// 边界：
+    ///
+    /// - 没有读取器、或本次没有任何救援边 → 不做复核
+    /// - 只对 Fabric / Quilt 生效：其它加载器的 `depends` / `side` 语义尚未
+    ///   实测，贸然撤回可能误删，先做 Fabric（见方案文档）
+    /// - 任一被复核 jar 读不出来 → 领域层返回 `None`，这里放弃复核，退回
+    ///   原行为（宁可多装，不能误删）
+    ///
+    /// 返回被撤回文件的明细（清单路径 + 上游声称依赖它的项目），按路径排序。
+    async fn settle_rescues(
+        &self,
+        prepared: &ModpackPrepared,
+        server_dir: &Path,
+        graph: &PackMemberGraph,
+        retained: &BTreeSet<String>,
+    ) -> Result<Vec<WithdrawnRescue>, ModpackError> {
+        let Some(inspector) = self.inspector.clone() else {
+            return Ok(Vec::new());
+        };
+        // 没有救援边就没有可撤的假边
+        if graph.depended_on().is_empty() {
+            return Ok(Vec::new());
+        }
+        let loader = prepared
+            .index
+            .loader()
+            .and_then(|(name, _version)| ModLoader::parse(name));
+        if !matches!(loader, Some(ModLoader::Fabric | ModLoader::Quilt)) {
+            return Ok(Vec::new());
+        }
+
+        // 哈希 → 落盘路径（只取本次会下载、落在 `mods/` 下的 jar）
+        let mut path_of: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for file in &prepared.index.files {
+            let Some(hash) = file.hashes.sha1.as_deref() else {
+                continue;
+            };
+            if !file.has_download() || !file.path.starts_with("mods/") {
+                continue;
+            }
+            let Ok(target) = safe_target(server_dir, &file.path) else {
+                continue;
+            };
+            path_of.entry(hash.to_owned()).or_insert(target);
+        }
+
+        // 读 jar 是同步 IO：放进阻塞线程池，别占住异步 executor
+        let to_read = retained.clone();
+        let facts = tokio::task::spawn_blocking(move || {
+            let mut facts = MemberFacts::default();
+            for hash in &to_read {
+                let Some(path) = path_of.get(hash) else {
+                    continue;
+                };
+                let Ok(cap) = inspector.inspect(path) else {
+                    continue;
+                };
+                // 必需且服务端适用的依赖 modid（内置项 / client 侧已排除）
+                let requires = cap.missing_mandatory_deps(&[], loader);
+                facts.insert(hash.clone(), cap.provided_ids(), requires);
+            }
+            facts
+        })
+        .await
+        .map_err(|err| ModpackError::io(server_dir, std::io::Error::other(err)))?;
+
+        // 事实不齐（有 jar 读不出来）→ 放弃复核，退回原行为
+        let Some(kept) = graph.retained_from_jars(&facts) else {
+            return Ok(Vec::new());
+        };
+
+        let mut withdrawn: Vec<WithdrawnRescue> = Vec::new();
+        for hash in retained {
+            // 只处理「本被救援」的：被自身事实丢弃，jar 边不再支持
+            if !graph.dropped(hash) || kept.contains(hash) {
+                continue;
+            }
+            let claimants = Self::rescue_claimants(graph, hash);
+            for file in &prepared.index.files {
+                if file.hashes.sha1.as_deref() != Some(hash.as_str()) || !file.has_download() {
+                    continue;
+                }
+                let target = safe_target(server_dir, &file.path)?;
+                if tokio::fs::try_exists(&target).await.unwrap_or(false) {
+                    tokio::fs::remove_file(&target)
+                        .await
+                        .map_err(|err| ModpackError::io(&target, err))?;
+                }
+                info!(
+                    file = %file.path,
+                    %hash,
+                    claimants = %claimants.join(","),
+                    "withdrew a dependency rescue no jar's `depends` backs"
+                );
+                withdrawn.push(WithdrawnRescue {
+                    file: file.path.clone(),
+                    claimants: claimants.clone(),
+                });
+            }
+        }
+        withdrawn.sort_by(|a, b| a.file.cmp(&b.file));
+        withdrawn.dedup_by(|a, b| a.file == b.file);
+        Ok(withdrawn)
+    }
+
+    /// 找出上游声明「必需」某个被撤回成员的项目 ID
+    ///
+    /// 只用于日志：说清「上游称谁依赖它」，便于人工判断是否需要补装
+    /// （反射式运行期依赖可能不在 `depends` 里）。
+    fn rescue_claimants(graph: &PackMemberGraph, hash: &str) -> Vec<String> {
+        let Some(project) = graph.project_of.get(hash) else {
+            return Vec::new();
+        };
+        let mut claimants: Vec<String> = graph
+            .project_of
+            .iter()
+            .filter(|(other, _)| other.as_str() != hash)
+            .filter(|(other, _)| {
+                graph
+                    .requires
+                    .get(*other)
+                    .is_some_and(|requires| requires.iter().any(|dep| dep == project))
+            })
+            .map(|(_, project)| project.clone())
+            .collect();
+        claimants.sort();
+        claimants.dedup();
+        claimants
     }
 
     /// 并行下载清单文件，进度收敛为整包口径
@@ -741,6 +900,8 @@ impl ModpackService {
             stale_hashes,
             // 下载阶段还不知道文件本身是什么，装完判定在 `apply` 里补
             blocked: Vec::new(),
+            // 假救援的复核在 `apply` 里做，这里先空
+            withdrawn_rescues: Vec::new(),
         })
     }
 
@@ -1034,6 +1195,10 @@ pub struct ModpackApplied {
     /// 已存在而跳过的文件数
     pub reused: usize,
     /// 按上游元数据或清单声明判定服务端不需要、已跳过的文件数
+    ///
+    /// 含两类：下载前按声明跳过、从未落盘的；以及下载后按 jar `depends`
+    /// 复核发现「救援边不实」、落盘后又撤回删除的（见 `settle_rescues`）。
+    /// 两者都是「服务端不需要」，合并回报。
     pub skipped_client_only: usize,
     /// 被跳过文件的清单路径（如 `mods/sodium.jar`），与 [`Self::skipped_client_only`]
     /// 数量一一对应，供入口回显列出「跳过的是哪几个」
@@ -1055,6 +1220,28 @@ pub struct ModpackApplied {
     ///
     /// 安装本身不动这些文件：怎么处置是用户的决定，入口负责问。
     pub blocked: Vec<ModBlocked>,
+    /// 下载后按 jar `depends` 复核撤回的「假救援」明细
+    ///
+    /// 是 [`Self::skipped_client_only_files`] 的子集：上游 / 清单声明它们被别的
+    /// 成员必需，落盘后却没有任何会装的 jar 在 `depends` 里声明它们，于是撤回
+    /// 删除。逐条记录是谁声称依赖它，供入口回显理由（反射式运行期依赖可能不在
+    /// `depends` 里，用户可据此手动补装）。
+    ///
+    /// 远端帧只回合并后的 [`Self::skipped_client_only_files`]，不回本字段，以
+    /// 保持两端计数一致；本字段只用于本地回显。
+    pub withdrawn_rescues: Vec<WithdrawnRescue>,
+}
+
+/// 一条被撤回的「假救援」
+///
+/// 上游 / 清单声明某成员被别人必需，但落盘后按 jar 的 `depends` 复核发现没有任何
+/// 会装的 jar 真的声明它——撤回删除。见 [`ModpackApplied::withdrawn_rescues`]。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithdrawnRescue {
+    /// 被撤回文件的清单路径（如 `mods/modmenu.jar`）
+    pub file: String,
+    /// 上游声称「必需」它的项目 ID（仅用于说明理由，可能为空）
+    pub claimants: Vec<String>,
 }
 
 /// 加载器名 → 服务端变体
@@ -1323,7 +1510,7 @@ mod tests {
     }
 
     fn index_with(loader: Option<(&str, &str)>, mc: Option<&str>) -> ModpackIndex {
-        let mut deps = std::collections::BTreeMap::new();
+        let mut deps = BTreeMap::new();
         if let Some(mc) = mc {
             deps.insert("minecraft".to_owned(), mc.to_owned());
         }

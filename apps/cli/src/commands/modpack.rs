@@ -785,7 +785,7 @@ pub(crate) async fn install_modpack(
         ),
     );
     printer.print_outcome(&human, &payload)?;
-    print_skipped_files(printer, &applied.skipped_client_only_files);
+    print_skipped_summary(printer, &applied);
 
     // 5. 装完复核：声明说能装，不等于装完真能跑
     //
@@ -882,6 +882,66 @@ fn print_skipped_files(printer: Printer, files: &[String]) {
     ));
     for path in files {
         crate::output::print_line(&format!("  - {}", file_name(path)));
+    }
+}
+
+/// human 模式下列出被跳过的文件：声明跳过的与按 jar 复核撤回的分开呈现
+///
+/// 撤回项已在合并后的 [`ModpackApplied::skipped_client_only_files`] 里，若与
+/// 声明跳过的一起按「服务端不需要」平铺，就看不到「为什么撤回」。这里把撤回
+/// 的部分单列并带理由，其余按原样列出，避免同一文件列两遍。
+fn print_skipped_summary(printer: Printer, applied: &mcsup::service::ModpackApplied) {
+    let withdrawn_files: std::collections::BTreeSet<&str> = applied
+        .withdrawn_rescues
+        .iter()
+        .map(|rescue| rescue.file.as_str())
+        .collect();
+    let declared_skipped: Vec<String> = applied
+        .skipped_client_only_files
+        .iter()
+        .filter(|file| !withdrawn_files.contains(file.as_str()))
+        .cloned()
+        .collect();
+    print_skipped_files(printer, &declared_skipped);
+    print_withdrawn_rescues(printer, &applied.withdrawn_rescues);
+}
+
+/// human 模式下列出「下载后按 jar `depends` 复核撤回」的假救援，并说明理由
+///
+/// 这类文件被上游 / 清单声明成「被别人必需」，因而在下载前被救回、落盘；读
+/// jar 才发现没有任何会装的 jar 在 `depends` 里真的声明它，于是撤回删除。
+/// 逐条列理由：反射式运行期依赖可能不在 `depends`，用户可据此手动补装。
+fn print_withdrawn_rescues(printer: Printer, rescues: &[mcsup::service::WithdrawnRescue]) {
+    if !printer.is_human() || rescues.is_empty() {
+        return;
+    }
+    crate::output::print_line(&crate::i18n::pick(
+        printer.lang(),
+        "按 jar 依赖复核撤回（上游依赖声明不实，服务端不需要）：",
+        "withdrawn after verifying jar dependencies (upstream dependency claim not backed by the jar):",
+    ));
+    for rescue in rescues {
+        let reason = if rescue.claimants.is_empty() {
+            crate::i18n::pick(
+                printer.lang(),
+                "上游称有成员必需它，但没有任何 jar 在 depends 里声明".to_owned(),
+                "upstream claims a member requires it, but no jar declares it in depends"
+                    .to_owned(),
+            )
+        } else {
+            crate::i18n::pick(
+                printer.lang(),
+                format!(
+                    "上游称 {} 必需它，但这些 jar 的 depends 都没有声明",
+                    rescue.claimants.join("、")
+                ),
+                format!(
+                    "upstream claims {} requires it, but none of their jars declare it in depends",
+                    rescue.claimants.join(", ")
+                ),
+            )
+        };
+        crate::output::print_line(&format!("  - {}（{reason}）", file_name(&rescue.file)));
     }
 }
 

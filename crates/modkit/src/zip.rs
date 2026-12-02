@@ -550,10 +550,14 @@ fn parse_fabric(raw: &[u8], cap: &mut ModCapability) {
     // environment：client / server / *。实测几乎全是 `*`，那等同于没声明
     match v["environment"].as_str() {
         Some("client") => {
+            // 加载器（Fabric / Quilt）在专用服务端整个跳过它，连 mixin 也不
+            // 应用。既如此，它不可能让启动失败——记事实，供 domain 的
+            // `risk()` 把「声明仅客户端」从 Blocking 降为 Review。
+            cap.loader_skips_on_server = true;
             cap.side = SideVerdict::declared(SideSupport::Required, SideSupport::Unsupported);
             cap.side.evidence.push(Evidence::new(
                 EvidenceSource::Manifest,
-                "environment 显式声明为 client",
+                "environment 显式声明为 client（加载器会在专用服务端跳过，不装载也不应用 mixin）",
             ));
         }
         Some("server") => {
@@ -1233,6 +1237,27 @@ mod tests {
         let mut cap = ModCapability::empty("satin.jar");
         parse_fabric(raw, &mut cap);
         assert!(cap.is_library);
+    }
+
+    /// `environment:"client"` 记下「加载器会跳过」的事实，风险降为 Review
+    #[test]
+    fn client_environment_records_loader_skip_fact() {
+        let raw = br#"{"schemaVersion":1,"id":"iris","version":"1","environment":"client"}"#;
+        let mut cap = ModCapability::empty("iris.jar");
+        parse_fabric(raw, &mut cap);
+        assert!(cap.loader_skips_on_server, "应当记下加载器会跳过的事实");
+        // 客/服结论本身不变（仍是「仅客户端」），方便诊断
+        assert_eq!(cap.side.server, SideSupport::Unsupported);
+        assert_eq!(cap.risk(), domain::mod_::Risk::Review);
+    }
+
+    /// `environment:"*"` 不记该事实，不会误降级
+    #[test]
+    fn universal_environment_does_not_set_loader_skip() {
+        let raw = br#"{"schemaVersion":1,"id":"x","version":"1","environment":"*"}"#;
+        let mut cap = ModCapability::empty("x.jar");
+        parse_fabric(raw, &mut cap);
+        assert!(!cap.loader_skips_on_server);
     }
 
     /// 普通 mod 没有 library 徽章，不误标

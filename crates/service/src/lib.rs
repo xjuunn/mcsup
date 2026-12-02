@@ -61,7 +61,7 @@ pub use mod_inspect::{
 };
 pub use modpack::{
     ModpackApplied, ModpackError, ModpackInstallOptions, ModpackInstalled, ModpackPrepared,
-    ModpackService, is_modpack_variant, loader_pin, variant_for_loader,
+    ModpackService, WithdrawnRescue, is_modpack_variant, loader_pin, variant_for_loader,
 };
 pub use modpack_manifest::{
     MANIFEST_DIR, MANIFEST_FILE, MANIFEST_FORMAT, ModpackManifestSnapshot, SnapshotFile,

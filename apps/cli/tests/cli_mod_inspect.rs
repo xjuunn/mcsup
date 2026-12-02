@@ -82,7 +82,9 @@ fn json_output_exposes_contract_fields() {
     let first = &value[0];
     assert_eq!(first["id"], "clientonly");
     assert_eq!(first["server"], "unsupported");
-    assert_eq!(first["risk"], "blocking");
+    // `environment:"client"` 由 Fabric/Quilt 加载器在专用服务端整个跳过，
+    // 不可能让启动失败 → 判为 review（待确认），不再误报 blocking
+    assert_eq!(first["risk"], "review");
     assert_eq!(first["loaders"][0], "fabric");
     // 依据必须给出，否则用户无从判断
     assert!(!first["evidence"].as_array().expect("evidence").is_empty());

@@ -636,6 +636,10 @@ impl fmt::Display for Risk {
 }
 
 /// 一个 mod jar 的完整检测结果
+///
+/// 多个布尔字段是彼此独立的检测事实（库身份、窗口阻断、入口客户端访问、加载器
+/// 服务端跳过），不是状态机，不合并成枚举。
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModCapability {
     /// 归档路径（展示用，判定不依赖它）
@@ -728,6 +732,21 @@ pub struct ModCapability {
     /// 这个是「根本起不来」。必须是入口初始化链，客户端专用类自己的
     /// `<clinit>` 不算——专用服务端从不加载它们。
     pub init_client_access: bool,
+    /// 加载器会在专用服务端整个跳过本 jar（Fabric / Quilt 的
+    /// `environment: "client"`）
+    ///
+    /// 只记事实：`fabric.mod.json` 把 `environment` 声明为 `client`。Fabric /
+    /// Quilt 加载器在专用服务端根本不装载这类 jar，连全局 mixin 也不应用
+    /// （实测 Aged 的 30 个 `environment:"client"` 文件、`particular` 的全局
+    /// mixin、`tipsmod` 的 client 段 mixin 都如此，服务端启动正常）。
+    ///
+    /// 是否据此放过由 [`Self::risk`] 判定：加载器不装载它，就不可能在启动
+    /// 阶段崩溃，因此 `environment:"client"` 从 `Blocking` 降为 `Review`。
+    /// 这与 [`Self::is_library`] 不同——后者按「依赖方可能需要装载它」降级，
+    /// 前者按「加载器不会装载它」降级，两者可叠加。真正的 `ClientOnly`
+    /// 留给「jar 没声明 client、上游却标仅客户端」：那种服务端会装载，
+    /// 才可能因客户端类初始化而崩。
+    pub loader_skips_on_server: bool,
 }
 
 /// 「不施加版本限制」的共享区间
@@ -763,6 +782,7 @@ impl ModCapability {
             bridges_to: None,
             gui_window_halt: false,
             init_client_access: false,
+            loader_skips_on_server: false,
         }
     }
 
@@ -855,6 +875,13 @@ impl ModCapability {
         }
         // 上游声明自己只是库 + 清单判「仅客户端」：按误标对待，不拦死
         if self.is_library && base == Risk::Blocking {
+            return Risk::Review;
+        }
+        // 加载器会在专用服务端整个跳过（Fabric / Quilt 的
+        // `environment:"client"`）：不装载就不会在启动阶段崩，把「声明仅
+        // 客户端」从「明确不可用」降为「待确认」。真正的 `ClientOnly` 留给
+        // 「jar 没声明 client、上游却标仅客户端」——那种服务端会装载。
+        if self.loader_skips_on_server && base == Risk::Blocking {
             return Risk::Review;
         }
         base
@@ -1502,6 +1529,25 @@ mod tests {
         let mut bare = ModCapability::empty("bare.jar");
         bare.is_library = true;
         assert_eq!(bare.risk(), Risk::Review);
+    }
+
+    /// `environment:"client"` 是加载器会在服务端整个跳过的事实 → 降为 Review
+    ///
+    /// 实测：这类 jar 在专用服务端根本不装载（连全局 mixin 都不应用），
+    /// 不可能让启动失败。真正的 `Blocking` 留给「jar 没声明 client、
+    /// 上游却标仅客户端」——那种服务端会装载它。
+    #[test]
+    fn loader_skipped_client_env_is_review_not_blocking() {
+        let mut skipped = ModCapability::empty("optifine_like.jar");
+        skipped.loaders = vec![ModLoader::Fabric];
+        skipped.side = SideVerdict::declared(SideSupport::Required, SideSupport::Unsupported);
+        skipped.loader_skips_on_server = true;
+        assert_eq!(skipped.risk(), Risk::Review);
+
+        // 同一个「仅客户端」结论，没有该事实时仍是 Blocking
+        let mut plain = ModCapability::empty("plain.jar");
+        plain.side = SideVerdict::declared(SideSupport::Required, SideSupport::Unsupported);
+        assert_eq!(plain.risk(), Risk::Blocking);
     }
 
     /// library 的双端正常结论不变化

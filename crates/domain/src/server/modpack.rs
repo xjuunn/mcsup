@@ -493,6 +493,97 @@ impl PackMemberGraph {
             }
         }
     }
+
+    /// 用落盘 jar 自报的依赖事实复核「被救援」的边是否真实
+    ///
+    /// [`Self::retained`] 的救援边来自上游声明（Modrinth 版本元数据里的
+    /// `dependencies[].required`）。声明可能与 jar 实际不符：实测 Aged 把
+    /// `modmenu` / `mcqoy` 判成被别的成员「必需」，而这些 jar 的
+    /// `fabric.mod.json` 根本没有对应的 `depends`。下载前无 jar 可核，只能
+    /// 先信声明；下载后用 jar 的 `depends` 终审，就能撤回这些假边。
+    ///
+    /// 判定只信 jar 自己：从「无条件会装」（没被自身事实丢弃）的成员出发，
+    /// 只有当某个被丢弃成员的 modid（含别名）真的出现在某个已装 jar 的必需
+    /// 依赖里，才把它救回来；否则撤回。这与 [`Self::retained`] 的不动点同一
+    /// 口径，只是把「上游项目 ID」换成 jar 的「modid」。
+    ///
+    /// `facts` 必须覆盖 [`Self::retained`] 里的**全部**哈希——任何一个 jar
+    /// 读不出来都返回 `None`，调用方退回原行为（宁可多装，不能误删）。
+    #[must_use]
+    pub fn retained_from_jars(&self, facts: &MemberFacts) -> Option<BTreeSet<String>> {
+        let retained = self.retained();
+        // 事实不齐：放弃复核
+        if !retained.iter().all(|hash| facts.covers(hash)) {
+            return None;
+        }
+        // 无条件会装的那批；被丢弃的靠 jar 边重新判断
+        let mut kept: BTreeSet<String> = retained
+            .iter()
+            .filter(|hash| !self.dropped(hash))
+            .cloned()
+            .collect();
+        loop {
+            let mut needed: BTreeSet<&str> = BTreeSet::new();
+            for hash in &kept {
+                if let Some(requires) = facts.requires.get(hash) {
+                    needed.extend(requires.iter().map(String::as_str));
+                }
+            }
+            let mut grew = false;
+            for hash in &retained {
+                if kept.contains(hash) || !self.dropped(hash) {
+                    continue;
+                }
+                if let Some(provides) = facts.provides.get(hash)
+                    && provides
+                        .iter()
+                        .any(|id| needed.iter().any(|need| need.eq_ignore_ascii_case(id)))
+                {
+                    kept.insert(hash.clone());
+                    grew = true;
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        Some(kept)
+    }
+}
+
+/// 落盘 jar 自报的依赖事实，用于复核救援边（见
+/// [`PackMemberGraph::retained_from_jars`]）
+///
+/// 键是文件哈希，与 [`PackMemberGraph::project_of`] 同键。`provides` 是该
+/// jar 能提供的 modid（自身 id + `provides` 别名），`requires` 是它声明为
+/// 必需、且在服务端生效的依赖 modid。两者都是**jar 自己的说法**，与上游
+/// 项目 ID 无关——加载器解析期只读这里的数据。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemberFacts {
+    /// 文件哈希 → 该 jar 能提供的 modid（自身 id + `provides` 别名）
+    pub provides: BTreeMap<String, Vec<String>>,
+    /// 文件哈希 → 该 jar 声明为必需、且在服务端生效的依赖 modid
+    pub requires: BTreeMap<String, Vec<String>>,
+}
+
+impl MemberFacts {
+    /// 记录一个 jar 的事实
+    pub fn insert(
+        &mut self,
+        hash: impl Into<String>,
+        provides: Vec<String>,
+        requires: Vec<String>,
+    ) {
+        let hash = hash.into();
+        self.provides.insert(hash.clone(), provides);
+        self.requires.insert(hash, requires);
+    }
+
+    /// 该哈希两侧事实是否都已记录（jar 读得出来才算）
+    #[must_use]
+    pub fn covers(&self, hash: &str) -> bool {
+        self.provides.contains_key(hash) && self.requires.contains_key(hash)
+    }
 }
 
 /// 整合包清单解析 / 校验失败
@@ -1027,5 +1118,100 @@ mod tests {
         // 整合包里没有 fabric-api（由加载器或用户另行提供），不该凭空留下东西
         let g = graph(&[("h-x", "x", &["fabric-api"], true)]);
         assert!(g.retained().is_empty());
+    }
+
+    /// 建一份 jar 事实：`(哈希, 提供的 modid, 必需的 modid)`
+    fn facts(entries: &[(&str, &[&str], &[&str])]) -> MemberFacts {
+        let mut out = MemberFacts::default();
+        for (hash, provides, requires) in entries {
+            out.insert(
+                (*hash).to_owned(),
+                provides.iter().map(|id| (*id).to_owned()).collect(),
+                requires.iter().map(|id| (*id).to_owned()).collect(),
+            );
+        }
+        out
+    }
+
+    /// 真救援：jar 的 `depends` 确实声明了被丢弃成员 → 保留
+    #[test]
+    fn retained_from_jars_keeps_a_real_rescue() {
+        // 上游称 a 必需 b；b 的两份事实都证明 a 硬依赖 b
+        let g = graph(&[("h-a", "a", &["b"], false), ("h-b", "b", &[], true)]);
+        let f = facts(&[("h-a", &["a"], &["b"]), ("h-b", &["b"], &[])]);
+        assert_eq!(
+            names(&g.retained_from_jars(&f).expect("齐全")),
+            vec!["h-a", "h-b"]
+        );
+    }
+
+    /// 假救援：上游称 a 必需 b，而 a 的 jar 根本没声明 b → 撤回 b
+    #[test]
+    fn retained_from_jars_drops_a_false_rescue() {
+        let g = graph(&[("h-a", "a", &["b"], false), ("h-b", "b", &[], true)]);
+        let f = facts(&[("h-a", &["a"], &[]), ("h-b", &["b"], &[])]);
+        assert_eq!(names(&g.retained_from_jars(&f).expect("齐全")), vec!["h-a"]);
+    }
+
+    /// 别名：依赖方用别名引用，被救援成员通过 `provides` 命中
+    #[test]
+    fn retained_from_jars_matches_aliases_case_insensitively() {
+        let g = graph(&[("h-a", "a", &["b"], false), ("h-b", "b", &[], true)]);
+        let f = facts(&[
+            ("h-a", &["a"], &["B-ALIAS"]),
+            ("h-b", &["b", "b-alias"], &[]),
+        ]);
+        assert_eq!(
+            names(&g.retained_from_jars(&f).expect("齐全")),
+            vec!["h-a", "h-b"]
+        );
+    }
+
+    /// 有 jar 读不出来（事实不全）→ 返回 None，调用方退回原行为
+    #[test]
+    fn retained_from_jars_returns_none_when_any_jar_is_unreadable() {
+        let g = graph(&[("h-a", "a", &["b"], false), ("h-b", "b", &[], true)]);
+        // 缺 h-b 的事实
+        let f = facts(&[("h-a", &["a"], &["b"])]);
+        assert!(g.retained_from_jars(&f).is_none());
+    }
+
+    /// 链式救援：jar 边 A→B→C 要一路扩张到不动点
+    #[test]
+    fn retained_from_jars_follows_chained_jar_dependencies() {
+        let g = graph(&[
+            ("h-a", "a", &["b"], false),
+            ("h-b", "b", &["c"], true),
+            ("h-c", "c", &[], true),
+            ("h-orphan", "orphan", &[], true),
+        ]);
+        let f = facts(&[
+            ("h-a", &["a"], &["b"]),
+            ("h-b", &["b"], &["c"]),
+            ("h-c", &["c"], &[]),
+            ("h-orphan", &["orphan"], &[]),
+        ]);
+        assert_eq!(
+            names(&g.retained_from_jars(&f).expect("齐全")),
+            vec!["h-a", "h-b", "h-c"]
+        );
+    }
+
+    /// 被「也会被撤回的成员」声明依赖，不构成保护
+    #[test]
+    fn retained_from_jars_ignores_edges_from_dropped_members() {
+        // b 被丢弃且没人真的依赖它（a 的 jar 不声明 b），b 又依赖 c：
+        // c 不该因为 b 的声明被留下
+        let g = graph(&[
+            ("h-a", "a", &[], false),
+            ("h-b", "b", &["c"], true),
+            ("h-c", "c", &[], true),
+        ]);
+        let f = facts(&[
+            ("h-a", &["a"], &[]),
+            ("h-b", &["b"], &["c"]),
+            ("h-c", &["c"], &[]),
+        ]);
+        assert_eq!(names(&g.retained_from_jars(&f).expect("齐全")), vec!["h-a"]);
     }
 }

@@ -1787,9 +1787,14 @@ fn start_with_skip_mod_check_bypasses_preflight() {
     assert_eq!(supervisor.starts().len(), 1);
 }
 
-/// 仅客户端 mod 同样在启动前拦下（`environment` 声明 client）
+/// `environment:"client"` 的 jar 由加载器在专用服务端整个跳过，不可能让启动
+/// 失败 → 预检不拦，正常拉起
+///
+/// 实测（Fabric Loader 0.20.1）：这类 jar 在专用服务端根本不装载，连全局
+/// mixin 也不应用。把它当「会让服务端起不来」拦截是误报——因此 `risk()` 对它
+/// 降为 `Review`，不再产出 `ClientOnly` 阻断。
 #[test]
-fn start_refuses_client_only_mod() {
+fn start_allows_client_environment_mod() {
     let fixture = fabric_fixture(true);
     let mods_dir = fixture.server_dir.join("mods");
     std::fs::create_dir_all(&mods_dir).expect("mkdir");
@@ -1803,13 +1808,8 @@ fn start_refuses_client_only_mod() {
     .expect("write");
     zip.finish().expect("finish");
 
-    let svc = with_preflight(&fixture, Arc::new(FakeSupervisor::stopped()));
-    let err = start(&svc, &fixture.name, true).expect_err("仅客户端必须拦");
-    let LifecycleError::ModsBlocked { issues, .. } = &err else {
-        panic!("{err:?}")
-    };
-    assert!(
-        issues.iter().any(|issue| issue.contains("client-only.jar")),
-        "{issues:?}"
-    );
+    let supervisor = Arc::new(FakeSupervisor::stopped());
+    let svc = with_preflight(&fixture, Arc::clone(&supervisor));
+    start(&svc, &fixture.name, true).expect("加载器会跳过的 jar 不该拦");
+    assert_eq!(supervisor.starts().len(), 1);
 }

@@ -293,6 +293,10 @@ struct FakeSpec {
     server: SideSupport,
     /// 声明的加载器；空表示「没有加载器元数据」，不参与匹配判定
     loaders: Vec<ModLoader>,
+    /// 该 jar 能提供的 modid（自身 id + `provides` 别名）
+    provides: Vec<String>,
+    /// 该 jar 声明为必需的依赖 modid
+    requires: Vec<String>,
 }
 
 impl FakeInspector {
@@ -304,6 +308,8 @@ impl FakeInspector {
                     name: (*name).to_owned(),
                     server: *support,
                     loaders: Vec::new(),
+                    provides: Vec::new(),
+                    requires: Vec::new(),
                 })
                 .collect(),
             library: false,
@@ -319,6 +325,22 @@ impl FakeInspector {
     fn with_loaders(mut self, name: &str, loaders: &[ModLoader]) -> Self {
         if let Some(spec) = self.specs.iter_mut().find(|spec| spec.name == name) {
             spec.loaders = loaders.to_vec();
+        }
+        self
+    }
+
+    /// 指定某个 jar 能提供的 modid（自身 id + 别名）
+    fn with_provides(mut self, name: &str, provides: &[&str]) -> Self {
+        if let Some(spec) = self.specs.iter_mut().find(|spec| spec.name == name) {
+            spec.provides = provides.iter().map(|id| (*id).to_owned()).collect();
+        }
+        self
+    }
+
+    /// 指定某个 jar 声明为必需的依赖 modid
+    fn with_requires(mut self, name: &str, requires: &[&str]) -> Self {
+        if let Some(spec) = self.specs.iter_mut().find(|spec| spec.name == name) {
+            spec.requires = requires.iter().map(|id| (*id).to_owned()).collect();
         }
         self
     }
@@ -342,6 +364,12 @@ impl port::mod_::ModInspector for FakeInspector {
         cap.side = domain::mod_::SideVerdict::declared(SideSupport::Required, spec.server);
         cap.loaders.clone_from(&spec.loaders);
         cap.is_library = self.library;
+        cap.provides.clone_from(&spec.provides);
+        cap.depends = spec
+            .requires
+            .iter()
+            .map(|id| domain::mod_::ModDependency::new(id.clone(), "", true))
+            .collect();
         Ok(cap)
     }
 }
@@ -821,6 +849,127 @@ async fn reports_mods_that_cannot_load_on_a_server() {
         "安装不替用户做处置决定，文件留在原地"
     );
     assert_eq!(applied.file_count, 2, "文件数按清单实际落地算");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 上游声明「a 必需 b」而 b 的 jar 也确实声明了 b → 救援成立，两个都留
+///
+/// 现场：`b` 被上游标成仅客户端（`server_side: unsupported`），本会被丢弃；
+/// 但会装的 `a` 声明硬依赖 `b`，不动点把它救回来。下载后用 `a` 的 jar
+/// `depends` 复核，声明属实，不该撤回。
+#[tokio::test]
+async fn keeps_a_rescue_the_jar_depends_backs() {
+    let (hash_a, hash_b) = (sha1(0xa1), sha1(0xb2));
+    let index = ModpackIndex::new(
+        1,
+        "minecraft",
+        "1.0.0",
+        "Pack",
+        deps(&[("minecraft", "1.21.1"), ("fabric-loader", "0.16.0")]),
+        vec![
+            file_with_sha1("mods/a.jar", 4, EnvTag::Required, &hash_a),
+            file_with_sha1("mods/b.jar", 4, EnvTag::Required, &hash_b),
+        ],
+    )
+    .expect("index");
+    let source: Arc<dyn ModpackSource> = Arc::new(
+        FakeModpackSource::new()
+            .member(&hash_a, "a", &["b"])
+            .member(&hash_b, "b", &[])
+            .client_only(&[hash_b.as_str()]),
+    );
+    let inspector = FakeInspector::new(&[
+        ("a.jar", SideSupport::Required),
+        ("b.jar", SideSupport::Required),
+    ])
+    .with_provides("a.jar", &["a"])
+    .with_provides("b.jar", &["b"])
+    .with_requires("a.jar", &["b"]);
+    let service = service_with_source(index, Vec::new(), FakeDownloader::ok(), source)
+        .with_inspector(Arc::new(inspector));
+    let dir = scratch("rescue-kept");
+
+    let prepared = service
+        .prepare(
+            "P",
+            ModpackInstallOptions::new(&dir),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("prepare");
+    let applied = service
+        .apply(&prepared, &dir, None, &CancellationToken::new())
+        .await
+        .expect("apply");
+
+    assert!(dir.join("mods/a.jar").is_file());
+    assert!(
+        dir.join("mods/b.jar").is_file(),
+        "jar 的 depends 证实了救援，不该撤回"
+    );
+    assert_eq!(applied.file_count, 2);
+    assert_eq!(applied.skipped_client_only, 0);
+    assert!(applied.skipped_client_only_files.is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 上游声明「a 必需 b」而 a 的 jar 根本没声明 → 假救援，落盘后撤回删除
+///
+/// 现场：Aged 的 `modmenu` / `mcqoy`，上游称被别的成员必需，jar 里却没有
+/// 对应 `depends`。加载器解析只读 jar 的 `depends`，删掉不会触发解析期缺失。
+#[tokio::test]
+async fn withdraws_a_false_dependency_rescue() {
+    let (hash_a, hash_b) = (sha1(0xc3), sha1(0xd4));
+    let index = ModpackIndex::new(
+        1,
+        "minecraft",
+        "1.0.0",
+        "Pack",
+        deps(&[("minecraft", "1.21.1"), ("fabric-loader", "0.16.0")]),
+        vec![
+            file_with_sha1("mods/a.jar", 4, EnvTag::Required, &hash_a),
+            file_with_sha1("mods/b.jar", 4, EnvTag::Required, &hash_b),
+        ],
+    )
+    .expect("index");
+    let source: Arc<dyn ModpackSource> = Arc::new(
+        FakeModpackSource::new()
+            .member(&hash_a, "a", &["b"])
+            .member(&hash_b, "b", &[])
+            .client_only(&[hash_b.as_str()]),
+    );
+    let inspector = FakeInspector::new(&[
+        ("a.jar", SideSupport::Required),
+        ("b.jar", SideSupport::Required),
+    ])
+    .with_provides("a.jar", &["a"])
+    .with_provides("b.jar", &["b"]);
+    // a 的 jar 没有声明 b（假救援）
+    let service = service_with_source(index, Vec::new(), FakeDownloader::ok(), source)
+        .with_inspector(Arc::new(inspector));
+    let dir = scratch("rescue-withdrawn");
+
+    let prepared = service
+        .prepare(
+            "P",
+            ModpackInstallOptions::new(&dir),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("prepare");
+    let applied = service
+        .apply(&prepared, &dir, None, &CancellationToken::new())
+        .await
+        .expect("apply");
+
+    assert!(dir.join("mods/a.jar").is_file());
+    assert!(
+        !dir.join("mods/b.jar").exists(),
+        "jar 的 depends 没有证实救援，应撤回删除"
+    );
+    assert_eq!(applied.file_count, 1);
+    assert_eq!(applied.skipped_client_only, 1);
+    assert_eq!(applied.skipped_client_only_files, vec!["mods/b.jar"]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
