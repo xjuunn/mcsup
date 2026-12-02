@@ -605,14 +605,17 @@ impl ArtifactDownloader for FileDownloader {
 
     /// 批量下载：有界并发 + 整批进度 + 单文件瞬态重试
     ///
-    /// 三件事叠加起来才谈得上「快」：
+    /// 四件事叠加起来才谈得上「快」：
     ///
     /// 1. **并发**：批量里的文件彼此独立，串行时链路大部分时间在等首字节；
     ///    有界并发让多个文件的重叠等待段并起来，聚合吞吐成倍提升
     /// 2. **整批进度**：`BatchSink` 把每个文件的从零进度换算成整批累计值，
     ///    进度条一条线走到底，不再被单个文件的完成反复归零
-    /// 3. **瞬态重试**：批量动辄数百请求，偶发 5xx / 连接重置不该毁掉整批；
+    /// 3. **文件级瞬态重试**：批量动辄数百请求，偶发 5xx / 连接重置不该毁掉整批；
     ///    只对 [`DownloadError::retryable`] 的失败重试，校验失败与取消不重试
+    /// 4. **串行收尾重试**：并发本身可能招致 CDN 的握手风暴，第一段仍失败的可
+    ///    重试项降到并发 1 再下一次。这一步复用同一份 `done` / `accounted`
+    ///    高水位账本，续传与重传的字节不重复计数，进度连续不回退、不跳变
     ///
     /// 结果顺序与入参一致，某个文件彻底失败不影响其余文件继续下载。
     async fn download_many(
@@ -637,6 +640,13 @@ impl ArtifactDownloader for FileDownloader {
         }
         .min(requests.len().max(1));
 
+        // 每个文件一份高水位账本：并发阶段与串行重试阶段共用同一份，
+        // 续传重传的字节才不会被重复计入整批进度
+        let accounted: Vec<Arc<AtomicU64>> = requests
+            .iter()
+            .map(|_| Arc::new(AtomicU64::new(0)))
+            .collect();
+
         // 先把每个文件的 future 实体化到 Vec，再交给 stream：
         // 直接在 `stream::iter(iter.map(..))` 里构造会让闭包绑定到某一个具体
         // 生命周期，`buffer_unordered` 要求它对任意生命周期成立，编译器会报
@@ -646,9 +656,16 @@ impl ArtifactDownloader for FileDownloader {
             .enumerate()
             .map(|(index, request)| {
                 let done = Arc::clone(&done);
+                let accounted = Arc::clone(&accounted[index]);
                 async move {
+                    let ctx = BatchContext {
+                        done: &done,
+                        total,
+                        progress,
+                        cancel,
+                    };
                     let outcome = self
-                        .download_with_retry(request, &done, total, progress, cancel)
+                        .download_with_retry(request, &accounted, FILE_MAX_ATTEMPTS, &ctx)
                         .await;
                     (index, outcome)
                 }
@@ -663,39 +680,84 @@ impl ArtifactDownloader for FileDownloader {
 
         // 并发完成顺序是乱的，按入参下标归位，保证结果与调用方预期一一对应
         outcomes.sort_by_key(|(index, _)| *index);
-        outcomes.into_iter().map(|(_, outcome)| outcome).collect()
+        let mut results: Vec<Result<DownloadedArtifact, DownloadError>> =
+            outcomes.into_iter().map(|(_, outcome)| outcome).collect();
+
+        // 第二段：并发阶段的瞬态失败降到并发 1，逐文件再下一次。
+        //
+        // 跨境 CDN 在大量并发握手时容易重置连接，把同时在途的文件数降到 1 才
+        // 避得开握手风暴——并发正是失败的原因。这里复用第一段的 `done` 与每文件
+        // 的 `accounted` 高水位：下载器报告的是本文件累计已传字节（分段续传时含
+        // 已写前缀），高水位只放行超出部分，已计入的字节不再重算，进度条接着往
+        // 上走而不是静默后一次跳满。串行重试仍失败即真实故障，原样返回、不跳过。
+        for (index, outcome) in results.iter_mut().enumerate() {
+            if outcome.is_ok() || cancel.is_cancelled() {
+                continue;
+            }
+            let retryable = outcome.as_ref().err().is_some_and(DownloadError::retryable);
+            if !retryable {
+                continue;
+            }
+            let accounted = Arc::clone(&accounted[index]);
+            let ctx = BatchContext {
+                done: &done,
+                total,
+                progress,
+                cancel,
+            };
+            *outcome = self
+                .download_with_retry(&requests[index], &accounted, 1, &ctx)
+                .await;
+        }
+
+        results
     }
+}
+
+/// 批量下载跨文件共享的进度与取消上下文
+///
+/// 并发阶段与串行重试阶段共用同一份：`done` 是整批累计字节，进度上报与取消都从
+/// 这里取，避免把同一组参数逐层透传、把 [`FileDownloader::download_with_retry`]
+/// 的签名撑到难读。
+struct BatchContext<'a> {
+    /// 整批已完成字节（所有文件共享）
+    done: &'a Arc<AtomicU64>,
+    /// 整批声明总字节
+    total: Option<u64>,
+    /// 上层进度 sink
+    progress: Option<&'a dyn ProgressSink>,
+    /// 取消令牌
+    cancel: &'a CancellationToken,
 }
 
 impl FileDownloader {
     /// 带瞬态重试的单文件下载
     ///
-    /// 高水位账本跨尝试保留：重试、换镜像、分段回退都会让单文件进度从 0 重来，
-    /// 只按历史最高值计入才不会把同一段字节算两遍。失败尝试的字节因此不需要
-    /// 从整批总数里退还——它们本来就没被重复计入。
+    /// 高水位账本（`ctx.done` 与 `accounted`）由批量编排持有并跨阶段复用：重试、
+    /// 换镜像、分段回退都会让单文件进度从 0 重来，只按历史最高值计入才不会把同一
+    /// 段字节算两遍。`accounted` 因此不在函数内新建——并发阶段与串行重试阶段共用
+    /// 同一份，续传时进度才能接着往上走，而不是被重置回 0。
     async fn download_with_retry(
         &self,
         request: &DownloadRequest,
-        done: &Arc<AtomicU64>,
-        total: Option<u64>,
-        progress: Option<&dyn ProgressSink>,
-        cancel: &CancellationToken,
+        accounted: &Arc<AtomicU64>,
+        max_attempts: u32,
+        ctx: &BatchContext<'_>,
     ) -> Result<DownloadedArtifact, DownloadError> {
         let mut attempt = 1_u32;
-        let accounted = Arc::new(AtomicU64::new(0));
         loop {
-            let batch = progress.map(|upstream| BatchSink {
-                done: Arc::clone(done),
-                accounted: Arc::clone(&accounted),
+            let batch = ctx.progress.map(|upstream| BatchSink {
+                done: Arc::clone(ctx.done),
+                accounted: Arc::clone(accounted),
                 cap: request.expected_size,
-                total,
+                total: ctx.total,
                 upstream,
             });
             let sink = batch.as_ref().map(|sink| sink as &dyn ProgressSink);
-            match self.download(request, sink, cancel).await {
+            match self.download(request, sink, ctx.cancel).await {
                 Ok(artifact) => return Ok(artifact),
                 Err(err)
-                    if err.retryable() && attempt < FILE_MAX_ATTEMPTS && !cancel.is_cancelled() =>
+                    if err.retryable() && attempt < max_attempts && !ctx.cancel.is_cancelled() =>
                 {
                     tokio::time::sleep(FILE_RETRY_DELAY * attempt).await;
                     attempt += 1;
@@ -2124,6 +2186,107 @@ mod tests {
             .await;
         assert_eq!(outcomes.len(), 1);
         assert!(outcomes[0].is_ok());
+        Ok(())
+    }
+
+    /// 并发阶段瞬态失败的文件，由批量内的串行重试以连续进度补齐，且不重复计数
+    ///
+    /// 现场：跨境 CDN 在并发握手时重置连接，部分文件在并发段失败后转入**静默**的
+    /// 串行重试——进度条冻结在某一点，重试全部完成后一次跳满。修复后串行重试
+    /// 复用同一份高水位账本，进度在这段时间里接着往上走。
+    ///
+    /// 用「前 N 次连接在传了首块后中断」的来源模拟握手风暴：并发段耗尽
+    /// `FILE_MAX_ATTEMPTS` 后失败，串行重试才成功。断言恢复、单调、不越过总量、
+    /// 最终到满，且中途存在来自串行重试的多个中间样本（不是从冻结值一次跳满）。
+    #[tokio::test]
+    async fn download_many_serial_retry_reports_continuous_progress() -> Result<(), Box<dyn Error>>
+    {
+        struct FlakyReader {
+            chunks: std::vec::IntoIter<Vec<u8>>,
+            /// 只发出首块后即报连接重置，模拟传输中途断开
+            break_after_first: bool,
+            sent_one: bool,
+        }
+
+        #[async_trait]
+        impl ByteReader for FlakyReader {
+            async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, SourceError> {
+                if self.break_after_first && self.sent_one {
+                    return Err(SourceError::Network(Box::new(std::io::Error::other(
+                        "connection reset",
+                    ))));
+                }
+                match self.chunks.next() {
+                    Some(chunk) => {
+                        if self.break_after_first {
+                            self.sent_one = true;
+                        }
+                        Ok(Some(chunk))
+                    }
+                    None => Ok(None),
+                }
+            }
+        }
+
+        struct FlakySource {
+            chunks: Vec<Vec<u8>>,
+            /// 前若干次连接在首块后中断（递减，消耗完即恢复正常）
+            break_left: AtomicU32,
+        }
+
+        #[async_trait]
+        impl ByteSource for FlakySource {
+            async fn open(&self, _location: &Url) -> Result<Box<dyn ByteReader>, SourceError> {
+                let left = self.break_left.load(Ordering::SeqCst);
+                let break_after_first = left > 0;
+                if break_after_first {
+                    self.break_left.store(left - 1, Ordering::SeqCst);
+                }
+                Ok(Box::new(FlakyReader {
+                    chunks: self.chunks.clone().into_iter(),
+                    break_after_first,
+                    sent_one: false,
+                }))
+            }
+        }
+
+        let dir = tempdir()?;
+        // 400 KiB、4 块、单流（< 512 KiB 不分段），每块一次进度回调
+        let chunk = vec![b'x'; 100_000];
+        let chunks = vec![chunk.clone(), chunk.clone(), chunk.clone(), chunk];
+        let payload: Vec<u8> = chunks.concat();
+        let total = payload.len() as u64;
+
+        // 并发段会尝试 FILE_MAX_ATTEMPTS 次、每次首块后断；串行重试才成功
+        let source = Arc::new(FlakySource {
+            chunks,
+            break_left: AtomicU32::new(FILE_MAX_ATTEMPTS),
+        });
+        let downloader = FileDownloader::new(source);
+        let requests = vec![batch_request(dir.path(), "flaky.jar", &payload)];
+        let sink = RecordingSink::new();
+
+        let outcomes = downloader
+            .download_many(&requests, 1, Some(&sink), &CancellationToken::new())
+            .await;
+
+        assert!(outcomes[0].is_ok(), "串行重试应恢复：{:?}", outcomes[0]);
+        assert_eq!(std::fs::read(dir.path().join("flaky.jar"))?, payload);
+
+        let samples = sink.samples();
+        let mut last = 0;
+        for (done, _) in &samples {
+            assert!(*done >= last, "进度回退：{samples:?}");
+            assert!(*done <= total, "进度越过总量：{samples:?}");
+            last = *done;
+        }
+        assert_eq!(last, total, "最终必须到达总量：{samples:?}");
+        // 串行重试阶段必须连续上报，不能冻结后一次跳满
+        let intermediate = samples
+            .iter()
+            .filter(|(done, _)| *done > 0 && *done < total)
+            .count();
+        assert!(intermediate >= 2, "串行重试应产生多个中间样本：{samples:?}");
         Ok(())
     }
 
