@@ -525,6 +525,11 @@ impl McsupBuilder {
             }
         };
 
+        // 流式下载的在途上限先于任何客户端生效：服务器安装、Java 运行时、
+        // Modrinth CDN 各自构造客户端，但套接字都算在本进程头上
+        if let Some(config) = &self.config {
+            provider::http::set_inflight_connections(config.resolved_download_inflight());
+        }
         let bytes = Arc::new(
             HttpByteSource::new().map_err(|err| BootstrapError::Transport(Box::new(err)))?,
         );

@@ -43,7 +43,7 @@ serde = { workspace = true, features = ["derive"] }
 sha2 = "0.11.0"
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
 url.workspace = true
 # zip 的 deflate-flate2 需要具体 zlib 后端；与 file 一样取 flate2 默认的
@@ -59,4 +59,4 @@ workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 testkit = { package = "mcsup-testkit", path = "../testkit" }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "net", "io-util", "sync"] }
