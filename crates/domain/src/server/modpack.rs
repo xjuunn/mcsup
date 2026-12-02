@@ -503,9 +503,14 @@ impl PackMemberGraph {
     /// 先信声明；下载后用 jar 的 `depends` 终审，就能撤回这些假边。
     ///
     /// 判定只信 jar 自己：从「无条件会装」（没被自身事实丢弃）的成员出发，
-    /// 只有当某个被丢弃成员的 modid（含别名）真的出现在某个已装 jar 的必需
-    /// 依赖里，才把它救回来；否则撤回。这与 [`Self::retained`] 的不动点同一
-    /// 口径，只是把「上游项目 ID」换成 jar 的「modid」。
+    /// 只有当某个被丢弃成员的 modid（含别名）真的补上了某个已装成员**尚无
+    /// 供给**的必需依赖，才把它救回来；否则撤回。这与 [`Self::retained`] 的
+    /// 不动点同一口径，只是把「上游项目 ID」换成 jar 的「modid」。
+    ///
+    /// 与项目 ID 不同，同一个 modid 可能被多个 jar 提供（别名、Jar-in-Jar
+    /// 内嵌，例如 `modmenu` 内嵌了 `fabric-api` 的若干模块）。因此不能只看
+    /// 「有没有人需要」：已被别的已装成员满足的需求，不构成对某个被丢弃成员
+    /// 的理由，否则会把仅仅因为内嵌了公共库的客户端 mod 一直留在服务端。
     ///
     /// `facts` 必须覆盖 [`Self::retained`] 里的**全部**哈希——任何一个 jar
     /// 读不出来都返回 `None`，调用方退回原行为（宁可多装，不能误删）。
@@ -523,10 +528,16 @@ impl PackMemberGraph {
             .cloned()
             .collect();
         loop {
-            let mut needed: BTreeSet<&str> = BTreeSet::new();
+            // 已装成员的必需依赖（需求）与它们已能提供的 modid（供给）。
+            // 只有「需求中尚无供给」的那部分，才需要被丢弃成员来补。
+            let mut needed: BTreeSet<String> = BTreeSet::new();
+            let mut satisfied: BTreeSet<String> = BTreeSet::new();
             for hash in &kept {
+                if let Some(provides) = facts.provides.get(hash) {
+                    satisfied.extend(provides.iter().map(|id| id.to_ascii_lowercase()));
+                }
                 if let Some(requires) = facts.requires.get(hash) {
-                    needed.extend(requires.iter().map(String::as_str));
+                    needed.extend(requires.iter().map(|id| id.to_ascii_lowercase()));
                 }
             }
             let mut grew = false;
@@ -534,12 +545,18 @@ impl PackMemberGraph {
                 if kept.contains(hash) || !self.dropped(hash) {
                     continue;
                 }
-                if let Some(provides) = facts.provides.get(hash)
-                    && provides
-                        .iter()
-                        .any(|id| needed.iter().any(|need| need.eq_ignore_ascii_case(id)))
-                {
+                let Some(provides) = facts.provides.get(hash) else {
+                    continue;
+                };
+                let satisfies_unmet = provides.iter().any(|id| {
+                    let id = id.to_ascii_lowercase();
+                    needed.contains(&id) && !satisfied.contains(&id)
+                });
+                if satisfies_unmet {
                     kept.insert(hash.clone());
+                    // 立刻记入供给，避免同一轮里另一个提供同一 modid 的成员
+                    // 被重复救回
+                    satisfied.extend(provides.iter().map(|id| id.to_ascii_lowercase()));
                     grew = true;
                 }
             }
@@ -1213,5 +1230,41 @@ mod tests {
             ("h-c", &["c"], &[]),
         ]);
         assert_eq!(names(&g.retained_from_jars(&f).expect("齐全")), vec!["h-a"]);
+    }
+
+    /// 冗余供给：被丢弃成员提供了某个必需 modid，但别的已装成员已经提供，
+    /// 不算救援。真实场景：`modmenu` 内嵌 fabric-api 模块，而 `fabric-api`
+    /// 本身已装——不能因为这份重复供给把客户端 mod 留在服务端。
+    #[test]
+    fn retained_from_jars_does_not_rescue_a_redundant_provider() {
+        let g = graph(&[
+            ("h-app", "app", &["b"], false),
+            ("h-api", "fabric-api", &[], false),
+            ("h-b", "b", &[], true),
+        ]);
+        let f = facts(&[
+            ("h-app", &["app"], &["fabric-api-base"]),
+            ("h-api", &["fabric-api", "fabric-api-base"], &[]),
+            ("h-b", &["b", "fabric-api-base"], &[]),
+        ]);
+        assert_eq!(
+            names(&g.retained_from_jars(&f).expect("齐全")),
+            vec!["h-api", "h-app"],
+            "必需依赖已由已装成员满足，不应再救回重复提供者"
+        );
+    }
+
+    /// 唯一供给：同样的必需 modid 没有别的已装成员提供时仍要救回
+    #[test]
+    fn retained_from_jars_rescues_an_unmet_provider() {
+        let g = graph(&[("h-app", "app", &["b"], false), ("h-b", "b", &[], true)]);
+        let f = facts(&[
+            ("h-app", &["app"], &["unique-lib"]),
+            ("h-b", &["b", "unique-lib"], &[]),
+        ]);
+        assert_eq!(
+            names(&g.retained_from_jars(&f).expect("齐全")),
+            vec!["h-app", "h-b"]
+        );
     }
 }
