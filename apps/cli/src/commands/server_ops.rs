@@ -6,7 +6,7 @@ use crate::output::Printer;
 use crate::progress::TaskSpinner;
 use crate::prompts;
 use anyhow::{Context, Result};
-use comfy_table::{Cell, Color, Table};
+use comfy_table::{Cell, Color};
 use mcsup::domain::server::status::ServerStatus;
 use mcsup::domain::server::version::{ServerVariant, VersionId};
 use mcsup::domain::workspace::{WorkspaceId, WorkspaceName};
@@ -237,7 +237,7 @@ pub(crate) fn list(filter: &mcsup::service::OriginFilter, printer: Printer) -> R
             "no servers yet; run `mcsup server create` first",
         ),
         || {
-            let mut table = Table::new();
+            let mut table = crate::output::compact_table();
             table.set_header([
                 crate::i18n::text(lang, "名称", "name"),
                 crate::i18n::text(lang, "来源", "origin"),

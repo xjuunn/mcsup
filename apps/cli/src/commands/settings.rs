@@ -11,7 +11,6 @@ use crate::output::{self, Printer};
 use crate::progress::{ScanProgress, TaskSpinner};
 use crate::prompts;
 use anyhow::{Context, Result, anyhow};
-use comfy_table::{ContentArrangement, Table};
 use mcsup::domain::server::settings::{BACKUP_SCOPE_ALL, ServerSettings, SettingKey};
 use mcsup::port::JavaRuntimeRepository as _;
 use mcsup::protocol::cli::{JarJson, SetJson, VersionJson};
@@ -251,8 +250,7 @@ pub(crate) fn version(name: &str, printer: Printer) -> Result<()> {
         } else {
             payload.source.to_owned()
         };
-        let mut table = Table::new();
-        table.set_content_arrangement(ContentArrangement::Dynamic);
+        let mut table = output::compact_table();
         let l = printer.lang();
         table.set_header([
             crate::i18n::text(l, "项", "field"),

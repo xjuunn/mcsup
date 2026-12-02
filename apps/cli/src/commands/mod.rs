@@ -110,7 +110,7 @@ fn print_version(printer: Printer) -> Result<()> {
         let label = |zh: &'static str, en: &'static str| {
             comfy_table::Cell::new(crate::i18n::pick(lang, zh, en))
         };
-        let mut table = comfy_table::Table::new();
+        let mut table = crate::output::compact_table();
         table.set_header([label("项", "field"), label("值", "value")]);
         table.add_row([
             label("程序", "program"),

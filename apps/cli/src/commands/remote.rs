@@ -15,7 +15,6 @@ use crate::output::Printer;
 use crate::progress::TaskSpinner;
 use crate::prompts;
 use anyhow::{Context, Result};
-use comfy_table::Table;
 use mcsup::auth::{ClientId, ClientRegistry, CredentialStore, CredentialVault, StoredCredential};
 use mcsup::port::{Origin, RemoteName};
 use mcsup::protocol::cli::{
@@ -382,7 +381,7 @@ fn list(file: &ConfigFile, printer: Printer) -> Result<()> {
             "no remotes paired; run `mcsup remote connect`",
         ),
         || {
-            let mut table = Table::new();
+            let mut table = crate::output::compact_table();
             table.set_header([
                 crate::i18n::text(lang, "名称", "name"),
                 crate::i18n::text(lang, "目标", "target"),

@@ -562,3 +562,20 @@ fn list_table_has_no_borders() {
     assert!(!text.contains("│"), "表格不该有列分隔: {text}");
     assert!(text.contains("plain.jar"), "{text}");
 }
+
+/// `server ls` 也是无边框表格：七列在窄终端下最容易溢出，必须走同一套紧凑样式
+#[test]
+fn server_ls_table_has_no_borders() {
+    let home = temp_home();
+    let _ = workspace_with_server(&home);
+
+    let out = run(
+        home.path(),
+        &["server", "ls", "--origin", "local", "--lang", "zh"],
+    );
+    ok(&out, "server ls");
+    let text = stdout(&out);
+    assert!(!text.contains("+---"), "表格不该有外框: {text}");
+    assert!(!text.contains("│"), "表格不该有列分隔: {text}");
+    assert!(text.contains("srv1"), "{text}");
+}

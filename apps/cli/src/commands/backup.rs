@@ -12,7 +12,6 @@ use crate::output::{self, Printer};
 use crate::progress::TaskSpinner;
 use crate::prompts;
 use anyhow::{Context, Result};
-use comfy_table::{ContentArrangement, Table};
 use mcsup::domain::backup::{
     BackupScope, ContentHash, Page, RestoreTarget, RetentionInput, SnapshotId, SnapshotSummary,
     parse_age,
@@ -165,8 +164,7 @@ pub(crate) fn list(name: &str, page: usize, page_size: usize, printer: Printer) 
             ));
             return Ok(());
         }
-        let mut table = Table::new();
-        table.set_content_arrangement(ContentArrangement::Dynamic);
+        let mut table = output::compact_table();
         table.set_header([
             "ID",
             crate::i18n::text(printer.lang(), "时间", "time"),

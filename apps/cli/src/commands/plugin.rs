@@ -10,10 +10,9 @@ use crate::commands::plugin_bindings::{BoundPlugins, StartGate, spawn_watch};
 use crate::commands::plugin_host;
 use crate::config;
 use crate::diagnostic::AppDiagnostic;
-use crate::output::{OutputFormat, Printer};
+use crate::output::{OutputFormat, Printer, compact_table};
 use crate::progress::TaskSpinner;
 use anyhow::{Context, Result, anyhow};
-use comfy_table::Table;
 use mcsup::domain::plugin::PluginId;
 use mcsup::domain::plugin::capability::Capability;
 use mcsup::domain::plugin::descriptor::Descriptor;
@@ -203,7 +202,7 @@ fn list(printer: Printer, json: bool) -> Result<()> {
             ));
             return Ok(());
         }
-        let mut table = Table::new();
+        let mut table = compact_table();
         table.set_header(["ID", "版本", "状态", "启用", "待确认", "安全"]);
         for record in &records {
             let state = service.status(&record.id).map_or_else(
@@ -2165,7 +2164,7 @@ fn status(id: &str, printer: Printer, json: bool) -> Result<()> {
     let record = service.record(&id)?;
     let status = service.status(&id)?;
     if printer.is_human() {
-        let mut table = Table::new();
+        let mut table = compact_table();
         table.set_header(["项", "值"]);
         let mut row = |name: &str, value: String| {
             table.add_row([comfy_table::Cell::new(name), comfy_table::Cell::new(value)]);
@@ -2238,7 +2237,7 @@ fn ops(id: &str, printer: Printer, json: bool) -> Result<()> {
             ));
             return Ok(());
         }
-        let mut table = Table::new();
+        let mut table = compact_table();
         table.set_header(["op", "类型", "展示", "风险", "标题"]);
         for resolved in &descriptor.ops {
             table.add_row([
@@ -2420,7 +2419,7 @@ fn config_cmd(action: &PluginConfigAction, printer: Printer) -> Result<()> {
                     ));
                     return Ok(());
                 }
-                let mut table = Table::new();
+                let mut table = compact_table();
                 table.set_header(["键", "值"]);
                 for (name, value) in object {
                     let rendered = match value {
@@ -2685,7 +2684,7 @@ fn print_revocations(list: &RevocationList, printer: Printer) -> Result<()> {
                 "no revoked plugins",
             ));
         } else {
-            let mut table = Table::new();
+            let mut table = compact_table();
             table.set_header(["插件", "版本", "原因"]);
             for entry in &list.entries {
                 table.add_row([
@@ -3021,7 +3020,7 @@ fn doctor(printer: Printer, json: bool) -> Result<()> {
                 "plugin check passed",
             ));
         } else {
-            let mut table = Table::new();
+            let mut table = compact_table();
             table.set_header(["级别", "插件", "说明"]);
             for finding in &findings {
                 table.add_row([

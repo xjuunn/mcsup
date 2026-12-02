@@ -4,7 +4,6 @@ use crate::diagnostic::AppDiagnostic;
 use crate::output::Printer;
 use crate::prompts::{self, WorkspaceLocation};
 use anyhow::{Context, Result};
-use comfy_table::Table;
 use mcsup::protocol::cli::{
     DoctorFindingJson, DoctorJson, WorkspaceInitRow, WorkspaceRemoveJson, WorkspaceRow,
     WorkspaceUseJson,
@@ -488,7 +487,7 @@ fn list(
             "no workspaces yet; run `mcsup workspace init` first",
         ),
         || {
-            let mut table = Table::new();
+            let mut table = crate::output::compact_table();
             table.set_header([
                 crate::i18n::text(lang, "名称", "name"),
                 crate::i18n::text(lang, "来源", "origin"),
