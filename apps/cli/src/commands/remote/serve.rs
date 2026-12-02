@@ -5,8 +5,7 @@ use super::agent_files::{
     remove_listen_addr, remove_pid, resolve_listen, terminate, write_listen_addr, write_pid,
 };
 use super::{
-    AppDiagnostic, Arc, ClientRegistry, Context, Path, Printer, Result, ServeAction, Table,
-    host_name,
+    AppDiagnostic, Arc, ClientRegistry, Context, Path, Printer, Result, ServeAction, host_name,
 };
 
 /// `remote serve start|stop|status`：后台常驻 agent 的生命周期
@@ -564,7 +563,7 @@ pub(super) fn render_serve_status(
     if records.is_empty() {
         return;
     }
-    let mut table = Table::new();
+    let mut table = crate::output::compact_table();
     table.set_header([
         crate::i18n::text(lang, "客户端", "client"),
         crate::i18n::text(lang, "名称", "name"),

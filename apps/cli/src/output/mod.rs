@@ -230,7 +230,7 @@ impl Printer {
     ) -> anyhow::Result<()> {
         match self.format {
             OutputFormat::Human => {
-                let mut table = Table::new();
+                let mut table = compact_table();
                 table.set_header([
                     crate::i18n::pick(self.lang, "项", "field"),
                     crate::i18n::pick(self.lang, "值", "value"),
