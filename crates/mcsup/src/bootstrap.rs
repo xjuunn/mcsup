@@ -511,6 +511,10 @@ impl McsupBuilder {
     /// 见 [`BootstrapError`]
     #[allow(clippy::too_many_lines)] // 装配序列本身长；拆出小函数只会增加跳转
     pub fn build(self, data_dir: &Path) -> Result<Mcsup, BootstrapError> {
+        // 组合根是各入口装配的必经点：在建立任何网络客户端之前把 fd 软上限抬高。
+        // 下载峰值远超登录会话默认的 256，配额不足会报成 `Too many open files` 或
+        // 伪造的 DNS 错误（见 `provider::sys`）。
+        provider::sys::raise_fd_limit();
         let db_root = data_dir.join("db");
         // 借 `self.store` 而不是 move：后面算路由组件还要用 `&self`
         let store = match &self.store {

@@ -42,6 +42,10 @@ rustls = { version = "0.23", default-features = false, features = [
 serde = { workspace = true, features = ["derive"] }
 sha2 = "0.11.0"
 serde_json.workspace = true
+# 启动时抬高 fd 软上限：macOS 的登录会话默认只给 256 个，一次大整合包安装
+# 的并发连接峰值远超此数。rustix 提供安全的 `setrlimit`（无需 unsafe），
+# 与已有的传递依赖同版本，只多打开 `process` feature。
+rustix = { version = "1.1", features = ["process"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace = true
