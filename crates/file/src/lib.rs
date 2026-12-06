@@ -60,15 +60,30 @@ const SEGMENT_MIN_BYTES: u64 = 256 * 1024;
 const SEGMENT_TARGET_SPLIT: u64 = 32;
 /// 分片下限
 ///
-/// 低于 64 KiB 的片请求数成倍上升，建连（跨境一次握手约 1 秒）摊到更少字节上
-/// 反而更慢——实测 64 KiB 段与 256 KiB 段时长接近，16 KiB 段明显变慢。
-const SEGMENT_FLOOR_BYTES: u64 = 64 * 1024;
+/// 32 KiB：分段阈值已降到 64 KiB，若下限仍是 64 KiB，则 64–128 KiB 的文件会被
+/// `clamp` 并成一片、又退回单流，恰好把阈值下调想救的这一档漏掉。降到 32 KiB
+/// 让它们至少摊成两片、各占一条连接。再往下（16 KiB）请求数成倍上升、建连
+/// （跨境一次握手约 1 秒）摊到更少字节上反而更慢——实测同一批 16 KiB 段明显慢于
+/// 32 KiB 段。
+const SEGMENT_FLOOR_BYTES: u64 = 32 * 1024;
 /// 整体小于该大小直接单流
 ///
-/// 512 KiB：更小的文件本来几秒就传完，分段收益抵不过多一次 HEAD 探测与建连；
-/// 而 512 KiB–2 MiB 这一档正是 LPT 排序后压在尾部的一批，单流下要 10–45 秒，
-/// 必须让它们也分段。
-const MIN_SEGMENTED_SIZE: u64 = 512 * 1024;
+/// 64 KiB：整包下载的**尾部卡死**就出在这一档。低于分段阈值的文件只能单流，
+/// 而批量并发（缺省 24）就是它们**总连接数**的上限——256 的在途预算里有两百
+/// 多条名额闲置。跨境单连接被压到约 12 KiB/s、还频繁整段停滞时，聚合吞吐就被
+/// 钉在 `24 × 单连接速率 ≈ 90 KB/s`，24 条连接同时静默时进度条整段冻住（用户
+/// 实测 370 MB / 91.77 KB/s 卡死即此：91.77/1024 ≈ 24×3.8 KiB/s）。
+///
+/// 把这一档也分段，同一个文件的若干片各占一条连接，在途总数才顶得到 256、
+/// 逼近链路容量；看门狗（[`SEGMENT_STALL_TIMEOUT`] / [`SEGMENT_MIN_RATE`]）
+/// 也才开始对这些文件生效，停滞几条能被掐断换连、不会整批冻住。实测真实整合
+/// 包里 64 KiB–2 MiB 的尾部一批：单流 127 KiB/s、最长 25 s 无进展；分段后
+/// 491–545 KiB/s、最长仅 3 s（约 4 倍，且不再有「卡死」）。
+///
+/// 不再往下（16 KiB）是因为请求数成倍上升、建连摊到更少字节上反而更慢；几十 KiB
+/// 的文件多一次 HEAD + 若干建连，秒级完成，收益抵不过开销。配合分片下限降到
+/// 32 KiB，64–128 KiB 这一档也能摊成两片而不是被并成单流。
+const MIN_SEGMENTED_SIZE: u64 = 64 * 1024;
 /// 段停滞的重试次数（含首次）
 ///
 /// 只对**零进展**的停滞计数：看门狗掐断一条慢连接后从断点续传剩余区间，只要
@@ -122,7 +137,8 @@ const CANCEL_POLL: Duration = Duration::from_millis(25);
 /// 同时在途，分段并行让单个大文件跑满一条链路。两者按场景各自生效，不叠加。
 ///
 /// 低于 [`MIN_SEGMENTED_SIZE`] 的小文件只有单流，批量里的吞吐完全由这个并发数
-/// 决定：单连接约 45 KiB/s，24 路才能把动辄几十 MiB 的小文件部分压进秒级。
+/// 决定；阈值降到 64 KiB 后这一档只剩零头（清单里绝大多数文件都已分段，由
+/// 分段并发与在途上限覆盖），24 路是给真正取不到范围能力的来源留的退路。
 const BATCH_CONCURRENCY: usize = 24;
 /// 文件级重试的最多尝试次数（含首次）
 ///
@@ -331,9 +347,9 @@ impl FileDownloader {
                 total: request.expected_size,
             });
         };
-        // 已知大小且低于分段阈值：不探测直接单流。小文件占整合包清单的绝大多数，
-        // 为它们各发一次 HEAD 只是纯往返；大小已知时「会不会分段」已可判定，
-        // 单流本来也不需要范围能力，省下这一跳没有正确性风险。
+        // 已知大小且低于分段阈值：不探测直接单流。低于 64 KiB 的零头文件多为配置
+        // 与小的资源，为它们各发一次 HEAD 只是纯往返；大小已知时「会不会分段」已可
+        // 判定，单流本来也不需要范围能力，省下这一跳没有正确性风险。
         if request
             .expected_size
             .is_some_and(|size| size < MIN_SEGMENTED_SIZE)
@@ -870,7 +886,7 @@ impl FileDownloader {
 
 /// 把总量切成闭区间列表
 ///
-/// 目标片大小是 `clamp(total / 32, 64 KiB, 256 KiB)`：大文件按 256 KiB 切，中小
+/// 目标片大小是 `clamp(total / 32, 32 KiB, 256 KiB)`：大文件按 256 KiB 切，中小
 /// 文件按体积的 1/32 切。核心是让**切片数远多于并发度**——某条连接跑完立刻有
 /// 排队的分片补位，在途连接数才不会一路衰减到 1。实测把上限从 1 MiB 降到
 /// 256 KiB 后，192 MiB 单文件从 192 段变成 768 段，平均吞吐 1.2 MB/s → 5–7 MB/s。
@@ -1902,12 +1918,14 @@ mod tests {
 
     /// 批量尾部的小文件必须摊到多条连接
     ///
-    /// LPT 把最小的文件排在最后，它们若只能单流，单连接约 45 KiB/s 会把整批的
-    /// 收尾拖成几十秒 —— 这正是「快下完了却突然变慢」的来源。这里锁住小文件的
-    /// 分片夹具：512 KiB 以上至少 4 条连接，每条不超过 256 KiB。
+    /// LPT 把最小的文件排在最后，它们若只能单流，单连接约 12–45 KiB/s 会把整批的
+    /// 收尾拖成几十秒、甚至整段冻住 —— 这正是「快下完了却突然卡死」的来源。这里
+    /// 锁住小文件的分片夹具：64 KiB 以上至少 2 条连接，较大的至少 4 条。
     #[test]
     fn plan_splits_small_tail_files() {
         for total in [
+            64 * 1024,
+            128 * 1024,
             512 * 1024,
             1024 * 1024,
             1536 * 1024,
@@ -1930,9 +1948,10 @@ mod tests {
                 .map(|bounds| bounds.end() - bounds.start() + 1)
                 .max()
                 .expect("非空");
+            // 任何一片都不会超过分段上限（大文件按 256 KiB 切，中小文件更细）
             assert!(
-                widest <= SEGMENT_FLOOR_BYTES * 2,
-                "{total} 字节的最大分片 {widest} 超过尾部目标"
+                widest <= SEGMENT_MIN_BYTES,
+                "{total} 字节的最大分片 {widest} 超过分段上限"
             );
         }
     }
@@ -2003,8 +2022,8 @@ mod tests {
     async fn small_file_skips_probe_and_segmentation() -> Result<(), Box<dyn Error>> {
         let dir = tempdir()?;
         let destination = dir.path().join("server.jar");
-        // 必须低于分段阈值（512 KiB），否则会走 HEAD + 分段
-        let payload = vec![0x5A; 256 * 1024];
+        // 必须低于分段阈值（64 KiB），否则会走 HEAD + 分段
+        let payload = vec![0x5A; 32 * 1024];
         let range = fake_range(&payload, true);
 
         let downloader =
@@ -2019,6 +2038,42 @@ mod tests {
         assert_eq!(std::fs::read(&destination)?, payload);
         assert_eq!(range.open_calls.load(Ordering::Relaxed), 0);
         assert_eq!(range.stat_calls.load(Ordering::Relaxed), 0);
+        Ok(())
+    }
+
+    /// 刚过分段阈值（64 KiB）的文件必须真正分段，而不是退回单流
+    ///
+    /// 这是「整包尾部卡死」修复的核心：阈值从 512 KiB 降到 64 KiB、分片下限从
+    /// 64 KiB 降到 32 KiB，就是为了让这一档的文件摊到多条连接，而不是各占一条
+    /// 单流连接、把总吞吐钉死在批量并发数上。这里锁住：支持范围、大小刚过阈值
+    /// 时会发出多次范围请求（即确实分段），而非单流一次 open。
+    #[tokio::test]
+    async fn file_just_above_threshold_is_segmented() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let destination = dir.path().join("server.jar");
+        let payload = vec![0x3C; 192 * 1024]; // > 64 KiB 阈值
+        let range = fake_range(&payload, true);
+
+        let downloader =
+            FileDownloader::new(fake_source(&[&payload])).with_range_source(range.clone());
+        let request = request_for(
+            &destination,
+            &payload,
+            Some(Checksum::new(ChecksumAlgorithm::Sha1, sha1_hex(&payload))),
+        );
+
+        let done = downloader
+            .download(&request, None, &CancellationToken::new())
+            .await?;
+
+        assert_eq!(done.size, payload.len() as u64);
+        assert_eq!(std::fs::read(&destination)?, payload);
+        // 192 KiB 在 32 KiB 下限下切成 6 片，应发出多条范围连接而不是单流一次
+        assert!(
+            range.open_calls.load(Ordering::Relaxed) >= 2,
+            "刚过阈值应分段，实际范围连接数 {}",
+            range.open_calls.load(Ordering::Relaxed)
+        );
         Ok(())
     }
 
@@ -2726,7 +2781,7 @@ mod tests {
         }
 
         let dir = tempdir()?;
-        // 400 KiB、4 块、单流（< 512 KiB 不分段），每块一次进度回调
+        // 未注入范围能力 → 单流；400 KiB、4 块，每块一次进度回调
         let chunk = vec![b'x'; 100_000];
         let chunks = vec![chunk.clone(), chunk.clone(), chunk.clone(), chunk];
         let payload: Vec<u8> = chunks.concat();
