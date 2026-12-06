@@ -129,6 +129,12 @@ const BATCH_CONCURRENCY: usize = 24;
 /// 清单类批量下载动辄数百个请求，瞬态 5xx / 连接重置必然出现；整批因此报废
 /// 重来代价极高，值得给每个文件几次机会
 const FILE_MAX_ATTEMPTS: u32 = 3;
+/// 单文件 `download()` 自身的最多尝试次数（含首次）
+///
+/// 用于整合包 `.mrpack` 这类「一次取回、没有外层调度」的单文件事务：跨境链路
+/// 上单次失败不该让调用方重下整份。与 [`FILE_MAX_ATTEMPTS`] 同量级——重试之间
+/// 保留残片与段记录，第二次起从断点续传而不是从零重来。
+const SINGLE_FILE_ATTEMPTS: u32 = 3;
 /// 文件级重试退避基数（随尝试次数线性放大）
 const FILE_RETRY_DELAY: Duration = Duration::from_millis(200);
 /// 批量下载里的单文件进度换算
@@ -438,7 +444,11 @@ impl FileDownloader {
         let total = stat.size;
         let bounds_list = plan_segments(total);
         let marks_path = marks_path_for(temp_path);
-        let done = prepare_partial(temp_path, &marks_path, total, bounds_list.len()).await?;
+        // 来源指纹：残片只有在同一上游时才可信续传。跨上游重试时 `download`
+        // 会先清掉残片，这里再以来源作记录头，避免「同尺寸不同内容」被误续。
+        let origin = request.location.host_str().unwrap_or("unknown").to_owned();
+        let done =
+            prepare_partial(temp_path, &marks_path, total, bounds_list.len(), &origin).await?;
 
         let stop = CancellationToken::new();
         let _stop_guard = StopOnDrop(stop.clone());
@@ -481,6 +491,7 @@ impl FileDownloader {
             &marks_path,
             done.is_empty(),
             bounds_list.len(),
+            &origin,
             &transferred,
             progress_total,
             progress,
@@ -538,117 +549,37 @@ impl FileDownloader {
 
 #[async_trait]
 impl ArtifactDownloader for FileDownloader {
-    /// 按候选地址依次尝试，全部失败才报错
+    /// 单文件下载：带瞬态重试
     ///
-    /// 候选语义见 [`DownloadRequest::mirrors`]：同一内容的多个入口，校验和与
-    /// 大小对全部候选成立，因此换源不放宽正确性判定。
+    /// `.mrpack` 这类单文件事务没有外层调度，失败一次就得由调用方整份重下。
+    /// 这里对 [`DownloadError::retryable`] 的失败重试 `SINGLE_FILE_ATTEMPTS` 次，
+    /// 且**保留残片与段记录**——第二次起从断点续传，而不是从零再来一遍。重试
+    /// 之间的退避随尝试次数线性放大，可被取消打断。
     ///
-    /// 换源时的取舍：
-    ///
-    /// - **丢弃残片与段记录**。残片是上一个主机给的前缀，换主机后无法保证
-    ///   逐字节一致（镜像回源滞后、分块边界不同都会让同一段字节不同）；
-    ///   留着续传等于把两个来源的字节拼成一个文件，最后只能靠整体校验兜底，
-    ///   而那时已经白传了一整遍。
-    /// - **本地错误不换源**。`Io` 与 `UnsupportedAlgorithm` 是本机的问题，
-    ///   换个远端不会变好，直接返回。
-    /// - **校验失败优先上报**。若某个候选下完了但校验对不上，说明清单哈希
-    ///   可能过期，这个信号比「连接失败」有价值得多，不能被后面的传输错误
-    ///   覆盖——上层（整合包）正是凭它去回源确认权威哈希。
+    /// 候选地址（镜像）、换源、校验与残片策略见 `FileDownloader::download_once`。
     async fn download(
         &self,
         request: &DownloadRequest,
         progress: Option<&dyn ProgressSink>,
         cancel: &CancellationToken,
     ) -> Result<DownloadedArtifact, DownloadError> {
-        if cancel.is_cancelled() {
-            return Err(DownloadError::Cancelled);
-        }
-        let destination = request.destination.clone();
-        let parent = destination
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .ok_or_else(|| invalid_input("destination has no parent directory"))?;
-        tokio::fs::create_dir_all(&parent)
-            .await
-            .map_err(DownloadError::Io)?;
-        let temp_path = temp_path_for(&destination, request.expected_size);
-        let marks_path = marks_path_for(&temp_path);
-
-        // 校验失败单独记：它比传输失败更能说明发生了什么
-        let mut mismatch: Option<DownloadError> = None;
-        // 主地址的错误：候选全灭时以它为准，因为那是「选中的源」给出的答复
-        let mut primary: Option<DownloadError> = None;
-        let mut last: Option<DownloadError> = None;
-
-        for (index, location) in request.candidates().enumerate() {
-            if index > 0 {
-                if cancel.is_cancelled() {
-                    return Err(DownloadError::Cancelled);
+        let mut attempt = 1_u32;
+        loop {
+            match self.download_once(request, progress, cancel).await {
+                Ok(artifact) => return Ok(artifact),
+                Err(err)
+                    if err.retryable()
+                        && attempt < SINGLE_FILE_ATTEMPTS
+                        && !cancel.is_cancelled() =>
+                {
+                    until_cancelled(tokio::time::sleep(FILE_RETRY_DELAY * attempt), &[cancel])
+                        .await
+                        .map_err(|_| DownloadError::Cancelled)?;
+                    attempt += 1;
                 }
-                // 换源：上一个主机的残片不能与这一轮的字节拼接
-                remove_quietly(&temp_path).await;
-                remove_quietly(&marks_path).await;
+                Err(err) => return Err(err),
             }
-            let attempt = DownloadRequest {
-                location: location.clone(),
-                ..request.clone()
-            };
-            let outcome = tokio::time::timeout(
-                self.timeout,
-                self.transfer(&temp_path, &attempt, progress, cancel),
-            )
-            .await;
-            let size = match outcome {
-                Ok(Ok(size)) => size,
-                Ok(Err(err)) => {
-                    // 取消与本地错误终止整次下载，换源没有意义
-                    if matches!(err, DownloadError::Cancelled)
-                        || matches!(err, DownloadError::Io(_))
-                        || matches!(err, DownloadError::UnsupportedAlgorithm)
-                    {
-                        return Err(err);
-                    }
-                    discard_if_unusable(&temp_path, &marks_path, &err).await;
-                    if discards_partial(&err) {
-                        if mismatch.is_none() {
-                            mismatch = Some(err);
-                        }
-                    } else if index == 0 {
-                        primary = Some(err);
-                    } else {
-                        last = Some(err);
-                    }
-                    continue;
-                }
-                Err(_elapsed) => {
-                    // 超时是可重试的瞬态失败，残片留着供下一轮续传
-                    if index == 0 {
-                        primary = Some(DownloadError::Timeout);
-                    } else {
-                        last = Some(DownloadError::Timeout);
-                    }
-                    continue;
-                }
-            };
-            if let Err(err) = tokio::fs::rename(&temp_path, &destination).await {
-                remove_quietly(&temp_path).await;
-                remove_quietly(&marks_path).await;
-                return Err(DownloadError::Io(err));
-            }
-            // 落盘成功，段记录随之作废；留着会让下一次同目标的下载误以为已经写完
-            remove_quietly(&marks_path).await;
-            return Ok(DownloadedArtifact {
-                path: destination,
-                size,
-            });
         }
-
-        // 全灭：清理这一轮留下的残片，避免下一次下载误续到别人的前缀
-        remove_quietly(&marks_path).await;
-        Err(mismatch
-            .or(primary)
-            .or(last)
-            .unwrap_or(DownloadError::Cancelled))
     }
 
     /// 批量下载：有界并发 + 整批进度 + 单文件瞬态重试
@@ -762,6 +693,127 @@ impl ArtifactDownloader for FileDownloader {
     }
 }
 
+impl FileDownloader {
+    /// 单次尝试：按候选地址依次尝试，全部失败才报错
+    ///
+    /// 候选语义见 [`DownloadRequest::mirrors`]：同一内容的多个入口，校验和与
+    /// 大小对全部候选成立，因此换源不放宽正确性判定。
+    ///
+    /// 换源时的取舍：
+    ///
+    /// - **丢弃残片与段记录**。残片是上一个主机给的前缀，换主机后无法保证
+    ///   逐字节一致（镜像回源滞后、分块边界不同都会让同一段字节不同）；
+    ///   留着续传等于把两个来源的字节拼成一个文件，最后只能靠整体校验兜底，
+    ///   而那时已经白传了一整遍。
+    /// - **本地错误不换源**。`Io` 与 `UnsupportedAlgorithm` 是本机的问题，
+    ///   换个远端不会变好，直接返回。
+    /// - **校验失败优先上报**。若某个候选下完了但校验对不上，说明清单哈希
+    ///   可能过期，这个信号比「连接失败」有价值得多，不能被后面的传输错误
+    ///   覆盖——上层（整合包）正是凭它去回源确认权威哈希。
+    /// - **瞬态失败保留残片**。网络类失败（可重试）时残片与段记录留着，供上层
+    ///   重试或下次同目标重跑续传；只有校验/大小不符才判定残片不可用而清掉。
+    async fn download_once(
+        &self,
+        request: &DownloadRequest,
+        progress: Option<&dyn ProgressSink>,
+        cancel: &CancellationToken,
+    ) -> Result<DownloadedArtifact, DownloadError> {
+        if cancel.is_cancelled() {
+            return Err(DownloadError::Cancelled);
+        }
+        let destination = request.destination.clone();
+        let parent = destination
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .ok_or_else(|| invalid_input("destination has no parent directory"))?;
+        tokio::fs::create_dir_all(&parent)
+            .await
+            .map_err(DownloadError::Io)?;
+        let temp_path = temp_path_for(&destination, request.expected_size);
+        let marks_path = marks_path_for(&temp_path);
+
+        // 校验失败单独记：它比传输失败更能说明发生了什么
+        let mut mismatch: Option<DownloadError> = None;
+        // 主地址的错误：候选全灭时以它为准，因为那是「选中的源」给出的答复
+        let mut primary: Option<DownloadError> = None;
+        let mut last: Option<DownloadError> = None;
+
+        for (index, location) in request.candidates().enumerate() {
+            if index > 0 {
+                if cancel.is_cancelled() {
+                    return Err(DownloadError::Cancelled);
+                }
+                // 换源：上一个主机的残片不能与这一轮的字节拼接
+                remove_quietly(&temp_path).await;
+                remove_quietly(&marks_path).await;
+            }
+            let attempt = DownloadRequest {
+                location: location.clone(),
+                ..request.clone()
+            };
+            let outcome = tokio::time::timeout(
+                self.timeout,
+                self.transfer(&temp_path, &attempt, progress, cancel),
+            )
+            .await;
+            let size = match outcome {
+                Ok(Ok(size)) => size,
+                Ok(Err(err)) => {
+                    // 取消与本地错误终止整次下载，换源没有意义
+                    if matches!(err, DownloadError::Cancelled)
+                        || matches!(err, DownloadError::Io(_))
+                        || matches!(err, DownloadError::UnsupportedAlgorithm)
+                    {
+                        return Err(err);
+                    }
+                    discard_if_unusable(&temp_path, &marks_path, &err).await;
+                    if discards_partial(&err) {
+                        if mismatch.is_none() {
+                            mismatch = Some(err);
+                        }
+                    } else if index == 0 {
+                        primary = Some(err);
+                    } else {
+                        last = Some(err);
+                    }
+                    continue;
+                }
+                Err(_elapsed) => {
+                    // 超时是可重试的瞬态失败，残片留着供下一轮续传
+                    if index == 0 {
+                        primary = Some(DownloadError::Timeout);
+                    } else {
+                        last = Some(DownloadError::Timeout);
+                    }
+                    continue;
+                }
+            };
+            if let Err(err) = tokio::fs::rename(&temp_path, &destination).await {
+                remove_quietly(&temp_path).await;
+                remove_quietly(&marks_path).await;
+                return Err(DownloadError::Io(err));
+            }
+            // 落盘成功，段记录随之作废；留着会让下一次同目标的下载误以为已经写完
+            remove_quietly(&marks_path).await;
+            return Ok(DownloadedArtifact {
+                path: destination,
+                size,
+            });
+        }
+
+        let result = mismatch
+            .or(primary)
+            .or(last)
+            .unwrap_or(DownloadError::Cancelled);
+        // 可重试的瞬态失败保留残片：上层重试或下次同目标重跑可接着续传。
+        // 校验/大小不符已在上面清掉；其余不可重试错误也清掉，避免留下无主残片。
+        if !result.retryable() {
+            remove_quietly(&marks_path).await;
+        }
+        Err(result)
+    }
+}
+
 /// 批量下载跨文件共享的进度与取消上下文
 ///
 /// 并发阶段与串行重试阶段共用同一份：`done` 是整批累计字节，进度上报与取消都从
@@ -802,7 +854,7 @@ impl FileDownloader {
                 upstream,
             });
             let sink = batch.as_ref().map(|sink| sink as &dyn ProgressSink);
-            match self.download(request, sink, ctx.cancel).await {
+            match self.download_once(request, sink, ctx.cancel).await {
                 Ok(artifact) => return Ok(artifact),
                 Err(err)
                     if err.retryable() && attempt < max_attempts && !ctx.cancel.is_cancelled() =>
@@ -1165,11 +1217,13 @@ async fn discard_if_unusable(temp_path: &Path, marks_path: &Path, err: &Download
 ///
 /// `fresh` 为真表示这一轮不是续传：残片已经重建，旧记录必须先截断，
 /// 否则上一轮的段序号会被下一轮当成已写完的段直接跳过。
+#[allow(clippy::too_many_arguments)] // 记账、进度、取消分属不同参数，打包成结构只会增加噪声
 async fn record_segments(
     mut rx: UnboundedReceiver<Option<usize>>,
     marks_path: &Path,
     fresh: bool,
     segments: usize,
+    origin: &str,
     transferred: &Arc<AtomicU64>,
     progress_total: Option<u64>,
     progress: Option<&dyn ProgressSink>,
@@ -1190,9 +1244,10 @@ async fn record_segments(
     }
     .map_err(DownloadError::Io)?;
     if fresh {
-        // 首行写分段数：续传时据此判断「第 i 段」还是不是同一块字节
+        // 首行写分段数与来源指纹：续传时据此判断「第 i 段」还是不是同一块字节、
+        // 残片是不是从同一个上游拿的
         marks_file
-            .write_all(format!("#{segments}\n").as_bytes())
+            .write_all(format!("#{segments} {origin}\n").as_bytes())
             .await
             .map_err(DownloadError::Io)?;
     }
@@ -1224,12 +1279,13 @@ async fn prepare_partial(
     marks_path: &Path,
     total: u64,
     segments: usize,
+    origin: &str,
 ) -> Result<HashSet<usize>, DownloadError> {
     let complete = tokio::fs::metadata(temp_path)
         .await
         .is_ok_and(|meta| meta.len() == total);
     let done: HashSet<usize> = if complete {
-        read_marks(marks_path, segments).await
+        read_marks(marks_path, segments, origin).await
     } else {
         HashSet::new()
     };
@@ -1268,22 +1324,34 @@ fn marks_path_for(temp_path: &Path) -> PathBuf {
 
 /// 读已完成的段序号
 ///
-/// 首行是分段数（`#<n>`）：分段方案变了，旧记录说的「第 i 段」就不是同一块字节，
-/// 必须整体作废——否则会把残缺数据当成已完成直接跳过。
+/// 首行是分段数与来源指纹（`#<n> <origin>`）：分段方案变了，旧记录说的「第 i 段」
+/// 就不是同一块字节；来源变了，残片可能由另一个上游的字节拼成，不能与这一轮拼接。
+/// 两种情况都必须整体作废——否则会把残缺或错源的字节当成已完成直接跳过。
 ///
-/// 记录缺失、格式不认识或分段数不符都当作「没有可续的进度」：这份记录只是加速
-/// 手段，读不懂就从零重来，不该让下载失败。
-async fn read_marks(path: &Path, segments: usize) -> HashSet<usize> {
+/// 旧格式只有分段数、没有来源指纹，按「允许续传」处理：升级前的残片与当时的行为
+/// 保持一致，收尾的整体校验仍会拒绝错内容。
+///
+/// 记录缺失、格式不认识、分段数不符或来源不符都当作「没有可续的进度」：这份记录
+/// 只是加速手段，读不懂就从零重来，不该让下载失败。
+async fn read_marks(path: &Path, segments: usize, origin: &str) -> HashSet<usize> {
     let Ok(text) = tokio::fs::read_to_string(path).await else {
         return HashSet::new();
     };
     let mut lines = text.lines();
-    let header = lines
+    let Some(header) = lines
         .next()
         .map(str::trim)
         .and_then(|line| line.strip_prefix('#'))
-        .and_then(|count| count.parse::<usize>().ok());
-    if header != Some(segments) {
+    else {
+        return HashSet::new();
+    };
+    let mut fields = header.split_whitespace();
+    if fields.next().and_then(|count| count.parse::<usize>().ok()) != Some(segments) {
+        return HashSet::new();
+    }
+    if let Some(recorded) = fields.next()
+        && recorded != origin
+    {
         return HashSet::new();
     }
     lines
@@ -1748,6 +1816,50 @@ mod tests {
             range.open_calls.load(Ordering::Relaxed),
             u32::try_from(bounds.len())?,
             "方案不符必须整份重下"
+        );
+        Ok(())
+    }
+
+    /// 来源变了：记录头里的主机对不上，残片可能来自另一个上游的字节，必须整份重下
+    ///
+    /// 分段数与长度都相同，只有来源不同——仅靠这两项查不出来，收尾校验才会失败，
+    /// 白白错拼一整份。记录头带来源指纹就是为了在这里提前判掉。
+    #[tokio::test]
+    async fn different_origin_is_not_resumed() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let destination = dir.path().join("server.jar");
+        let payload = big_payload();
+        let total = payload.len() as u64;
+        let bounds = plan_segments(total);
+        assert!(bounds.len() > 1, "载荷要够大才谈得上分段");
+
+        let temp = temp_path_for(&destination, Some(total));
+        let marks = marks_path_for(&temp);
+        std::fs::write(&temp, vec![0_u8; payload.len()])?;
+        // 分段数、长度都与本轮一致，但记录头的来源主机不同
+        let mut recorded = format!("#{} mirror.example\n", bounds.len());
+        for index in 0..bounds.len() - 1 {
+            writeln!(recorded, "{index}")?;
+        }
+        std::fs::write(&marks, recorded)?;
+
+        let range = fake_range(&payload, true);
+        let downloader =
+            FileDownloader::new(fake_source(&[&payload])).with_range_source(range.clone());
+        let request = request_for(
+            &destination,
+            &payload,
+            Some(Checksum::new(ChecksumAlgorithm::Sha1, sha1_hex(&payload))),
+        );
+        downloader
+            .download(&request, None, &CancellationToken::new())
+            .await?;
+
+        assert_eq!(std::fs::read(&destination)?, payload);
+        assert_eq!(
+            range.open_calls.load(Ordering::Relaxed),
+            u32::try_from(bounds.len())?,
+            "来源不符必须整份重下"
         );
         Ok(())
     }
@@ -2861,6 +2973,87 @@ mod tests {
             }
             other => panic!("期望主地址的 503，实际 {other:?}"),
         }
+        Ok(())
+    }
+
+    /// 按次数失败；前 `fails_left` 次 `open` 报 503，之后成功
+    struct FlakySource {
+        payload: Vec<u8>,
+        fails_left: AtomicU32,
+    }
+
+    #[async_trait]
+    impl ByteSource for FlakySource {
+        async fn open(&self, _location: &Url) -> Result<Box<dyn ByteReader>, SourceError> {
+            let remaining = self.fails_left.load(Ordering::SeqCst);
+            if remaining > 0 {
+                self.fails_left.store(remaining - 1, Ordering::SeqCst);
+                return Err(SourceError::Status { status: 503 });
+            }
+            Ok(Box::new(FakeReader {
+                chunks: vec![self.payload.clone()].into_iter(),
+            }))
+        }
+    }
+
+    /// 单文件 `download()` 自身要对瞬态失败重试：调用方不该为一次 503 重下整份。
+    ///
+    /// 这是「单 URL 无外层重试」缺口的回归护栏——首次 503、第二次成功，最终产物
+    /// 必须落盘且逐字节正确。
+    #[tokio::test]
+    async fn single_download_retries_transient_failure() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let destination = dir.path().join("server.jar");
+        let payload = b"flaky-but-recoverable".to_vec();
+        let source = Arc::new(FlakySource {
+            payload: payload.clone(),
+            fails_left: AtomicU32::new(1),
+        });
+        let downloader = FileDownloader::new(Arc::clone(&source) as Arc<dyn ByteSource>);
+        let request = DownloadRequest {
+            location: "https://example.com/server.jar".parse()?,
+            destination: destination.clone(),
+            expected: None,
+            expected_size: Some(payload.len() as u64),
+            mirrors: Vec::new(),
+        };
+
+        let done = downloader
+            .download(&request, None, &CancellationToken::new())
+            .await?;
+
+        assert_eq!(done.size, payload.len() as u64);
+        assert_eq!(
+            std::fs::read(&destination)?,
+            payload,
+            "重试成功后字节必须正确"
+        );
+        Ok(())
+    }
+
+    /// 单文件重试不得无限进行：一直失败时在预算内返回错误，而不是永远挂着
+    #[tokio::test]
+    async fn single_download_gives_up_after_retry_budget() -> Result<(), Box<dyn Error>> {
+        let dir = tempdir()?;
+        let payload = b"never".to_vec();
+        let source = Arc::new(FlakySource {
+            payload: payload.clone(),
+            fails_left: AtomicU32::new(u32::MAX),
+        });
+        let downloader = FileDownloader::new(Arc::clone(&source) as Arc<dyn ByteSource>);
+        let request = DownloadRequest {
+            location: "https://example.com/server.jar".parse()?,
+            destination: dir.path().join("server.jar"),
+            expected: None,
+            expected_size: Some(payload.len() as u64),
+            mirrors: Vec::new(),
+        };
+
+        let err = downloader
+            .download(&request, None, &CancellationToken::new())
+            .await
+            .expect_err("持续失败应在预算内返回错误");
+        assert!(err.retryable(), "最终仍是可重试的网络错误");
         Ok(())
     }
 
