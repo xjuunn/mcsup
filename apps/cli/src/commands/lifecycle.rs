@@ -12,7 +12,6 @@ use crate::output::{self, Printer};
 use crate::progress::TaskSpinner;
 use crate::prompts;
 use anyhow::{Context, Result};
-use comfy_table::Table;
 use mcsup::port::{StopOutcome, StopSpec, SupervisorStartOutcome};
 use mcsup::protocol::cli::{LogLineJson, LogsTailJson, SendJson, StartJson, StatusJson, StopJson};
 use mcsup::service::{LifecycleError, ServerLifecycleService, StartOptions};
@@ -355,8 +354,7 @@ pub(crate) fn status(name: &str, printer: Printer) -> Result<()> {
 
     if printer.is_human() {
         let l = printer.lang();
-        let mut table = Table::new();
-        table.set_content_arrangement(comfy_table::ContentArrangement::Dynamic);
+        let mut table = output::compact_table();
         table.set_header([
             crate::i18n::text(l, "项", "field"),
             crate::i18n::text(l, "值", "value"),

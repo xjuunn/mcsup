@@ -3,7 +3,6 @@ use crate::output::Printer;
 use crate::progress::{InstallSession, ScanProgress, TaskSpinner};
 use crate::prompts;
 use anyhow::{Context, Result, anyhow};
-use comfy_table::{ContentArrangement, Table};
 use inquire::Select;
 use mcsup::domain::java::{JavaMajor, JavaPackageType, JavaRuntime, JavaVendor};
 use mcsup::port::{JavaRuntimeRepository as _, TaskStage};
@@ -74,8 +73,7 @@ pub(crate) fn list(filter: &mcsup::service::OriginFilter, printer: Printer) -> R
             "no Java found on this machine; run mcsup java install",
         ),
         || {
-            let mut table = Table::new();
-            table.set_content_arrangement(ContentArrangement::Dynamic);
+            let mut table = crate::output::compact_table();
             let l = printer.lang();
             table.set_header([
                 crate::i18n::text(l, "大版本", "major"),

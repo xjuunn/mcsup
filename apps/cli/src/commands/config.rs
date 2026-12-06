@@ -10,7 +10,6 @@ use crate::diagnostic::AppDiagnostic;
 use crate::output::Printer;
 use crate::prompts;
 use anyhow::{Context, Result};
-use comfy_table::Table;
 use mcsup::protocol::cli::{ConfigRow, ConfigSetJson, ConfigShowJson};
 use mcsup::service::{ConfigKey, ConfigValueError};
 use std::path::Path;
@@ -204,7 +203,7 @@ fn show(file: &ConfigFile, printer: Printer) -> Result<()> {
         );
     }
 
-    let mut table = Table::new();
+    let mut table = crate::output::compact_table();
     table.set_header([
         crate::i18n::text(printer.lang(), "键", "key"),
         crate::i18n::text(printer.lang(), "值", "value"),

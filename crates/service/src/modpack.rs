@@ -1008,11 +1008,11 @@ struct FetchedFile {
 
 /// 清单文件并发下载上限
 ///
-/// 清单里小文件占多数，低于分段阈值的文件只能单流，它们的吞吐由这个并发数
-/// 决定；单连接约 45 KiB/s 的限速下，几十路并发是必要而非浪费。24 路在实测里
-/// 与更高取值吞吐持平（详见 `docs/concurrency-performance.md`），再高只放大对
-/// CDN 的连接压力。此处是 service 侧缺省，实际值由平台配置
-/// （`download-concurrency`）经 [`Self::with_file_concurrency`] 覆盖。
+/// 分段阈值降到 64 KiB 后，清单里绝大多数文件都走分段（由分段并发与在途上限
+/// 覆盖），这一档文件级并发只剩零头；24 路在实测里与更高取值吞吐持平（详见
+/// `docs/concurrency-performance.md`），再高只放大对 CDN 的连接压力。此处是
+/// service 侧缺省，实际值由平台配置（`download-concurrency`）经
+/// [`Self::with_file_concurrency`] 覆盖。
 const FILE_CONCURRENCY: usize = 24;
 
 /// 复用文件的进度起点

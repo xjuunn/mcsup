@@ -10,7 +10,6 @@ use crate::diagnostic::AppDiagnostic;
 use crate::output::Printer;
 use crate::prompts;
 use anyhow::{Context, Result};
-use comfy_table::Table;
 use mcsup::domain::server::props::Properties;
 use mcsup::protocol::cli::{PropRow, PropsWriteJson};
 use mcsup::service::ServerPropsService;
@@ -313,7 +312,7 @@ fn print_props(report: &PropsSnapshot, printer: Printer) -> Result<()> {
             "no server.properties yet (the server writes it on first start)",
         ),
         || {
-            let mut table = Table::new();
+            let mut table = crate::output::compact_table();
             table.set_header([
                 crate::i18n::text(printer.lang(), "键", "key"),
                 crate::i18n::text(printer.lang(), "值", "value"),
