@@ -408,21 +408,19 @@ impl FileDownloader {
         progress: Option<&dyn ProgressSink>,
         cancel: &CancellationToken,
     ) -> Result<u64, DownloadError> {
-        // 排队等在途许可不可被取消打断：中断中的 `acquire_owned` 被丢弃时，
-        // tokio 仍会把许可移交给队列里的下一个等待者——而它已经不在了，许可
-        // 就此永久少一个。许可到手后再判取消，取消时随函数返回归还。
+        // 拿在途许可也要可打断：排队等到一半用户按了 Ctrl-C 不能继续等。
+        // 丢弃挂起的 `acquire_owned` future 时，tokio 会把许可释放回信号量，
+        // 不会被已离开的等待者吞掉（`cancelled_inflight_wait_keeps_permits`
+        // 锁住这一点）。
         let _permit = match self.inflight.as_ref() {
             Some(semaphore) => Some(
-                Arc::clone(semaphore)
-                    .acquire_owned()
+                until_cancelled(Arc::clone(semaphore).acquire_owned(), &[cancel])
                     .await
+                    .map_err(|_| DownloadError::Cancelled)?
                     .map_err(|_| DownloadError::Cancelled)?,
             ),
             None => None,
         };
-        if cancel.is_cancelled() {
-            return Err(DownloadError::Cancelled);
-        }
         // 建连 / 跟随重定向 / 响应头都在这里等待，取消必须能打断它
         let mut reader = until_cancelled(self.source.open(&request.location), &[cancel]).await??;
         let mut file = tokio::fs::File::create(temp_path)
@@ -1047,23 +1045,18 @@ async fn fetch_segment(
         .await
         .map_err(|_| DownloadError::Cancelled)?
         .map_err(|_| DownloadError::Cancelled)?;
-    // 排队等在途许可不可被取消打断：中断的那次 `acquire_owned` 被丢弃时，
-    // tokio 仍会把许可依次移交给队列里下一个等待者——而它已被丢弃，许可就此
-    // 永远少一个。一次取消能让整个进程的在途许可逐步漏光（此后再也开不出新
-    // 连接）。因此抢占不中断：许可到手后再判取消，取消时随函数返回归还，不会
-    // 漏给已离开的等待者。
+    // 拿在途许可也要可打断：排队等到一半用户按了 Ctrl-C 不能继续等。
+    // 丢弃挂起的 `acquire_owned` future 时 tokio 会把许可释放回信号量，
+    // 不会被已离开的等待者吞掉（见 `cancelled_inflight_wait_keeps_permits`）。
     let _permit = match task.inflight.as_ref() {
         Some(semaphore) => Some(
-            Arc::clone(semaphore)
-                .acquire_owned()
+            until_cancelled(Arc::clone(semaphore).acquire_owned(), &[cancel, stop])
                 .await
+                .map_err(|_| DownloadError::Cancelled)?
                 .map_err(|_| DownloadError::Cancelled)?,
         ),
         None => None,
     };
-    if cancel.is_cancelled() || stop.is_cancelled() {
-        return Err(DownloadError::Cancelled);
-    }
     // 只请求还没拿到的子区间（`cursor..=end`），断点续传不重下一次整段
     let range = *cursor..=end;
     // 段连接的建立也要可打断：取消发生在建连期间不等响应头
@@ -2901,40 +2894,97 @@ mod tests {
         Ok(())
     }
 
-    /// 排队等在途许可时被取消，许可不能丢
+    /// 排队等在途许可时被取消：立即返回，且许可不被吞掉
     ///
-    /// 取消中的 `acquire_owned` future 被丢弃时，tokio 仍会把许可移交给它——
-    /// 而它已经不在了，许可就此少一个。反复取消能让上限漏到 0，此后所有下载
-    /// 永久阻塞。这里在名额全被占住时取消挂起的下载，再逐次归还名额，验证
-    /// 每次取消之后许可总数都不减。
+    /// 名额被占满时取消排在后面的下载，不能等到名额空出才返回；取消之后再下载
+    /// 仍要能拿到名额，否则反复取消会把上限漏到 0。tokio 在丢弃挂起的
+    /// `acquire_owned` future 时会把已分配的许可释放回信号量，这条用例锁住它。
     #[tokio::test]
-    async fn cancelled_inflight_wait_does_not_leak_permits() -> Result<(), Box<dyn Error>> {
+    async fn cancelled_inflight_wait_keeps_permits() -> Result<(), Box<dyn Error>> {
+        struct GateSource {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+            /// 只有第一次 `open` 挡住（占住名额），后续请求直接返回
+            block_next: std::sync::atomic::AtomicBool,
+            payload: Vec<u8>,
+        }
+
+        #[async_trait]
+        impl ByteSource for GateSource {
+            async fn open(&self, _location: &Url) -> Result<Box<dyn ByteReader>, SourceError> {
+                if self.block_next.swap(false, Ordering::SeqCst) {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                Ok(Box::new(CountingReader {
+                    payload: Some(self.payload.clone()),
+                    state: Arc::new(CountingState::default()),
+                }))
+            }
+        }
+
         let dir = tempdir()?;
-        let state = Arc::new(CountingState::default());
-        let source = Arc::new(CountingSource {
-            state: Arc::clone(&state),
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let source = Arc::new(GateSource {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            block_next: std::sync::atomic::AtomicBool::new(true),
             payload: b"jar!".to_vec(),
         });
+        let downloader = Arc::new(FileDownloader::new(source).with_inflight_limit(1));
 
-        // 先验证取消返回，再验证许可没丢：一个被取消的下载本来就不建连，
-        // 真正要守住的是「取消之后上限还完整」——后续没有取消的下载仍然跑得通
-        for round in 0..3 {
-            let downloader = FileDownloader::new(source.clone()).with_inflight_limit(1);
-            let cancel = CancellationToken::new();
-            cancel.cancel();
-            let request = batch_request(dir.path(), &format!("m{round}.jar"), b"jar!");
-            let outcome = downloader.download(&request, None, &cancel).await;
-            assert!(
-                matches!(outcome, Err(DownloadError::Cancelled)),
-                "{round}: {outcome:?}"
-            );
-            // 同一下载器的上限仍是 1：没有被取消吞掉
-            let request = batch_request(dir.path(), &format!("n{round}.jar"), b"jar!");
-            downloader
-                .download(&request, None, &CancellationToken::new())
-                .await
-                .map_err(|err| format!("上限在取消后被吞掉: {err}"))?;
-        }
+        // 第一个下载占住唯一的名额，卡在建连里
+        let first = {
+            let downloader = Arc::clone(&downloader);
+            let request = batch_request(dir.path(), "held.jar", b"jar!");
+            tokio::spawn(async move {
+                downloader
+                    .download(&request, None, &CancellationToken::new())
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("第一个下载应已拿到名额并进入建连");
+
+        // 第二个下载排在许可队列里，取消后必须立刻返回而不是等名额空出
+        let cancel = CancellationToken::new();
+        let second = {
+            let downloader = Arc::clone(&downloader);
+            let cancel = cancel.clone();
+            let request = batch_request(dir.path(), "queued.jar", b"jar!");
+            tokio::spawn(async move { downloader.download(&request, None, &cancel).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel.cancel();
+
+        let outcome = tokio::time::timeout(Duration::from_secs(2), second)
+            .await
+            .expect("取消排队中的下载应立即返回")
+            .expect("下载任务不应 panic");
+        assert!(
+            matches!(outcome, Err(DownloadError::Cancelled)),
+            "{outcome:?}"
+        );
+
+        // 放行第一个下载，许可归还
+        release.notify_one();
+
+        tokio::time::timeout(Duration::from_secs(5), first)
+            .await
+            .expect("第一个下载应能完成")
+            .expect("下载任务不应 panic")?;
+
+        // 许可没有被取消吞掉：还能再下载（回归时这里会等满超时而不是卡死）
+        let request = batch_request(dir.path(), "after.jar", b"jar!");
+        let third = tokio::time::timeout(
+            Duration::from_secs(5),
+            downloader.download(&request, None, &CancellationToken::new()),
+        )
+        .await
+        .expect("取消排队中的下载后许可被吞掉，后续下载拿不到名额");
+        third.map_err(|err| format!("取消后许可丢失: {err}"))?;
         Ok(())
     }
 
