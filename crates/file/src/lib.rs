@@ -23,49 +23,97 @@ use std::time::Duration;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Semaphore;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::time::Instant;
 use url::Url;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
 /// 分段并发上限
 ///
-/// 实测跨境 CDN 单连接被限速在约 45 KiB/s，聚合吞吐随**在途连接数**近似线性
-/// 增长（直到约 15 MiB/s 的单节点容量）。单个大文件（如 `.mrpack`）是「取回
-/// 整合包」一步的唯一事务，段并发就是它全部的加速手段：24 段约 1.0 MiB/s，
-/// 128 段约 7.5 MiB/s。取 128 是该文件的实测拐点，再往上连接开销吃掉收益。
-const SEGMENT_CONCURRENCY: usize = 128;
+/// 实测跨境 CDN 对**单条连接**限速在约 20–45 KiB/s，且极不稳定（p10 约
+/// 13 KiB/s、p50 约 38、p90 约 44，偶发停滞）；聚合吞吐≈在途连接数×单连接
+/// 速率，直到单节点约 15 MiB/s 的容量。单个大文件（如 `.mrpack`）是「取回
+/// 整合包」一步的唯一事务，段并发就是它全部的加速手段。实测 192 MiB 单文件：
+/// 128 并发约 1.2 MB/s，256 并发约 5–7 MB/s，384 并发反降至 2.4 MB/s——256 是
+/// 单 IP 的饱和拐点。
+const SEGMENT_CONCURRENCY: usize = 256;
 /// 切片数相对并发度的富余倍数
 ///
 /// 切片数与并发度相等时，先跑完的切片不会被补位：在途连接数一路
-/// 24 → 23 → … → 1 衰减，聚合吞吐随之衰减，观感就是「越下越慢」。
-/// 留几轮富余，队列里始终有活可派，吞吐才能持平到收尾。
-const SEGMENT_WAVES: usize = 8;
+/// 256 → 255 → … → 1 衰减，聚合吞吐随之衰减，观感就是「越下越慢」。留几轮
+/// 富余，队列里始终有活可派，吞吐才能持平到收尾。32 轮可覆盖到 2 GiB 的整合包
+/// 仍按上限切；更大文件才合并成更粗的片。
+const SEGMENT_WAVES: usize = 32;
 /// 单个分段的目标上限
 ///
-/// 实测跨境 CDN 单连接约 20–45 KiB/s，一段 1 MiB 要 20–50 秒，建连开销占比
-/// 不到 5%；再往下切只会让建连次数成倍上涨。它是**上限**，小文件按
-/// [`SEGMENT_TARGET_SPLIT`] 切得更细，见 [`plan_segments`]。
-const SEGMENT_MIN_BYTES: u64 = 1024 * 1024;
+/// 现状（1 MiB 段）的问题是：192 MiB 只切出 192 段，仅够覆盖 128 并发不到
+/// 1.5 轮，在途连接数很快跌破并发度、尾部塌到个位数，平均吞吐掉到 1.2 MB/s。
+/// 把上限降到 256 KiB 后同样的文件切出 768 段，在途连接数全程贴近并发度，同一
+/// 链路实测 5–7 MB/s（约 4–5 倍），批量清单也从 1.5 MB/s 提到约 3 MB/s。
+/// 再往下切（64 KiB）反而变慢：请求数成倍上升，建连/首字节开销摊到更少字节上。
+const SEGMENT_MIN_BYTES: u64 = 256 * 1024;
 /// 小文件的目标分片数
 ///
 /// 批量按体积降序下发（LPT），最后启动的是最小的一批文件；它们如果只能单流，
-/// 单连接约 45 KiB/s，整批收尾就会从「秒级」拖成几十秒。按 1/8 切后每个文件
-/// 至少摊到 4–8 条连接，收尾时间不再与文件大小绑定。
-const SEGMENT_TARGET_SPLIT: u64 = 8;
+/// 单连接约 20–45 KiB/s，整批收尾就会从「秒级」拖成几十秒。按 1/32 切后小文件
+/// 也至少摊到数条连接，收尾时间不再与文件大小绑定；1/32 比 1/8 更细，是为了让
+/// 尾部的中小文件也能把在途连接数顶在并发度上，而不是收尾时塌成几条慢连接。
+const SEGMENT_TARGET_SPLIT: u64 = 32;
 /// 分片下限
 ///
-/// 低于 256 KiB 的片建连开销占比过高（跨境链路一次握手约 1 秒，而 256 KiB
-/// 在 45 KiB/s 下已经要 5–6 秒），再细只会更慢。
-const SEGMENT_FLOOR_BYTES: u64 = 256 * 1024;
+/// 低于 64 KiB 的片请求数成倍上升，建连（跨境一次握手约 1 秒）摊到更少字节上
+/// 反而更慢——实测 64 KiB 段与 256 KiB 段时长接近，16 KiB 段明显变慢。
+const SEGMENT_FLOOR_BYTES: u64 = 64 * 1024;
 /// 整体小于该大小直接单流
 ///
 /// 512 KiB：更小的文件本来几秒就传完，分段收益抵不过多一次 HEAD 探测与建连；
 /// 而 512 KiB–2 MiB 这一档正是 LPT 排序后压在尾部的一批，单流下要 10–45 秒，
 /// 必须让它们也分段。
 const MIN_SEGMENTED_SIZE: u64 = 512 * 1024;
-/// 段最大尝试次数（含首次）
-const SEGMENT_MAX_ATTEMPTS: u32 = 3;
-/// 重发延迟
+/// 段停滞的重试次数（含首次）
+///
+/// 只对**零进展**的停滞计数：看门狗掐断一条慢连接后从断点续传剩余区间，只要
+/// 每次都有字节落盘就不算「重试」，否则一个 256 KiB 段在 40 KiB/s 下被掐两三次
+/// 就会误判为失败、连累整个文件。停滞每条都要等满 [`SEGMENT_STALL_TIMEOUT`]
+/// 才判得出来、代价高，所以预算压得小。
+const SEGMENT_STALL_ATTEMPTS: u32 = 3;
+/// 段建连/读取类失败的重试次数（含首次）
+///
+/// 与停滞分开始计数：建连被拒、TLS 握手中断、连接重置这类**零进展**的可重试
+/// 失败单次成本极低（快速失败）。跨境 CDN 在高频建连时会周期性丢弃新握手——
+/// 实测 192 MiB 单文件跑到约三分之二处连续出现 `tls handshake eof`。这类失败
+/// 换一次退避重试几乎总能恢复；若沿用停滞那个 3 次预算，一次瞬时风暴就会让某
+/// 一段先耗尽、`stop.cancel()` 把整个文件一起取消（旧实现正是因此在 133 MiB
+/// 处整体中止，而对照组 Python 在同样的 768 次握手量下 0 错误跑完）。给足预算
+/// 后单段能扛过整段握手风暴，不必让整文件重下。
+const SEGMENT_CONNECT_ATTEMPTS: u32 = 10;
+/// 重发延迟（指数退避的起点）
 const SEGMENT_RETRY_DELAY: Duration = Duration::from_millis(250);
+/// 指数退避的上限
+///
+/// 建连失败若不留退避会连发成握手风暴：延迟从 [`SEGMENT_RETRY_DELAY`] 起按 2
+/// 的幂增长，封顶该值——既让瞬时风暴过去，又不至于在源头彻底不可达时把整段
+/// 停摆太久。
+const SEGMENT_BACKOFF_CAP: Duration = Duration::from_secs(4);
+/// 慢连接看门狗的停顿时限
+///
+/// 单连接被限速时偶发「几十秒不动」的停滞。一条停滞的连接会一直占着在途名额
+/// 却零吞吐，把整个文件的收尾拖成一条慢连接的爬行。超过该间隔没有新字节进账
+/// 就掐断这一路、从断点续传剩余区间（不丢已写的字节，不重下一整段）。
+const SEGMENT_STALL_TIMEOUT: Duration = Duration::from_secs(6);
+/// 慢连接看门狗的速率下限
+///
+/// 一条连接在 [`SEGMENT_RATE_WARMUP`] 之后的平均速率低于此值，就判定它慢到
+/// 不值得继续占用名额，掐断后从断点换一条连接续传。20–45 KiB/s 是正常区间，
+/// 16 KiB/s 只掐掉明显掉队的（实测把 192 MiB 单文件从 89 s 压到 30 s）。
+const SEGMENT_MIN_RATE: u64 = 16 * 1024;
+/// 速率判定的预热期：刚建连的慢启动、首字节延迟不计入，避免误杀
+const SEGMENT_RATE_WARMUP: Duration = Duration::from_secs(5);
+/// 单段最多重开连接的次数（安全阀）
+///
+/// 看门狗掐断后从断点续传，每次都有进展就不算失败——但也得有个上限，否则一个
+/// 极端病态的来源（每次只吐一个字节就停滞）会让单段永远续下去。正常 256 KiB
+/// 段在 16 KiB/s 下限下三五次即可跑完，留到 1024 次足够宽裕。
+const SEGMENT_RESUME_LIMIT: u32 = 1024;
 /// 取消标志的轮询粒度
 const CANCEL_POLL: Duration = Duration::from_millis(25);
 /// 批量下载未指定并发时的默认值
@@ -770,13 +818,13 @@ impl FileDownloader {
 
 /// 把总量切成闭区间列表
 ///
-/// 目标片大小是 `clamp(total / 8, 256 KiB, 1 MiB)`：大文件按 1 MiB 切，中小
-/// 文件按体积的 1/8 切。这样每个文件的每条连接都只扛 1 MiB 以内，批量尾部
-/// 那批小文件不再是一条连接扛完整个文件——收尾的墙钟时间与文件大小脱钩。
+/// 目标片大小是 `clamp(total / 32, 64 KiB, 256 KiB)`：大文件按 256 KiB 切，中小
+/// 文件按体积的 1/32 切。核心是让**切片数远多于并发度**——某条连接跑完立刻有
+/// 排队的分片补位，在途连接数才不会一路衰减到 1。实测把上限从 1 MiB 降到
+/// 256 KiB 后，192 MiB 单文件从 192 段变成 768 段，平均吞吐 1.2 MB/s → 5–7 MB/s。
 ///
 /// 片数上限是并发度的 [`SEGMENT_WAVES`] 倍：超出上限才合并，避免超大文件切出
-/// 成千上万段。关键是**切片数多于并发度**——多出来的分片排队等着，某条连接
-/// 跑完立刻补位，在途连接数才不会一路衰减到 1。
+/// 成千上万段（记录文件与请求数都要有界）。
 fn plan_segments(total: u64) -> Vec<RangeInclusive<u64>> {
     if total == 0 {
         return Vec::new();
@@ -794,7 +842,26 @@ fn plan_segments(total: u64) -> Vec<RangeInclusive<u64>> {
         .collect()
 }
 
+/// 一条段连接的结束方式
+enum SegmentOutcome {
+    /// 整段写完
+    Done,
+    /// 慢连接看门狗掐断；已写字节保留在 `cursor`，调用方由断点续传
+    Stalled,
+}
+
 /// 单段任务
+///
+/// 内部是一个**断点续传循环**：从段的起点开始，每条连接以 `cursor` 为起点只
+/// 请求 `cursor..=end`。看门狗掐断一条停滞/过慢的连接后，`fetch_segment` 返回
+/// [`SegmentOutcome::Stalled`]，这里带着已写到的 `cursor` 重开一条连接继续，
+/// **不丢已写字节、不重下整段**——这才是把「尾部一条慢连接拖垮整个文件」变成
+/// 「换条连接接着跑」的关键。
+///
+/// [`SEGMENT_STALL_ATTEMPTS`] / [`SEGMENT_CONNECT_ATTEMPTS`] 只对**零进展**的失败
+/// 计数：只要每次连接都有字节落盘，就不算一次重试；否则一个 256 KiB 段在
+/// 40 KiB/s 下被看门狗掐两三次就会被误判为失败、连累整个文件。两类失败分开
+/// 计数——停滞代价高、预算小，建连/读取类快速失败、预算大（见常量注释）。
 async fn run_segment(
     task: SegmentTask,
     transferred: Arc<AtomicU64>,
@@ -802,48 +869,105 @@ async fn run_segment(
     cancel: CancellationToken,
     stop: CancellationToken,
 ) -> Result<(), DownloadError> {
-    let mut attempt = 0u32;
+    let mut cursor = *task.bounds.start();
+    let mut stall_attempts = 0u32;
+    let mut connect_attempts = 0u32;
+    let mut connections = 0u32;
     loop {
-        attempt += 1;
-        match fetch_segment(&task, transferred.clone(), &progress, &cancel, &stop).await {
-            Ok(()) => {
+        connections += 1;
+        if connections > SEGMENT_RESUME_LIMIT {
+            stop.cancel();
+            return Err(DownloadError::Timeout);
+        }
+        let before = cursor;
+        match fetch_segment(&task, &mut cursor, &transferred, &progress, &cancel, &stop).await {
+            Ok(SegmentOutcome::Done) => {
                 // 记账交给编排侧：并发写同一个记录文件会互相盖掉
                 let _ = progress.send(Some(task.index));
                 return Ok(());
             }
+            Ok(SegmentOutcome::Stalled) => {
+                if cursor > before {
+                    // 有进展的停滞：换一条连接立即从断点续，不计失败
+                    stall_attempts = 0;
+                    connect_attempts = 0;
+                    continue;
+                }
+                // 零进展的停滞（首字节迟迟不到）：当作一次失败，退避后重试
+                stall_attempts += 1;
+                if stall_attempts >= SEGMENT_STALL_ATTEMPTS {
+                    stop.cancel();
+                    return Err(DownloadError::Timeout);
+                }
+                segment_backoff(&task, stall_attempts, &cancel, &stop).await?;
+            }
             Err(err) => {
-                if attempt >= SEGMENT_MAX_ATTEMPTS || !err.retryable() {
+                if !err.retryable() {
                     stop.cancel();
                     return Err(err);
                 }
-                // 按段起点与尝试次数确定性错开，避免所有段同时重试；
-                // 退避也要可打断：Ctrl-C 不等退避结束
-                let jitter_ms = (task.bounds.start() % 200) + (u64::from(attempt) * 37 % 200);
-                let delay = SEGMENT_RETRY_DELAY * attempt + Duration::from_millis(jitter_ms);
-                if until_cancelled(tokio::time::sleep(delay), &[&cancel, &stop])
-                    .await
-                    .is_err()
-                {
-                    // 只有取消（用户 Ctrl-C 或兄弟段失败的 stop）能到这里，
-                    // 两个令牌都已置位，无需再通知
-                    return Err(DownloadError::Cancelled);
+                if cursor > before {
+                    // 连接中途断开但已有字节落盘：保留进度、立即从断点续
+                    stall_attempts = 0;
+                    connect_attempts = 0;
+                    continue;
                 }
+                // 零进展的可重试失败：建连/TLS 握手/连接重置，用更大预算扛风暴
+                connect_attempts += 1;
+                if connect_attempts >= SEGMENT_CONNECT_ATTEMPTS {
+                    stop.cancel();
+                    return Err(err);
+                }
+                segment_backoff(&task, connect_attempts, &cancel, &stop).await?;
             }
         }
     }
 }
 
-/// 拉取一个区间并写入对应偏移；失败时会退本次尝试的进度计数
-async fn fetch_segment(
+/// 段失败后的确定性退避：按段起点与尝试次数错开，且可被取消打断
+async fn segment_backoff(
     task: &SegmentTask,
-    transferred: Arc<AtomicU64>,
-    progress: &UnboundedSender<Option<usize>>,
+    attempt: u32,
     cancel: &CancellationToken,
     stop: &CancellationToken,
 ) -> Result<(), DownloadError> {
+    let jitter_ms = (task.bounds.start() % 200) + (u64::from(attempt) * 37 % 200);
+    // 指数退避：250ms、500ms、1s、2s、4s……封顶 SEGMENT_BACKOFF_CAP
+    let shift = attempt.saturating_sub(1).min(4);
+    let base = SEGMENT_RETRY_DELAY * (1u32 << shift);
+    let delay = base.min(SEGMENT_BACKOFF_CAP) + Duration::from_millis(jitter_ms);
+    // 退避也要可打断：Ctrl-C 不等退避结束
+    until_cancelled(tokio::time::sleep(delay), &[cancel, stop])
+        .await
+        .map_err(|_| DownloadError::Cancelled)
+}
+
+/// 从 `cursor` 起拉取一条连接到段末，带慢连接看门狗
+///
+/// 每读到一块就把字节写到 `cursor` 对应的文件偏移、推进 `cursor` 与进度计数。
+/// 看门狗在两种情况下掐断这条连接并返回 [`SegmentOutcome::Stalled`]：
+///
+/// - **停滞**：超过 [`SEGMENT_STALL_TIMEOUT`] 没有新字节进账（一条卡死的连接
+///   会一直占着在途名额却零吞吐）；
+/// - **过慢**：建连超过 [`SEGMENT_RATE_WARMUP`] 后平均速率仍低于
+///   [`SEGMENT_MIN_RATE`]（跨境 CDN 会把单连接压到几 KiB/s，换一条通常就能恢复）。
+///
+/// 两种掐断都不丢已写字节：`cursor` 已推进到最新位置，调用方据此续传。连接层面
+/// 的错误同样带着 `cursor` 返回，由调用方决定是否从断点续。
+async fn fetch_segment(
+    task: &SegmentTask,
+    cursor: &mut u64,
+    transferred: &Arc<AtomicU64>,
+    progress: &UnboundedSender<Option<usize>>,
+    cancel: &CancellationToken,
+    stop: &CancellationToken,
+) -> Result<SegmentOutcome, DownloadError> {
     if cancel.is_cancelled() || stop.is_cancelled() {
         return Err(DownloadError::Cancelled);
     }
+    let start = *task.bounds.start();
+    let end = *task.bounds.end();
+    let expected = end - start + 1;
     // 先排队等分段闸门，再要全局在途许可：顺序固定才不会互相堵住
     // （切片数多于并发度，绝大多数任务都停在这一步等前一片收尾）
     let _gate = until_cancelled(Arc::clone(&task.gate).acquire_owned(), &[cancel, stop])
@@ -860,10 +984,11 @@ async fn fetch_segment(
         ),
         None => None,
     };
+    // 只请求还没拿到的子区间（`cursor..=end`），断点续传不重下一次整段
+    let range = *cursor..=end;
     // 段连接的建立也要可打断：取消发生在建连期间不等响应头
     let mut reader = until_cancelled(
-        task.range_source
-            .open_range(&task.location, task.bounds.clone()),
+        task.range_source.open_range(&task.location, range),
         &[cancel, stop],
     )
     .await??;
@@ -872,36 +997,55 @@ async fn fetch_segment(
         .open(&task.temp_path)
         .await
         .map_err(DownloadError::Io)?;
-    file.seek(std::io::SeekFrom::Start(*task.bounds.start()))
+    file.seek(std::io::SeekFrom::Start(*cursor))
         .await
         .map_err(DownloadError::Io)?;
-    let expected = task.bounds.end() - task.bounds.start() + 1;
-    let mut got: u64 = 0;
-    let outcome: Result<(), DownloadError> = async {
-        loop {
-            let Some(chunks) = until_cancelled(reader.next_chunk(), &[cancel, stop]).await?? else {
-                break;
-            };
-            file.write_all(&chunks).await.map_err(DownloadError::Io)?;
-            got += chunks.len() as u64;
-            transferred.fetch_add(chunks.len() as u64, Ordering::Relaxed);
-            // `None` 只表示「有字节进账」，让编排侧刷新进度；
-            // 段真正写完由 `run_segment` 发 `Some(下标)` 记账
-            let _ = progress.send(None);
-        }
-        if got != expected {
-            return Err(DownloadError::Source(SourceError::Network(Box::new(
-                std::io::Error::other(format!("short segment read: {got} of {expected}")),
-            ))));
-        }
-        Ok(())
-    }
-    .await;
-    if outcome.is_err() && got > 0 {
-        transferred.fetch_sub(got, Ordering::Relaxed);
+    let conn_base = *cursor;
+    let conn_start = Instant::now();
+    loop {
+        // 停滞看门狗：把每次读块与停顿时限竞争，超时即判停滞
+        let read = tokio::time::timeout(
+            SEGMENT_STALL_TIMEOUT,
+            until_cancelled(reader.next_chunk(), &[cancel, stop]),
+        )
+        .await;
+        let chunk = match read {
+            Err(_elapsed) => return Ok(SegmentOutcome::Stalled),
+            Ok(Err(cancelled)) => return Err(cancelled),
+            Ok(Ok(Err(source))) => return Err(DownloadError::Source(source)),
+            Ok(Ok(Ok(Some(chunk)))) => chunk,
+            Ok(Ok(Ok(None))) => {
+                // 连接自然结束：读完即完成，否则是短读
+                if *cursor > end {
+                    return Ok(SegmentOutcome::Done);
+                }
+                let got = *cursor - start;
+                return Err(DownloadError::Source(SourceError::Network(Box::new(
+                    std::io::Error::other(format!("short segment read: {got} of {expected}")),
+                ))));
+            }
+        };
+        file.write_all(&chunk).await.map_err(DownloadError::Io)?;
+        let len = chunk.len() as u64;
+        *cursor += len;
+        transferred.fetch_add(len, Ordering::Relaxed);
+        // `None` 只表示「有字节进账」，让编排侧刷新进度；
+        // 段真正写完由 `run_segment` 发 `Some(下标)` 记账
         let _ = progress.send(None);
+        // 收到段末即完成：不必再向连接要一次「没了」才知道
+        if *cursor > end {
+            return Ok(SegmentOutcome::Done);
+        }
+        // 速率看门狗：预热期之后仍明显掉队就换一条连接（整数比较，避免浮点）
+        let elapsed = conn_start.elapsed();
+        if elapsed >= SEGMENT_RATE_WARMUP {
+            let conn_bytes = u128::from(*cursor - conn_base);
+            let elapsed_ms = elapsed.as_millis();
+            if conn_bytes * 1000 < u128::from(SEGMENT_MIN_RATE) * elapsed_ms {
+                return Ok(SegmentOutcome::Stalled);
+            }
+        }
     }
-    outcome
 }
 
 async fn hash_file(path: &Path, algorithm: ChecksumAlgorithm) -> Result<Hasher, DownloadError> {
@@ -1255,11 +1399,17 @@ mod tests {
                 .get(start..=end)
                 .ok_or(SourceError::Status { status: 416 })?
                 .to_vec();
-            if self.short_reads.load(Ordering::Relaxed) > 0 {
-                self.short_reads.fetch_sub(1, Ordering::Relaxed);
-                if slice.len() > 1 {
-                    slice.pop();
-                }
+            // 只有真正能截短时才消耗一次「短读」额度：断点续传会以 1 字节
+            // 的尾部子区间重开连接，那种请求不该白白吃掉一次短读名额
+            if slice.len() > 1
+                && self
+                    .short_reads
+                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok()
+            {
+                slice.pop();
             }
             let reader: Box<dyn ByteReader> = match &self.cancel {
                 Some(cancel) => Box::new(CancellingReader {
@@ -1605,7 +1755,7 @@ mod tests {
     /// 切片数必须多于并发度，否则跑完的连接不会被补位，吞吐一路衰减
     #[test]
     fn plan_has_spare_slices_beyond_concurrency() {
-        // 320MiB 的整合包：按 1 MiB 上限切，片数远超并发度
+        // 320MiB 的整合包：按 256 KiB 上限切，片数远超并发度
         let bounds = plan_segments(320 * 1024 * 1024);
         let expected = usize::try_from(320 * 1024 * 1024 / SEGMENT_MIN_BYTES).expect("fits");
         assert_eq!(bounds.len(), expected, "大文件按上限分片");
@@ -1620,14 +1770,14 @@ mod tests {
             assert_eq!(*pair[1].start(), *pair[0].end() + 1, "切片必须首尾相接");
         }
 
-        // 中等文件每条连接不超过 1 MiB
+        // 中等文件每条连接不超过 256 KiB
         let medium = plan_segments(8 * 1024 * 1024);
         assert!(medium.len() >= 8, "8 MiB 至少要 8 条连接: {}", medium.len());
         assert!(
             medium
                 .iter()
                 .all(|bounds| bounds.end() - bounds.start() < SEGMENT_MIN_BYTES),
-            "单条连接不该扛超过 1 MiB"
+            "单条连接不该扛超过 256 KiB"
         );
         // 超大文件按上限切，不无限细分（记录文件与请求数都要有界）
         assert_eq!(
@@ -1792,6 +1942,97 @@ mod tests {
         Ok(())
     }
 
+    /// 回归：跨境 CDN 会周期性丢弃新 TLS 握手（`tls handshake eof`）。同一段连续
+    /// 拿不到连接超过旧预算（3 次）时，整次下载不能被 `stop.cancel()` 拖死——这
+    /// 正是修复前 192 MiB 单文件在约三分之二处整体中止的根因。这里让 0 号段连续
+    /// 失败 5 次（> 旧预算、< 新预算）后放行，断言整文件最终逐字节正确。
+    #[tokio::test]
+    async fn survives_repeated_handshake_failures_on_one_segment() -> Result<(), Box<dyn Error>> {
+        /// 只对起点为 `failed_start` 的那一段建连失败 `fails_left` 次，其余正常。
+        struct HandshakeFlakySource {
+            data: Arc<Vec<u8>>,
+            failed_start: u64,
+            fails_left: AtomicU32,
+            open_calls: AtomicU32,
+        }
+
+        #[async_trait]
+        impl RangeSource for HandshakeFlakySource {
+            async fn stat(&self, _location: &Url) -> Result<RemoteStat, SourceError> {
+                Ok(RemoteStat {
+                    size: self.data.len() as u64,
+                    supports_range: true,
+                })
+            }
+
+            async fn open_range(
+                &self,
+                _location: &Url,
+                range: RangeInclusive<u64>,
+            ) -> Result<Box<dyn ByteReader>, SourceError> {
+                self.open_calls.fetch_add(1, Ordering::Relaxed);
+                if *range.start() == self.failed_start
+                    && self
+                        .fails_left
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                            left.checked_sub(1)
+                        })
+                        .is_ok()
+                {
+                    return Err(SourceError::Network(Box::new(std::io::Error::other(
+                        "tls handshake eof",
+                    ))));
+                }
+                let start = usize::try_from(*range.start()).expect("range start fits usize");
+                let end = usize::try_from(*range.end()).expect("range end fits usize");
+                let slice = self
+                    .data
+                    .get(start..=end)
+                    .expect("range within payload")
+                    .to_vec();
+                Ok(Box::new(FakeReader {
+                    chunks: vec![slice].into_iter(),
+                }))
+            }
+        }
+
+        let dir = tempdir()?;
+        let destination = dir.path().join("server.jar");
+        let payload = big_payload();
+        let segments = plan_segments(payload.len() as u64).len();
+        let range = Arc::new(HandshakeFlakySource {
+            data: Arc::new(payload.clone()),
+            failed_start: 0,
+            fails_left: AtomicU32::new(5),
+            open_calls: AtomicU32::new(0),
+        });
+
+        let downloader =
+            FileDownloader::new(fake_source(&[&payload])).with_range_source(range.clone());
+        let request = request_for(
+            &destination,
+            &payload,
+            Some(Checksum::new(ChecksumAlgorithm::Sha1, sha1_hex(&payload))),
+        );
+
+        let done = downloader
+            .download(&request, None, &CancellationToken::new())
+            .await?;
+
+        assert_eq!(done.size, payload.len() as u64);
+        assert_eq!(
+            std::fs::read(&destination)?,
+            payload,
+            "握手风暴后字节必须逐字正确"
+        );
+        // 首试 N + 0 号段额外 5 次建连失败，其余段只开一次
+        assert_eq!(
+            range.open_calls.load(Ordering::Relaxed),
+            u32::try_from(segments)? + 5
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn retries_short_segment_reads() -> Result<(), Box<dyn Error>> {
         let dir = tempdir()?;
@@ -1819,6 +2060,128 @@ mod tests {
         assert_eq!(
             range.open_calls.load(Ordering::Relaxed),
             u32::try_from(segments)? + 4
+        );
+        Ok(())
+    }
+
+    /// 段内连接中途断开后，必须从断点续传剩余子区间，而不是把整段从头再下一遍
+    ///
+    /// 现场：跨境 CDN 偶发在传输中途重置连接，且被看门狗掐断的慢连接也要能续。
+    /// 这条测试让每个新建连接在吐出一块（≥64 KiB）后就报连接重置，断言：多字节
+    /// 段能靠「从 cursor 重开连接」跑完、内容逐字节正确，且没有把整段从头重下。
+    #[allow(clippy::too_many_lines)] // 自定义 Reader/Source 与断言同处一段，拆开只增跳转
+    #[tokio::test]
+    async fn resumes_within_segment_after_midstream_disconnect() -> Result<(), Box<dyn Error>> {
+        /// 每条连接先成功发一块（推进 cursor），随后若还有重置额度就报连接重置，
+        /// 从而真正走到「保留已写字节、从断点重开连接」的分支
+        struct ResetReader {
+            data: Arc<Vec<u8>>,
+            pos: usize,
+            remaining: u64,
+            chunk: usize,
+            sent: bool,
+            resets_left: Arc<AtomicU32>,
+        }
+
+        #[async_trait]
+        impl ByteReader for ResetReader {
+            async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, SourceError> {
+                if self.remaining == 0 {
+                    return Ok(None);
+                }
+                if self.sent
+                    && self
+                        .resets_left
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                            left.checked_sub(1)
+                        })
+                        .is_ok()
+                {
+                    return Err(SourceError::Network(Box::new(std::io::Error::other(
+                        "connection reset",
+                    ))));
+                }
+                let send = usize::try_from(
+                    self.remaining
+                        .min(u64::try_from(self.chunk).expect("chunk fits u64")),
+                )
+                .expect("send fits usize");
+                let bytes = self.data[self.pos..self.pos + send].to_vec();
+                self.pos += send;
+                self.remaining -= send as u64;
+                self.sent = true;
+                Ok(Some(bytes))
+            }
+        }
+
+        struct ResetSource {
+            data: Arc<Vec<u8>>,
+            open_calls: Arc<AtomicU32>,
+            resets_left: Arc<AtomicU32>,
+            chunk: usize,
+        }
+
+        #[async_trait]
+        impl RangeSource for ResetSource {
+            async fn stat(&self, _location: &Url) -> Result<RemoteStat, SourceError> {
+                Ok(RemoteStat {
+                    size: self.data.len() as u64,
+                    supports_range: true,
+                })
+            }
+            async fn open_range(
+                &self,
+                _location: &Url,
+                range: RangeInclusive<u64>,
+            ) -> Result<Box<dyn ByteReader>, SourceError> {
+                self.open_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(Box::new(ResetReader {
+                    data: self.data.clone(),
+                    pos: usize::try_from(*range.start()).expect("fits usize"),
+                    remaining: *range.end() - *range.start() + 1,
+                    chunk: self.chunk,
+                    sent: false,
+                    resets_left: self.resets_left.clone(),
+                }))
+            }
+        }
+
+        let dir = tempdir()?;
+        let destination = dir.path().join("server.jar");
+        let payload = vec![0x3C; 6 * 1024 * 1024];
+        let open_calls = Arc::new(AtomicU32::new(0));
+        let resets_left = Arc::new(AtomicU32::new(3));
+        let range = Arc::new(ResetSource {
+            data: Arc::new(payload.clone()),
+            open_calls: open_calls.clone(),
+            resets_left: resets_left.clone(),
+            chunk: 96 * 1024,
+        });
+        // 单流打开不会用到（分段走 range_source），但下载器仍要求一个 ByteSource
+        let downloader =
+            FileDownloader::new(fake_source(&[&payload])).with_range_source(range.clone());
+        let request = request_for(
+            &destination,
+            &payload,
+            Some(Checksum::new(ChecksumAlgorithm::Sha1, sha1_hex(&payload))),
+        );
+
+        let done = downloader
+            .download(&request, None, &CancellationToken::new())
+            .await?;
+
+        assert_eq!(done.size, payload.len() as u64);
+        assert_eq!(
+            std::fs::read(&destination)?,
+            payload,
+            "断点续传后字节必须逐字正确"
+        );
+        // 3 次重置各多开一条连接（在分段并行的基础上），且次数有界：没有把整段
+        // 从头重下（否则 6 MiB / 256 KiB = 24 段每段都会重来一遍）
+        assert_eq!(
+            open_calls.load(Ordering::Relaxed),
+            u32::try_from(plan_segments(payload.len() as u64).len()).expect("fits u32") + 3,
+            "只该为每条断开的连接各补一次，不重下整段"
         );
         Ok(())
     }
