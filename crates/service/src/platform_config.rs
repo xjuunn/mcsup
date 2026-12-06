@@ -23,9 +23,10 @@ use url::Url;
 /// 与 `file` crate 的 `BATCH_CONCURRENCY` 一致；这里再写一份是刻意的：
 /// 配置缺省是**产品决定**，下载器的内置缺省是实现细节，两者可以独立变。
 ///
-/// 实测单连接约 45 KiB/s，小于分段阈值的小文件只能单流，批量吞吐完全由
-/// 这个并发数决定；24 路在小文件占多数的整合包清单上能把吞吐拉满（详见
-/// `docs/concurrency-performance.md` 的下载并发一节）。
+/// 分段阈值降到 64 KiB 后，清单里绝大多数文件都走分段（由分段并发与在途上限
+/// 覆盖），这一档文件级并发只剩零头；24 路是给真正取不到范围能力的来源留的
+/// 退路，过高只会放大对 CDN 的连接压力（详见 `docs/concurrency-performance.md`
+/// 的下载并发一节）。
 pub const DEFAULT_DOWNLOAD_CONCURRENCY: usize = 24;
 
 /// 并发文件数上限
