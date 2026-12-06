@@ -5,8 +5,9 @@ use reqwest::Client;
 use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::sync::{Mutex, Once};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use url::Url;
 
 /// 元数据请求超时
@@ -21,6 +22,40 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// 的在途连接上限（`download-inflight`，缺省 256）。取 256 让在途连接在段与段、
 /// 文件与文件之间都能复用到已建立的连接，不为握手反复付钱。
 const IDLE_CONNECTIONS_PER_HOST: usize = 256;
+/// 本进程流式下载的在途连接上限（缺省）
+///
+/// 每个在途连接占一个套接字（Unix 上是文件描述符，Windows 上是句柄），配额
+/// 是进程级资源，而下载器里的在途上限（`download-inflight`）只在宿主确实
+/// 经 `McsupBuilder` 注入配置时才生效。这里再兜一层：不依赖装配细节，装配
+/// 漏掉配置时仍有上界。缺省与 [`IDLE_CONNECTIONS_PER_HOST`] 相等，让在途
+/// 连接尽量复用连接池；配置调高（上限 512）时闸门随之放宽。
+const DEFAULT_INFLIGHT_CONNECTIONS: usize = IDLE_CONNECTIONS_PER_HOST;
+/// 闸门里实际放行的在途连接数
+static INFLIGHT_CONNECTIONS: OnceLock<usize> = OnceLock::new();
+
+/// 设定全部流式下载共用的在途连接上限
+///
+/// 进程级一次：后续新建的流式客户端都按这个上限排队，与装配顺序无关。
+/// 上限本身由配置层校验（`download-inflight` 不超过 512）；这里只挡住 0，
+/// 否则闸门容量为 0 会让所有下载永久排队。
+pub fn set_inflight_connections(limit: usize) {
+    let _ = INFLIGHT_CONNECTIONS.set(limit.max(1));
+}
+
+fn inflight_connections() -> usize {
+    *INFLIGHT_CONNECTIONS.get_or_init(|| DEFAULT_INFLIGHT_CONNECTIONS)
+}
+
+/// 流式下载共用的在途连接闸门
+///
+/// 串流客户端都是长连接、逐块读取，每次 `open` / `open_range` 都占着一个在途
+/// 名额直到读完（见 [`HttpBody`]）。放在模块级而不是客户端实例上：服务器安装、
+/// Java 运行时、Modrinth CDN 各自构造客户端，套接字却都记在同一个进程头上，
+/// 闸门按客户端分开就等于没有闸门。
+fn inflight_gate() -> Arc<Semaphore> {
+    static GATE: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    Arc::clone(GATE.get_or_init(|| Arc::new(Semaphore::new(inflight_connections()))))
+}
 /// 空闲连接保留时长
 ///
 /// 批量下载的文件是一个接一个取走的，间隔通常是毫秒级；留 90 秒足够跨过
@@ -275,37 +310,37 @@ impl HttpByteSource {
     }
 
     /// 向给定地址发一次带 Range 的 GET，要求上游以 `206` 返回区间
+    ///
+    /// 名额随响应体一起交出：区间读完、读者被丢弃时才归还。
     async fn request_range(
         &self,
         location: &Url,
         range: &RangeInclusive<u64>,
-    ) -> Result<reqwest::Response, SourceError> {
-        let response = self
-            .http
-            .get(location.clone())
-            .header(
-                reqwest::header::RANGE,
-                format!("bytes={}-{}", range.start(), range.end()),
-            )
-            .send()
-            .await
-            .map_err(map_transport)?;
-        let status = response.status();
+    ) -> Result<HttpBody, SourceError> {
+        let body = HttpBody::open(self.http.get(location.clone()).header(
+            reqwest::header::RANGE,
+            format!("bytes={}-{}", range.start(), range.end()),
+        ))
+        .await?;
+        let status = body.response.status();
         if status != reqwest::StatusCode::PARTIAL_CONTENT {
             return Err(SourceError::Status {
                 status: status.as_u16(),
             });
         }
-        Ok(response)
+        Ok(body)
     }
 
     /// 校验区间响应的 `Content-Range` 并交出响应体
+    ///
+    /// `body` 在 `Err` 分支里随函数返回被丢弃，名额随之归还。
     fn finish_range(
-        response: reqwest::Response,
+        body: HttpBody,
         range: &RangeInclusive<u64>,
     ) -> Result<Box<dyn ByteReader>, SourceError> {
         let expected_prefix = format!("bytes {}-{}/", range.start(), range.end());
-        let content_range = response
+        let content_range = body
+            .response
             .headers()
             .get(reqwest::header::CONTENT_RANGE)
             .and_then(|value| value.to_str().ok())
@@ -319,7 +354,7 @@ impl HttpByteSource {
                 ),
             ))));
         }
-        Ok(Box::new(HttpBody { response }))
+        Ok(Box::new(body))
     }
 }
 
@@ -327,18 +362,14 @@ impl HttpByteSource {
 impl ByteSource for HttpByteSource {
     async fn open(&self, location: &Url) -> Result<Box<dyn ByteReader>, SourceError> {
         ensure_http_url(location)?;
-        let response = self
-            .http
-            .get(location.clone())
-            .send()
-            .await
-            .map_err(map_transport)?;
-        let status = response.status();
+        let body = HttpBody::open(self.http.get(location.clone())).await?;
+        let status = body.response.status();
         if !status.is_success() {
             let code = status.as_u16();
-            return Err(rejection(code, extract_message(response).await));
+            let message = extract_message(body.response).await;
+            return Err(rejection(code, message));
         }
-        Ok(Box::new(HttpBody { response }))
+        Ok(Box::new(body))
     }
 }
 
@@ -367,6 +398,36 @@ fn rejection(status: u16, message: Option<String>) -> SourceError {
 
 struct HttpBody {
     response: reqwest::Response,
+    /// 在途连接名额：响应体读完、读者被丢弃时才归还
+    _permit: OwnedSemaphorePermit,
+}
+
+impl HttpBody {
+    /// 领取在途名额并发出请求
+    ///
+    /// 名额在发请求**之前**领取：排队中的任务不能先把套接字建起来再等。
+    /// 等待名额同样可被上层取消（[`tokio::select`] 丢弃本 future 时名额一并归还）。
+    async fn open(request: reqwest::RequestBuilder) -> Result<Self, SourceError> {
+        Self::open_with(inflight_gate(), request).await
+    }
+
+    /// 用指定闸门发请求
+    ///
+    /// 生产走进程级 [`inflight_gate`]；测试传入私有闸门，断言不受同进程其它
+    /// 测试占用的名额干扰。
+    async fn open_with(
+        gate: Arc<Semaphore>,
+        request: reqwest::RequestBuilder,
+    ) -> Result<Self, SourceError> {
+        let permit = gate.acquire_owned().await.map_err(|_| {
+            SourceError::Init(Box::new(std::io::Error::other("inflight gate closed")))
+        })?;
+        let response = request.send().await.map_err(map_transport)?;
+        Ok(Self {
+            response,
+            _permit: permit,
+        })
+    }
 }
 
 #[async_trait]
@@ -817,6 +878,67 @@ mod tests {
         assert_eq!(body, payload);
         entry_task.abort();
         target_task.abort();
+    }
+
+    /// 在途连接闸门：未归还的读者占着名额，后续读者必须排队
+    ///
+    /// 这是 `Too many open files` 的直接对策：同时打开的响应体数量被闸门卡住，
+    /// 而不是随批量并发 × 分段并发无限增长。
+    ///
+    /// 用私有闸门而不是进程级那份：后者被同进程所有 HTTP 测试共享，任何并发
+    /// 用例借还名额都会让这里的精确断言变成随机失败。
+    #[tokio::test]
+    async fn inflight_gate_caps_open_readers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    respond(&mut stream, 200, "x").await;
+                });
+            }
+        });
+
+        let gate = Arc::new(Semaphore::new(2));
+        let client = Client::new();
+        let location = Url::parse(&format!("http://{addr}/file")).expect("url");
+        let open = || HttpBody::open_with(Arc::clone(&gate), client.get(location.clone()));
+
+        // 把两个名额都占住：新读者只能排队
+        let first = gate.clone().acquire_owned().await.expect("acquire");
+        let second = gate.clone().acquire_owned().await.expect("acquire");
+        let pending = tokio::time::timeout(Duration::from_millis(100), open()).await;
+        assert!(pending.is_err(), "名额被占满时不应建连");
+
+        // 归还一个名额：排队的读者立刻拿到
+        drop(second);
+        let body = tokio::time::timeout(Duration::from_secs(5), open())
+            .await
+            .expect("名额归还后应能建连")
+            .expect("open");
+        assert_eq!(
+            gate.available_permits(),
+            0,
+            "第三个读者仍被最后一个名额挡住"
+        );
+
+        // 读者读完并丢弃：名额归还
+        let mut body = body;
+        while body.next_chunk().await.expect("chunk").is_some() {}
+        drop(body);
+        let released = tokio::time::timeout(Duration::from_secs(5), async {
+            while gate.available_permits() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(released.is_ok(), "读者丢弃后名额应归还");
+        drop(first);
+        assert_eq!(gate.available_permits(), 2);
+        server.abort();
     }
 
     /// 声明超大的响应体在读取前就被拒绝，不按 Content-Length 预分配内存
