@@ -9,11 +9,11 @@ const SPINNER: &str = "{spinner:.cyan} {msg}";
 const SPINNER_BYTES: &str = "{spinner:.cyan} {msg} ({bytes})";
 /// 单行进度条：不带 spinner / 换行，避免与 `steady_tick` 叠加闪烁
 ///
-/// `{msg:16!}` 把前缀钉成固定宽度并截断超长文案：模组包名这类长文本若直接
-/// 进 `{msg}`，会把进度条挤到右侧甚至换行。长文案改由 [`BarSink::with_detail`]
-/// 打印到上一行，栏内只保留固定短标签。
-const BAR: &str =
-    "{msg:16!}  [{bar:36.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}, ETA {eta})";
+/// 前缀只用定长短标签，且与进度条之间只留一个空格。栏内不放开变长的文字
+/// （模组包名这类改由 [`BarSink::with_detail`] 打印到上一行）：同一步骤内
+/// 标签是一整段固定字符串，进度条位置全程不动；不同步骤各有各的长度，因此
+/// 不做全局定宽填充（`{msg:16!}` 会给「取回」这类短标签补出一大段空白）。
+const BAR: &str = "{msg} [{bar:36.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}, ETA {eta})";
 const TICKS: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -814,6 +814,10 @@ mod tests {
         assert!(
             rendered.contains("ETA --"),
             "没有采样时 ETA 应显示 `--` 而不是编造数字：{rendered}"
+        );
+        assert!(
+            rendered.contains("取回整合包 ["),
+            "前缀与进度条之间应只有一个空格，不得有定宽填充：{rendered}"
         );
     }
 
