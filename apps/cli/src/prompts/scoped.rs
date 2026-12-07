@@ -254,6 +254,8 @@ struct Picker<'a> {
     choices: &'a [ScopedChoice],
     /// 当前范围内的候选标签：过滤、建议、补全与校验共用这一份
     pool: Vec<String>,
+    /// 最宽前缀的显示宽度：正文据此补空格，保证每行右列起点一致
+    prefix_col: usize,
     /// 当前显示范围
     scope: Scope,
     /// 范围切换提示文案
@@ -285,10 +287,19 @@ impl<'a> Picker<'a> {
             Scope::All
         };
         let pool = pool_of(choices, scope);
+        // 按全部候选算一次，过滤 / 滚动时不改变列宽，正文不会左右跳
+        let prefix_col = choices
+            .iter()
+            .filter_map(|choice| choice.prefix.as_deref())
+            .filter(|prefix| !prefix.is_empty())
+            .map(measure_text_width)
+            .max()
+            .unwrap_or(0);
         Self {
             label,
             choices,
             pool,
+            prefix_col,
             scope,
             hint,
             input: String::new(),
@@ -692,9 +703,12 @@ impl<'a> Picker<'a> {
         // 预算：标记 + 空格 + 前缀 + 两个空格 + 正文 + 两个空格 + 说明
         let mut budget = max.saturating_sub(2);
         let prefix = prefix.filter(|prefix| !prefix.is_empty()).map(|prefix| {
-            let shown = truncate_str(prefix, budget, "…").to_string();
-            budget = budget.saturating_sub(measure_text_width(&shown) + 2);
-            shown
+            // 宽终端按本页最宽前缀对齐；窄终端先让前缀占满可用宽度，正文再截
+            let align = self.prefix_col.min(budget);
+            let shown = truncate_str(prefix, align, "…").to_string();
+            let padded = pad_prefix(&shown, align);
+            budget = budget.saturating_sub(measure_text_width(&padded) + 2);
+            padded
         });
         // 说明先占位，但最多占一半：名字比注解重要
         let suffix = suffix.map(|suffix| {
@@ -734,6 +748,19 @@ impl<'a> Picker<'a> {
             ),
             None => head,
         }
+    }
+}
+
+/// 把前缀补空格到 `column` 显示宽度，让正文起点对齐
+///
+/// 前缀宽度可能不同（如 `CurseForge` 项目 ID 位数不一）；补空格只影响渲染，
+/// 前缀本身仍不参与过滤与提交。
+fn pad_prefix(prefix: &str, column: usize) -> String {
+    let width = measure_text_width(prefix);
+    if width >= column {
+        prefix.to_owned()
+    } else {
+        format!("{prefix}{}", " ".repeat(column - width))
     }
 }
 
@@ -1491,6 +1518,60 @@ mod tests {
         let body = line.find("vanilla").expect("正文");
         let note = line.find("官方").expect("说明");
         assert!(body < note, "说明应排在名字之后：{line:?}");
+    }
+
+    /// 去掉 ANSI 转义，便于按显示文本断言
+    fn plain(line: &str) -> String {
+        let mut out = String::new();
+        let mut chars = line.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\u{1b}' {
+                for ch in chars.by_ref() {
+                    if ch == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    /// 前缀宽度不同（如 `CurseForge` 项目 ID 位数不一）时，正文起点必须对齐
+    #[test]
+    fn prefix_column_aligns_body_across_rows() {
+        let all = vec![
+            ScopedChoice::new("atm · 925200", false)
+                .with_prefix("925200")
+                .with_display("All the Mods"),
+            ScopedChoice::new("cobble · 1210677", false)
+                .with_prefix("1210677")
+                .with_display("COBBLEVERSE"),
+        ];
+        let picker = new_picker("搜索整合包", &all);
+        assert_eq!(picker.prefix_col, 7, "列宽应取最宽前缀");
+        let lines: Vec<String> = picker
+            .screen()
+            .lines
+            .iter()
+            .map(|line| plain(line))
+            .collect();
+        let col = |needle: &str| {
+            lines
+                .iter()
+                .find(|line| line.contains(needle))
+                .and_then(|line| line.find(needle))
+                .unwrap_or_else(|| panic!("缺少 {needle}：{lines:#?}"))
+        };
+        assert_eq!(col("All the Mods"), col("COBBLEVERSE"), "{lines:#?}");
+    }
+
+    #[test]
+    fn pad_prefix_pads_to_column_without_truncating_wide_values() {
+        assert_eq!(pad_prefix("925200", 7), "925200 ");
+        assert_eq!(pad_prefix("1210677", 7), "1210677");
+        assert_eq!(pad_prefix("toolong", 3), "toolong");
     }
 
     /// 画面只渲染窗口内的一页：候选再多，行数也恒定
