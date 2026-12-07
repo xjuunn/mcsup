@@ -86,11 +86,32 @@ const QUILT_LAUNCH_JAR: &str = "quilt-server-launch.jar";
 /// 安装器成功后残留的自身日志（约 2MB，不属服务端产物）
 const INSTALLER_LOG: &str = ".forge-installer.jar.log";
 
+/// `Forge` 安装器证书预检失败时打印的固定文案
+///
+/// 预检连不上 `files.minecraftforge.net` / `launchermeta.mojang.com` 时，
+/// 安装器打印这句后直接 `return`，**退出码仍为 0**，不会产出任何服务端文件。
+/// 这类失败多由代理链路上的瞬时 TLS 握手中断引起，重试即可恢复；识别这句
+/// 是区分「网络抖动」与「真的没产物」的唯一可靠信号。
+const CERT_CHECK_FAILURE: &str = "Failed to validate certificates";
+
+/// 证书预检失败时的尝试次数（含首次）
+const CERT_RETRY_ATTEMPTS: u32 = 4;
+
+/// 两次证书预检尝试之间的退避
+const CERT_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+/// 退避期间检查取消的粒度
+const RETRY_POLL: Duration = Duration::from_millis(50);
+
 /// 本机安装器执行器：直接 spawn `java`
 #[derive(Debug, Clone, Copy)]
 pub struct LocalInstallerRunner {
-    /// 允许的最长运行时间
+    /// 允许的最长运行时间（每次尝试）
     timeout: Duration,
+    /// 证书预检失败时的尝试次数（含首次）
+    attempts: u32,
+    /// 两次证书预检尝试之间的退避
+    retry_delay: Duration,
 }
 
 impl Default for LocalInstallerRunner {
@@ -105,6 +126,8 @@ impl LocalInstallerRunner {
     pub fn new() -> Self {
         Self {
             timeout: DEFAULT_INSTALLER_TIMEOUT,
+            attempts: CERT_RETRY_ATTEMPTS,
+            retry_delay: CERT_RETRY_DELAY,
         }
     }
 }
@@ -116,31 +139,72 @@ impl InstallerRunner for LocalInstallerRunner {
         output: Option<&dyn InstallerOutputSink>,
         cancel: &CancellationToken,
     ) -> Result<(), InstallerError> {
-        // 已取消就不必拉起进程
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            // 已取消就不必拉起进程
+            if cancel.is_cancelled() {
+                return Err(InstallerError::Cancelled);
+            }
+
+            let command = build_installer_command(invocation);
+            let (status, stdout, stderr) = run_and_capture(command, self.timeout, cancel, output)?;
+
+            if !status.success() {
+                return Err(InstallerError::Failed {
+                    code: status.code().unwrap_or(-1),
+                    tail: tail_of(&stdout, &stderr),
+                });
+            }
+
+            // 退出码为 0 不代表产物齐全：某些镜像会「成功」但漏生成参数文件
+            if has_expected_marker_for(invocation.dir, invocation.kind) {
+                // 安装器自己的日志不是服务端的一部分，留着会被备份一并打包
+                let _ = std::fs::remove_file(invocation.dir.join(INSTALLER_LOG));
+                remove_installer_logs(invocation.dir);
+                return Ok(());
+            }
+
+            // 证书预检失败：安装器退出码为 0 但什么都没装，属于可重试的
+            // 网络抖动。退避后重跑，让代理/上游恢复即可自愈。
+            let retry = is_certificate_check_failure(&stdout, &stderr) && attempt < self.attempts;
+            if !retry {
+                return Err(InstallerError::NoOutput {
+                    dir: invocation.dir.to_path_buf(),
+                });
+            }
+            if let Some(sink) = output {
+                sink.on_output(&format!(
+                    "certificate pre-check failed (TLS handshake interrupted); retrying installer ({attempt}/{})",
+                    self.attempts
+                ));
+            }
+            if !wait_for_retry(self.retry_delay, cancel) {
+                return Err(InstallerError::Cancelled);
+            }
+        }
+    }
+}
+
+/// 安装器输出里是否出现证书预检失败
+fn is_certificate_check_failure(stdout: &[u8], stderr: &[u8]) -> bool {
+    [stdout, stderr]
+        .iter()
+        .any(|bytes| String::from_utf8_lossy(bytes).contains(CERT_CHECK_FAILURE))
+}
+
+/// 可取消的退避等待；被取消时返回 `false`
+fn wait_for_retry(delay: Duration, cancel: &CancellationToken) -> bool {
+    let deadline = Instant::now() + delay;
+    loop {
         if cancel.is_cancelled() {
-            return Err(InstallerError::Cancelled);
+            return false;
         }
-
-        let command = build_installer_command(invocation);
-        let (status, stdout, stderr) = run_and_capture(command, self.timeout, cancel, output)?;
-
-        if !status.success() {
-            return Err(InstallerError::Failed {
-                code: status.code().unwrap_or(-1),
-                tail: tail_of(&stdout, &stderr),
-            });
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return true;
         }
-
-        // 退出码为 0 不代表产物齐全：某些镜像会「成功」但漏生成参数文件
-        if !has_expected_marker_for(invocation.dir, invocation.kind) {
-            return Err(InstallerError::NoOutput {
-                dir: invocation.dir.to_path_buf(),
-            });
-        }
-        // 安装器自己的日志不是服务端的一部分，留着会被备份一并打包
-        let _ = std::fs::remove_file(invocation.dir.join(INSTALLER_LOG));
-        remove_installer_logs(invocation.dir);
-        Ok(())
+        std::thread::sleep(remaining.min(RETRY_POLL));
     }
 }
 
@@ -1054,6 +1118,103 @@ mod tests {
         assert!(
             !has_expected_marker_for(dir.path(), port::InstallKind::Installer),
             "测试前提：没有任何预期产物"
+        );
+    }
+
+    /// 证书预检失败：退出码为 0 但无产物，且输出含固定文案时必须重试
+    #[cfg(unix)]
+    #[test]
+    fn retries_after_certificate_check_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let counter = dir.path().join("attempts");
+        let java = dir.path().join("fake-java");
+        std::fs::write(
+            &java,
+            format!(
+                "#!/bin/sh\n\
+                 n=$(cat '{counter}' 2>/dev/null || echo 0)\n\
+                 n=$((n+1))\n\
+                 echo $n > '{counter}'\n\
+                 if [ \"$n\" -lt 2 ]; then\n\
+                   echo 'Failed to validate certificates for https://files.minecraftforge.net/'\n\
+                   exit 0\n\
+                 fi\n\
+                 : > user_jvm_args.txt\n\
+                 exit 0\n",
+                counter = counter.display()
+            ),
+        )
+        .expect("write fake java");
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake java");
+
+        let runner = LocalInstallerRunner {
+            timeout: DEFAULT_INSTALLER_TIMEOUT,
+            attempts: 3,
+            retry_delay: Duration::from_millis(10),
+        };
+        let invocation = port::InstallerInvocation {
+            java_bin: &java,
+            installer: Path::new("installer.jar"),
+            dir: dir.path(),
+            kind: port::InstallKind::Installer,
+            extra_args: &[],
+        };
+        runner
+            .run_installer(&invocation, None, &CancellationToken::new())
+            .expect("第二次尝试应成功");
+        assert_eq!(
+            std::fs::read_to_string(&counter).expect("counter").trim(),
+            "2"
+        );
+    }
+
+    /// 不是证书预检的「无产物」不能重试：避免对真实故障反复拉起进程
+    #[cfg(unix)]
+    #[test]
+    fn does_not_retry_when_output_has_no_certificate_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let counter = dir.path().join("attempts");
+        let java = dir.path().join("fake-java");
+        std::fs::write(
+            &java,
+            format!(
+                "#!/bin/sh\n\
+                 n=$(cat '{counter}' 2>/dev/null || echo 0)\n\
+                 n=$((n+1))\n\
+                 echo $n > '{counter}'\n\
+                 echo 'some unrelated failure'\n\
+                 exit 0\n",
+                counter = counter.display()
+            ),
+        )
+        .expect("write fake java");
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake java");
+
+        let runner = LocalInstallerRunner {
+            timeout: DEFAULT_INSTALLER_TIMEOUT,
+            attempts: 3,
+            retry_delay: Duration::from_millis(10),
+        };
+        let invocation = port::InstallerInvocation {
+            java_bin: &java,
+            installer: Path::new("installer.jar"),
+            dir: dir.path(),
+            kind: port::InstallKind::Installer,
+            extra_args: &[],
+        };
+        let err = runner
+            .run_installer(&invocation, None, &CancellationToken::new())
+            .expect_err("无产物应报错");
+        assert!(matches!(err, InstallerError::NoOutput { .. }), "{err:?}");
+        assert_eq!(
+            std::fs::read_to_string(&counter).expect("counter").trim(),
+            "1"
         );
     }
 
