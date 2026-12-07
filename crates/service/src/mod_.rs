@@ -31,8 +31,9 @@ use crate::mod_inspect::{
 };
 use crate::modpack_manifest::ModpackManifestSnapshot;
 use crate::registry::{RegisteredServer, ServerRegistry, ServerRegistryError};
+use domain::java::JavaMajor;
 use domain::mod_::{
-    CrashAttribution, FitVerdict, InstallVerdict, ModLoader, Risk, ServerTarget, SideSupport,
+    CrashAttribution, Fit, FitVerdict, InstallVerdict, ModLoader, Risk, ServerTarget, SideSupport,
     attribute_crash,
 };
 use domain::server::content::{
@@ -403,6 +404,19 @@ pub struct FixRemove {
     pub reason: String,
 }
 
+/// 修复计划中的 Java 版本处置
+///
+/// 文件与这台服务端唯一的冲突是 Java 大版本时，正确处置是切换服务端 Java，
+/// 而不是移除文件：`required` 是这些文件至少需要的大版本，执行时优先选已
+/// 安装的匹配版本，缺失则先安装。
+#[derive(Debug, Clone)]
+pub struct FixJava {
+    /// 文件至少需要的 Java 大版本（取所有「仅 Java 不符」文件的最大值）
+    pub required: JavaMajor,
+    /// 触发这次切换的文件（展示用）
+    pub files: Vec<String>,
+}
+
 /// 一次修复计划（预览，不写盘）
 ///
 /// 由 [`ModService::plan_fix`] 或 [`ModService::plan_fix_from_log`] 产出：
@@ -420,6 +434,11 @@ pub struct ModFixPlan {
     pub installs: Vec<FixInstall>,
     /// 移除项
     pub removals: Vec<FixRemove>,
+    /// Java 版本处置
+    ///
+    /// 当某些文件与这台服务端唯一的冲突是 Java 大版本时，换 Java 即可，不
+    /// 进移除表。为 `None` 表示计划不涉及切换 Java。
+    pub java: Option<FixJava>,
     /// 上游找不到提供方的依赖（不猜，交给用户）
     pub unresolved: Vec<String>,
     /// 启动日志的归因结果；只有 `plan_fix_from_log` 会填
@@ -1273,6 +1292,10 @@ impl ModService {
         }
 
         let mut removals: Vec<FixRemove> = Vec::new();
+        // 「仅 Java 不符」的文件不删，改为切换服务端 Java：记录它们至少需要
+        // 的大版本（取最大）与触发文件
+        let mut java_required: Option<JavaMajor> = None;
+        let mut java_files: Vec<String> = Vec::new();
         for report in &audit.mods {
             // 缺桥的条目由上面的补装项处置，不能进移除表：加载器这一维确实
             // 不匹配，但补桥后就能装（`needs_bridge` 已排除 MC / Java 不符）
@@ -1320,6 +1343,23 @@ impl ModService {
             if let Some(fit) = &report.fit
                 && fit.verdict == FitVerdict::Rejected
             {
+                // 只有 Java 一维不符：换 Java 就能解决，删文件会误删能跑的 mod。
+                // 其余维度（加载器 / MC）不符时换 Java 没用，仍按移除处置。
+                if fit.java == Fit::Mismatch
+                    && fit.loader != Fit::Mismatch
+                    && fit.mc_version != Fit::Mismatch
+                {
+                    if let Some(compiled) = report
+                        .capability
+                        .java_compiled
+                        .and_then(|major| JavaMajor::parse(i64::from(major)).ok())
+                    {
+                        java_required =
+                            Some(java_required.map_or(compiled, |current| current.max(compiled)));
+                        java_files.push(file_name_of(&report.capability.path));
+                    }
+                    continue;
+                }
                 let detail = fit
                     .issues
                     .first()
@@ -1336,6 +1376,10 @@ impl ModService {
             kind,
             installs,
             removals,
+            java: java_required.map(|required| FixJava {
+                required,
+                files: java_files,
+            }),
             unresolved,
             crash: None,
             unattributed: Vec::new(),
@@ -1480,6 +1524,7 @@ impl ModService {
             kind,
             installs: Vec::new(),
             removals,
+            java: None,
             unresolved: Vec::new(),
             crash: Some(crash),
             unattributed,
@@ -1670,6 +1715,10 @@ impl ModService {
     /// 先移除后补装：移除会改变目录的依赖闭包，先移除能避免给已被判
     /// 「不匹配」的 mod 旧版本补装依赖。补装沿用单文件安装的完整门禁
     /// （下载 → 检查 → 原子换入），拒绝时不中断其余项，逐项汇总。
+    ///
+    /// 本函数**不**处理 [`ModFixPlan`] 的 `java` 字段：切换 Java 需要安装
+    /// 运行时与进度回显，由入口在调用本函数前完成（见 CLI 的
+    /// `apply_java_choice`）。
     ///
     /// # Errors
     ///
@@ -2272,9 +2321,9 @@ fn loader_of(variant: &ServerVariant) -> Option<ModLoader> {
 
 /// 这台服务端的安装条件
 ///
-/// Java 大版本优先取元数据里记录的（启动时实际会用的那个）；旧记录没有这个
-/// 字段，按 MC 版本推算补上——与启动时的判定口径一致，两处不一致会让
-/// 「检查说没问题、启动说缺 Java」。
+/// Java 大版本按启动时选运行时的同一优先级取：用户绑定（`server set
+/// java-version`）> 元数据记录的要求 > 按 MC 版本推算。三处同源，避免
+/// 「设置后检查仍报旧版本、启动却用新版本」这类分叉。
 ///
 /// 入口（`mod inspect --server`）也用它，避免 CLI 与 service 各拼一份条件。
 #[must_use]
@@ -2283,17 +2332,23 @@ pub fn server_target(server: &RegisteredServer) -> ServerTarget {
     ServerTarget {
         loader: loader_of(&meta.variant),
         mc_version: Some(meta.version.as_str().to_owned()),
-        java_major: target_java(meta.java_major, meta.version.as_str()),
+        java_major: target_java(
+            meta.settings.java_major,
+            meta.java_major,
+            meta.version.as_str(),
+        ),
         bridged_loaders: Vec::new(),
     }
 }
 
 /// 这台服务端实际会用的 Java 大版本
 ///
-/// 元数据记录的优先（启动时按它挑运行时），旧记录没有这个字段就按 MC 版本
-/// 推算——与启动判定同源，避免「检查说没问题、启动说缺 Java」。
-fn target_java(recorded: Option<domain::java::JavaMajor>, mc: &str) -> Option<u32> {
-    recorded
+/// 优先级与启动时选运行时一致：用户绑定 > 元数据记录的要求 > 按 MC 版本推算。
+/// 与启动判定同源，避免「检查说没问题、启动说缺 Java」或「设置后检查仍报
+/// 旧版本」。
+fn target_java(bound: Option<JavaMajor>, recorded: Option<JavaMajor>, mc: &str) -> Option<u32> {
+    bound
+        .or(recorded)
         .or_else(|| domain::server::version::required_java_major(mc))
         .and_then(|major| u32::try_from(major.as_i16()).ok())
 }
@@ -2873,14 +2928,20 @@ mod tests {
         assert_eq!(ids, vec!["satin-api", "satin-free-wakes"], "下载量高的排前");
     }
 
-    /// 记录的 Java 优先；没有记录时按 MC 版本推算，与启动判定同源
+    /// 绑定优先，其次记录，最后按 MC 版本推算，与启动判定同源
     #[test]
-    fn target_java_prefers_recorded_then_falls_back_to_mc() {
-        let recorded = domain::java::JavaMajor::parse(17).expect("17");
-        assert_eq!(target_java(Some(recorded), "1.21.1"), Some(17));
-        assert_eq!(target_java(None, "1.21.1"), Some(21));
+    fn target_java_prefers_bound_then_recorded_then_mc() {
+        let bound = JavaMajor::parse(26).expect("26");
+        let recorded = JavaMajor::parse(17).expect("17");
+        // 用户绑定最高优先：`server set java-version` 后检查必须看到新版本
+        assert_eq!(target_java(Some(bound), Some(recorded), "1.21.1"), Some(26));
+        assert_eq!(target_java(Some(bound), None, "1.21.1"), Some(26));
+        // 没有绑定时用元数据记录的要求
+        assert_eq!(target_java(None, Some(recorded), "1.21.1"), Some(17));
+        // 都没有则按 MC 版本推算
+        assert_eq!(target_java(None, None, "1.21.1"), Some(21));
         // 推不出的版本不给结论，绝不猜一个
-        assert_eq!(target_java(None, "24w14a"), None);
+        assert_eq!(target_java(None, None, "24w14a"), None);
     }
 
     /// 搜索条件要带上这台服务端的加载器与游戏版本，且类别固定为用户要装的类别

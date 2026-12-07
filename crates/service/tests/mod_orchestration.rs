@@ -269,6 +269,8 @@ struct Verdict {
     depends: Vec<(String, domain::mod_::DepSide)>,
     /// 字节码里「顶层窗口 + Runtime.halt」信号
     gui_window_halt: bool,
+    /// 字节码里最大的 class 文件版本对应的大版本（用于 Java 适配判定）
+    java_compiled: Option<u32>,
 }
 
 /// 假检查器：按**文件名**给结论（暂存路径每次不同，不能按全路径匹配）
@@ -290,6 +292,7 @@ impl FakeInspector {
                         id: None,
                         depends: Vec::new(),
                         gui_window_halt: false,
+                        java_compiled: None,
                     })
                     .collect(),
             ),
@@ -330,6 +333,14 @@ impl FakeInspector {
         }
     }
 
+    /// 声明某个文件的字节码需要至少 `major` 的 Java
+    fn declare_java_compiled(&self, file: &str, major: u32) {
+        let mut verdicts = self.verdicts.lock().expect("verdicts");
+        if let Some(verdict) = verdicts.iter_mut().find(|verdict| verdict.file == file) {
+            verdict.java_compiled = Some(major);
+        }
+    }
+
     /// 同上，但指定这条依赖在哪一侧生效
     fn declare_dep_with_side(&self, file: &str, dep: &str, side: domain::mod_::DepSide) {
         let mut verdicts = self.verdicts.lock().expect("verdicts");
@@ -358,6 +369,7 @@ impl ModInspector for FakeInspector {
         capability.loaders.push(ModLoader::Fabric);
         capability.side = SideVerdict::declared(SideSupport::Required, verdict.side);
         capability.gui_window_halt = verdict.gui_window_halt;
+        capability.java_compiled = verdict.java_compiled;
         for (dep, dep_side) in &verdict.depends {
             capability.depends.push(domain::mod_::ModDependency {
                 id: dep.clone(),
@@ -946,6 +958,64 @@ async fn plan_fix_installs_connector_bridge_instead_of_removing_fabric_mods() {
     // 桥出的加载器，而不是某个 modid
     assert_eq!(bridge.missing, "fabric");
     assert!(bridge.needed_by.contains("numismatic.jar"), "{plan:?}");
+}
+
+/// 仅 Java 大版本不符：不删文件，改为切换服务端 Java
+///
+/// 现场：服务端是 1.21.1（推算 Java 21），mod 字节码需要 Java 26。删掉 mod
+/// 是把能跑的内容删了，正确处置是把服务端 Java 换到 26。
+#[tokio::test]
+async fn plan_fix_switches_java_instead_of_removing_java_mismatch() {
+    let harness = Harness::new(
+        CommandLog::stopped(),
+        &[("newer.jar", SideSupport::Required)],
+        b"jar-bytes",
+    );
+    harness.inspector.declare_java_compiled("newer.jar", 26);
+    harness.write("mods/newer.jar", b"m");
+
+    let plan = harness
+        .mods
+        .plan_fix("alpha", ContentKind::Mod)
+        .await
+        .expect("plan_fix");
+    assert!(plan.removals.is_empty(), "{plan:?}");
+    let java = plan.java.as_ref().expect("java action");
+    assert_eq!(
+        java.required,
+        domain::java::JavaMajor::parse(26).expect("26")
+    );
+    assert_eq!(java.files, vec!["newer.jar".to_owned()]);
+}
+
+/// 多个文件仅 Java 不符：取最大需求，且都不进移除表
+#[tokio::test]
+async fn plan_fix_takes_max_java_requirement_across_files() {
+    let harness = Harness::new(
+        CommandLog::stopped(),
+        &[
+            ("a.jar", SideSupport::Required),
+            ("b.jar", SideSupport::Required),
+        ],
+        b"jar-bytes",
+    );
+    harness.inspector.declare_java_compiled("a.jar", 25);
+    harness.inspector.declare_java_compiled("b.jar", 27);
+    harness.write("mods/a.jar", b"a");
+    harness.write("mods/b.jar", b"b");
+
+    let plan = harness
+        .mods
+        .plan_fix("alpha", ContentKind::Mod)
+        .await
+        .expect("plan_fix");
+    assert!(plan.removals.is_empty(), "{plan:?}");
+    let java = plan.java.as_ref().expect("java action");
+    assert_eq!(
+        java.required,
+        domain::java::JavaMajor::parse(27).expect("27")
+    );
+    assert_eq!(java.files.len(), 2);
 }
 
 /// 要图形窗口的 mod 进移除表，且不为它补依赖
