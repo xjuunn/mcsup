@@ -50,10 +50,10 @@ pub use lifecycle::{
     StartOptions, StatusReport,
 };
 pub use mod_::{
-    ApplyOptions, FixInstall, FixRefused, FixRemove, InstallPlan, InstallSpec, ListOptions,
-    ModDisabled, ModEntry, ModError, ModFixApplied, ModFixPlan, ModInstalled, ModList, ModRemoved,
-    ModService, STAGING_DIR, TRASH_DIR, UpdateApplied, UpdateChange, UpdateItem, UpdatePlan,
-    server_target,
+    ApplyOptions, FixInstall, FixJava, FixRefused, FixRemove, InstallPlan, InstallSpec,
+    ListOptions, ModDisabled, ModEntry, ModError, ModFixApplied, ModFixPlan, ModInstalled, ModList,
+    ModRemoved, ModService, STAGING_DIR, TRASH_DIR, UpdateApplied, UpdateChange, UpdateItem,
+    UpdatePlan, server_target,
 };
 pub use mod_inspect::{
     ModAudit, ModBlocked, ModBlocker, ModInspectService, ModInspectServiceError, ModReport,

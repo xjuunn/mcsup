@@ -28,12 +28,14 @@ use crate::output::{Printer, human_bytes};
 use crate::progress::{BarSink, TaskSpinner};
 use anyhow::Result;
 use comfy_table::Table;
+use mcsup::domain::java::{JavaMajor, JavaSelection, select_java_major};
 use mcsup::domain::mod_::{FitVerdict, Risk, ServerFit, SideSupport};
 use mcsup::domain::server::content::{ContentKind, UpdateDecision};
+use mcsup::domain::server::settings::SettingKey;
 use mcsup::port::CancellationToken;
 use mcsup::service::{
-    ApplyOptions, InstallPlan, InstallSpec, ListOptions, ModEntry, ModFixPlan, ModList, ModService,
-    UpdatePlan,
+    ApplyOptions, FixJava, InstallPlan, InstallSpec, ListOptions, ModEntry, ModFixPlan, ModList,
+    ModService, ServerSettingsService, UpdatePlan,
 };
 use serde::Serialize;
 
@@ -544,7 +546,10 @@ async fn fix(
         report_crash(&plan, printer)?;
     }
 
-    if plan.installs.is_empty() && plan.removals.is_empty() {
+    // 计划里有 Java 切换时，先按本机已安装运行时挑定具体大版本（缺则待安装）
+    let java_choice = resolve_java_choice(&plan, &mc, printer)?;
+
+    if plan.installs.is_empty() && plan.removals.is_empty() && java_choice.is_none() {
         let human = if from_log {
             if plan
                 .crash
@@ -572,12 +577,12 @@ async fn fix(
                 "nothing to auto-fix, but some dependencies have no upstream provider",
             )
         };
-        report_fix_plan(&plan, printer, false)?;
-        printer.print_outcome(&human, &fix_plan_json(&plan))?;
+        report_fix_plan(&plan, None, printer, false)?;
+        printer.print_outcome(&human, &fix_plan_json(&plan, None))?;
         return Ok(());
     }
 
-    report_fix_plan(&plan, printer, true)?;
+    report_fix_plan(&plan, java_choice, printer, true)?;
     if !yes
         && !crate::prompts::confirm_or_yes(
             printer,
@@ -586,6 +591,11 @@ async fn fix(
         )?
     {
         return Err(AppDiagnostic::cancelled().into());
+    }
+
+    // 先切 Java：装不上 / 写不进属性时，mods 一个都别动，便于恢复
+    if let (Some(java), Some(choice)) = (&plan.java, java_choice) {
+        apply_java_choice(&name, java, choice, &mc, printer).await?;
     }
 
     let apply_spinner = TaskSpinner::new(
@@ -606,6 +616,68 @@ async fn fix(
         .await;
     apply_spinner.finish();
     report_fix_applied(&applied?, printer)
+}
+
+/// 执行计划里的 Java 切换：缺运行时先安装，再把服务端属性绑过去
+///
+/// 先把 Java 准备好再动 mods：安装失败或写属性失败时文件保持原样，重试即可。
+async fn apply_java_choice(
+    name: &str,
+    java: &FixJava,
+    choice: JavaSelection,
+    mc: &mcsup::bootstrap::Mcsup,
+    printer: Printer,
+) -> Result<()> {
+    if !choice.installed {
+        super::java::install_with_outcome(Some(&choice.major.to_string()), false, None, printer)
+            .await?;
+    }
+    let settings = ServerSettingsService::new(mc.registry.clone(), mc.java.clone());
+    settings.set(
+        name,
+        SettingKey::JavaVersion,
+        &choice.major.to_string(),
+        &mut || {},
+        &mut |_| {},
+    )?;
+    printer.print_outcome(
+        &pick(
+            printer.lang(),
+            format!(
+                "已将 {name} 的 Java 切换到 {}（触发文件：{}）",
+                choice.major,
+                java.files.join("、")
+            ),
+            format!(
+                "switched {name} to Java {} (triggered by: {})",
+                choice.major,
+                java.files.join(", ")
+            ),
+        ),
+        &(),
+    )
+}
+
+/// 计划里有 Java 切换时，按本机已安装运行时挑一个具体大版本
+///
+/// 返回 `None` 表示计划不涉及切换 Java。选中项带 `installed`：`false` 时执行
+/// 阶段会先下载安装该大版本。
+fn resolve_java_choice(
+    plan: &ModFixPlan,
+    mc: &mcsup::bootstrap::Mcsup,
+    printer: Printer,
+) -> Result<Option<JavaSelection>> {
+    let Some(java) = &plan.java else {
+        return Ok(None);
+    };
+    let spinner = TaskSpinner::new(
+        pick(printer.lang(), "正在检查本机 Java…", "checking local Java…"),
+        printer.is_human(),
+    );
+    let runtimes = mc.java.list_or_scan(&mut || {}, &mut |_| {});
+    spinner.finish();
+    let majors: Vec<JavaMajor> = runtimes?.iter().map(|runtime| runtime.major).collect();
+    Ok(Some(select_java_major(java.required, &majors)))
 }
 
 /// 逐条交代执行结果：装了什么、删了什么、哪些被门禁拒了、哪些找不到提供方
@@ -739,10 +811,42 @@ fn report_crash(plan: &ModFixPlan, printer: Printer) -> Result<()> {
 }
 
 /// 展示修复计划：每一条都带原因，不写盘前用户能看到全部动作
-fn report_fix_plan(plan: &ModFixPlan, printer: Printer, actionable: bool) -> Result<()> {
+fn report_fix_plan(
+    plan: &ModFixPlan,
+    java_choice: Option<JavaSelection>,
+    printer: Printer,
+    actionable: bool,
+) -> Result<()> {
     let lang = printer.lang();
     if !actionable && plan.unresolved.is_empty() {
         return Ok(());
+    }
+    if let (Some(java), Some(choice)) = (&plan.java, java_choice) {
+        let action = if choice.installed {
+            text(lang, "使用已安装版本", "use the installed runtime")
+        } else {
+            text(
+                lang,
+                "本机未安装，将自动下载安装",
+                "not installed locally; will download and install",
+            )
+        };
+        printer.print_outcome(
+            &pick(
+                lang,
+                format!(
+                    "切换服务端 Java 到 {}（{action}）：以下文件需要更高 Java，切换后无需移除：{}",
+                    choice.major,
+                    java.files.join("、")
+                ),
+                format!(
+                    "switch server Java to {} ({action}): these files need a newer Java and will not be removed: {}",
+                    choice.major,
+                    java.files.join(", ")
+                ),
+            ),
+            &(),
+        )?;
     }
     for item in &plan.installs {
         let title = &item.title;
@@ -813,11 +917,26 @@ struct FixPlanJson<'a> {
     server: &'a str,
     installs: Vec<FixInstallJson<'a>>,
     removals: Vec<FixRemoveJson<'a>>,
+    /// Java 切换处置；计划不涉及切换时为 `null`
+    java: Option<FixJavaJson<'a>>,
     unresolved: &'a [String],
     /// 崩溃归因结果；非 `--from-log` 时为 `null`
     crash: Option<FixCrashJson<'a>>,
     /// 归因到、但不属于 `mods/` 任何文件的类
     unattributed: &'a [String],
+}
+
+/// Java 切换的机器可读形状
+#[derive(Serialize)]
+struct FixJavaJson<'a> {
+    /// 文件至少需要的大版本
+    required: i16,
+    /// 执行时会用的大版本（已安装则为已安装版本，否则等于 required）
+    major: i16,
+    /// 该大版本是否已安装（`false` 表示执行时先安装）
+    installed: bool,
+    /// 触发切换的文件
+    files: &'a [String],
 }
 
 /// 崩溃归因的机器可读形状
@@ -854,7 +973,7 @@ struct FixRemoveJson<'a> {
     reason: &'a str,
 }
 
-fn fix_plan_json(plan: &ModFixPlan) -> FixPlanJson<'_> {
+fn fix_plan_json(plan: &ModFixPlan, java_choice: Option<JavaSelection>) -> FixPlanJson<'_> {
     FixPlanJson {
         server: &plan.server,
         installs: plan
@@ -877,6 +996,15 @@ fn fix_plan_json(plan: &ModFixPlan) -> FixPlanJson<'_> {
                 reason: &item.reason,
             })
             .collect(),
+        java: plan.java.as_ref().map(|java| {
+            let major = java_choice.map_or(java.required, |choice| choice.major);
+            FixJavaJson {
+                required: java.required.as_i16(),
+                major: major.as_i16(),
+                installed: java_choice.is_some_and(|choice| choice.installed),
+                files: &java.files,
+            }
+        }),
         unresolved: &plan.unresolved,
         crash: plan.crash.as_ref().map(|crash| FixCrashJson {
             missing: &crash.missing,

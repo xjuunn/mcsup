@@ -184,6 +184,40 @@ pub fn find_jvm_home(dir: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathB
         .find(|candidate| exists(&java_bin_under(candidate)))
 }
 
+/// [`select_java_major`] 的结果
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JavaSelection {
+    /// 选中的大版本
+    pub major: JavaMajor,
+    /// 是否已有该大版本的已安装运行时（`false` = 需先安装）
+    pub installed: bool,
+}
+
+/// 为「至少需要 `required`」的服务端挑一个 Java 大版本
+///
+/// 优先用恰好等于 `required` 的已安装版本；没有时退而用不小于 `required`
+/// 的最小已安装版本（较新的 JVM 能运行旧字节码）；两者都没有则选 `required`
+/// 并要求先安装。
+#[must_use]
+pub fn select_java_major(required: JavaMajor, available: &[JavaMajor]) -> JavaSelection {
+    if available.contains(&required) {
+        return JavaSelection {
+            major: required,
+            installed: true,
+        };
+    }
+    if let Some(&major) = available.iter().filter(|major| **major >= required).min() {
+        return JavaSelection {
+            major,
+            installed: true,
+        };
+    }
+    JavaSelection {
+        major: required,
+        installed: false,
+    }
+}
+
 /// 已注册的本机 Java 运行时
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JavaRuntime {
@@ -262,6 +296,43 @@ mod tests {
     fn java_bin_under_joins_platform_bin() {
         let bin = java_bin_under(Path::new("/jdk"));
         assert_eq!(bin, Path::new("/jdk").join("bin").join(java_exe_name()));
+    }
+
+    #[test]
+    fn select_java_major_prefers_exact_then_smallest_higher_then_install() {
+        let major = |n: i64| JavaMajor::parse(n).expect("major");
+        // 恰好装了：直接用
+        assert_eq!(
+            select_java_major(major(26), &[major(17), major(26)]),
+            JavaSelection {
+                major: major(26),
+                installed: true
+            }
+        );
+        // 没装恰好版本，但有更高的：用不小于它的最小者
+        assert_eq!(
+            select_java_major(major(26), &[major(17), major(27), major(28)]),
+            JavaSelection {
+                major: major(27),
+                installed: true
+            }
+        );
+        // 都低于要求：选要求的版本并要求安装
+        assert_eq!(
+            select_java_major(major(26), &[major(17), major(21)]),
+            JavaSelection {
+                major: major(26),
+                installed: false
+            }
+        );
+        // 一个都没有：同样要求安装
+        assert_eq!(
+            select_java_major(major(26), &[]),
+            JavaSelection {
+                major: major(26),
+                installed: false
+            }
+        );
     }
 
     #[test]
