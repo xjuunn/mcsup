@@ -171,7 +171,16 @@ fn remove_installer_logs(dir: &Path) {
 
 /// 组装安装器命令：`{java} -jar {installer} --installServer {dir}`，cwd 为 `dir`
 fn build_installer_command(invocation: &port::InstallerInvocation<'_>) -> Command {
+    build_installer_command_with(invocation, &crate::proxy::jvm_args())
+}
+
+/// 带代理参数的安装器命令（测试注入空代理参数以保持断言稳定）
+fn build_installer_command_with(
+    invocation: &port::InstallerInvocation<'_>,
+    proxy_args: &[String],
+) -> Command {
     let mut command = Command::new(invocation.java_bin);
+    command.args(proxy_args);
     command.arg("-jar").arg(invocation.installer);
     match invocation.kind {
         // Quilt：`java -jar <installer> install server <mc> [<loader>] --install-dir=<dir>`
@@ -746,13 +755,16 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let java = Path::new("/opt/jdk21/bin/java");
         let installer = Path::new("/tmp/x/forge-installer.jar");
-        let cmd = build_installer_command(&port::InstallerInvocation {
-            java_bin: java,
-            installer,
-            dir: dir.path(),
-            kind: port::InstallKind::Installer,
-            extra_args: &[],
-        });
+        let cmd = build_installer_command_with(
+            &port::InstallerInvocation {
+                java_bin: java,
+                installer,
+                dir: dir.path(),
+                kind: port::InstallKind::Installer,
+                extra_args: &[],
+            },
+            &[],
+        );
         assert_eq!(cmd.get_program(), java);
         let args: Vec<String> = cmd
             .get_args()
@@ -765,6 +777,35 @@ mod tests {
         assert_eq!(cmd.get_current_dir(), Some(dir.path()));
     }
 
+    /// 代理参数必须排在 `-jar` 之前，才能作为 JVM 选项生效
+    #[test]
+    fn installer_command_places_proxy_args_before_jar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let java = Path::new("/opt/jdk21/bin/java");
+        let installer = Path::new("/tmp/x/forge-installer.jar");
+        let proxy = vec![
+            "-Djava.net.useSystemProxies=true".to_owned(),
+            "-Dhttps.proxyHost=127.0.0.1".to_owned(),
+            "-Dhttps.proxyPort=7890".to_owned(),
+        ];
+        let cmd = build_installer_command_with(
+            &port::InstallerInvocation {
+                java_bin: java,
+                installer,
+                dir: dir.path(),
+                kind: port::InstallKind::Installer,
+                extra_args: &[],
+            },
+            &proxy,
+        );
+        let args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(&args[..proxy.len()], proxy.as_slice());
+        assert_eq!(args[proxy.len()], "-jar");
+    }
+
     /// 子命令式安装器（Quilt）按 `install server <args> --install-dir=<dir>` 组装
     ///
     /// 回归：Quilt 安装器只认子命令，套用 Forge 的 `--installServer` 会让它打印
@@ -775,13 +816,16 @@ mod tests {
         let java = Path::new("/opt/jdk21/bin/java");
         let installer = Path::new("/tmp/x/quilt-installer.jar");
         let extra = vec!["1.21.1".to_owned(), "0.31.0-beta.4".to_owned()];
-        let cmd = build_installer_command(&port::InstallerInvocation {
-            java_bin: java,
-            installer,
-            dir: dir.path(),
-            kind: port::InstallKind::InstallerSubcommand,
-            extra_args: &extra,
-        });
+        let cmd = build_installer_command_with(
+            &port::InstallerInvocation {
+                java_bin: java,
+                installer,
+                dir: dir.path(),
+                kind: port::InstallKind::InstallerSubcommand,
+                extra_args: &extra,
+            },
+            &[],
+        );
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())

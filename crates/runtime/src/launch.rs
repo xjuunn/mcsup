@@ -63,8 +63,18 @@ pub(crate) fn jvm_args(ram_mib: Option<u32>) -> Vec<String> {
 /// `Jar` 追加 `-jar <abs>`，`Args` 依次追加 `@<abs>`；两者之后都追加
 /// [`LaunchSpec::program_args`]（默认 `nogui`）：服务端不应尝试开图形界面。
 pub(crate) fn build_command(launch: &MinecraftLaunch) -> Command {
+    build_command_with(launch, &crate::proxy::jvm_args())
+}
+
+/// 带代理参数的启动命令（测试注入空代理参数以保持断言稳定）
+///
+/// 代理参数放在 `@user_jvm_args.txt` 之前：服务端首次启动时（如 Fabric
+/// launcher）仍可能联网下载 libraries，需要同一套系统代理；用户若在
+/// `user_jvm_args.txt` 里显式设置代理，后面的参数会覆盖这里的默认值。
+fn build_command_with(launch: &MinecraftLaunch, proxy_args: &[String]) -> Command {
     let mut command = Command::new(&launch.java_bin);
     command.args(jvm_args(launch.ram_mib));
+    command.args(proxy_args);
     match &launch.launch {
         LaunchSpec::Jar { path } => {
             command.arg("-jar").arg(launch.server_dir.join(path));
@@ -147,7 +157,7 @@ mod tests {
 
     #[test]
     fn jar_command_runs_in_server_dir_with_nogui() {
-        let cmd = build_command(&jar_launch(Some(1024)));
+        let cmd = build_command_with(&jar_launch(Some(1024)), &[]);
         assert_eq!(cmd.get_program(), PathBuf::from("/jdk/bin/java"));
         let expected_jar = PathBuf::from("/srv/mc/a").join("server.jar");
         assert_eq!(
@@ -173,10 +183,13 @@ mod tests {
     /// Args 启动：`@绝对路径` 依次展开，以 nogui 收尾，无 `-jar`
     #[test]
     fn args_command_expands_parameter_files() {
-        let cmd = build_command(&args_launch(&[
-            "user_jvm_args.txt",
-            "libraries/net/minecraftforge/forge/1.21.1-52.0.1/unix_args.txt",
-        ]));
+        let cmd = build_command_with(
+            &args_launch(&[
+                "user_jvm_args.txt",
+                "libraries/net/minecraftforge/forge/1.21.1-52.0.1/unix_args.txt",
+            ]),
+            &[],
+        );
         let args = args_of(&cmd);
         let dir = std::path::Path::new("/srv/mc/a");
         let expected_user = format!("@{}", dir.join("user_jvm_args.txt").display());
@@ -197,10 +210,20 @@ mod tests {
     /// Args 里没有文件时只留下 JVM 参数与 nogui（不会 panic）
     #[test]
     fn empty_args_launch_still_runs_jvm_with_nogui() {
-        let cmd = build_command(&args_launch(&[]));
+        let cmd = build_command_with(&args_launch(&[]), &[]);
         let mut expected: Vec<String> = ENCODING_ARGS.iter().map(|a| (*a).to_owned()).collect();
         expected.push("-Xmx2048M".to_owned());
         expected.push("nogui".to_owned());
         assert_eq!(args_of(&cmd), expected);
+    }
+
+    /// 代理参数排在编码 / 堆参数之后、`-jar` 之前，作为 JVM 选项生效
+    #[test]
+    fn jar_command_places_proxy_args_before_jar() {
+        let proxy = vec!["-Dhttps.proxyHost=127.0.0.1".to_owned()];
+        let cmd = build_command_with(&jar_launch(None), &proxy);
+        let args = args_of(&cmd);
+        let jar_index = args.iter().position(|arg| arg == "-jar").expect("-jar");
+        assert_eq!(args[jar_index - 1], proxy[0]);
     }
 }

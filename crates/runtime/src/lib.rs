@@ -22,6 +22,7 @@ mod job;
 mod launch;
 mod local;
 mod process;
+mod proxy;
 mod supervisor;
 #[cfg(test)]
 mod windows_ipc_tests;
