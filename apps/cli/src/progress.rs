@@ -8,7 +8,12 @@ use std::time::{Duration, Instant};
 const SPINNER: &str = "{spinner:.cyan} {msg}";
 const SPINNER_BYTES: &str = "{spinner:.cyan} {msg} ({bytes})";
 /// 单行进度条：不带 spinner / 换行，避免与 `steady_tick` 叠加闪烁
-const BAR: &str = "{msg}  [{bar:36.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}, ETA {eta})";
+///
+/// `{msg:16!}` 把前缀钉成固定宽度并截断超长文案：模组包名这类长文本若直接
+/// 进 `{msg}`，会把进度条挤到右侧甚至换行。长文案改由 [`BarSink::with_detail`]
+/// 打印到上一行，栏内只保留固定短标签。
+const BAR: &str =
+    "{msg:16!}  [{bar:36.cyan/blue}] {bytes}/{total_bytes} ({bytes_per_sec}, ETA {eta})";
 const TICKS: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const TICK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -23,14 +28,34 @@ const SPEED_WINDOW: Duration = Duration::from_secs(3);
 const SPEED_MIN_SPAN: Duration = Duration::from_millis(400);
 /// 超过这么久没有新字节即视为停住：速度归零，而不是继续显示历史值
 const SPEED_STALL: Duration = Duration::from_millis(1500);
+/// 速度 / ETA 的显示刷新间隔：每秒最多变一次
+///
+/// 进度回调每来一块就 `set_position`，indicatif 会重画整行；若速度键每次
+/// 都重新计算，一秒内数字会跳十几次。把算好的显示值缓存一秒，栏内数字
+/// 每秒最多变一次，进度条位置仍随字节实时前进。
+const SPEED_DISPLAY_INTERVAL: Duration = Duration::from_secs(1);
+
+/// 某一时刻用于显示的速率快照
+#[derive(Debug, Clone, Copy)]
+struct DisplayRate {
+    /// 字节/秒
+    rate: f64,
+    /// 剩余时间；速率未知时为 `None`
+    eta: Option<Duration>,
+}
 
 /// 下载速度计：按最近 [`SPEED_WINDOW`] 的采样算平均速率
 ///
 /// 位置可能回退（分段失败会退还该段的已写字节），回退时以新位置重新起算，
 /// 否则会算出负增量或把重传的字节重复计入。
+///
+/// 速率与 ETA 的「显示值」按 [`SPEED_DISPLAY_INTERVAL`] 节流：计算本身仍用
+/// 完整滑窗，只是同一秒内多次重画复用同一个快照，避免数字高频跳动。
 #[derive(Debug, Default)]
 struct SpeedMeter {
     samples: VecDeque<(Instant, u64)>,
+    /// 上一次发布的显示快照及其计算时刻
+    display: Option<(Instant, DisplayRate)>,
 }
 
 impl SpeedMeter {
@@ -38,6 +63,7 @@ impl SpeedMeter {
     fn reset(&mut self, transferred: u64, now: Instant) {
         self.samples.clear();
         self.samples.push_back((now, transferred));
+        self.display = None;
     }
 
     fn record(&mut self, transferred: u64, now: Instant) {
@@ -47,6 +73,7 @@ impl SpeedMeter {
             .is_some_and(|&(_, last)| transferred < last)
         {
             self.samples.clear();
+            self.display = None;
         }
         self.samples.push_back((now, transferred));
         while self.samples.len() > 2 && now.duration_since(self.samples[0].0) > SPEED_WINDOW {
@@ -70,14 +97,32 @@ impl SpeedMeter {
         bytes as f64 / span.as_secs_f64()
     }
 
-    /// 按当前速率估计剩余时间；速率未知时返回 `None`（显示 `--`）
+    /// 按给定速率估计剩余时间；速率未知时返回 `None`（显示 `--`）
     #[allow(clippy::cast_precision_loss)]
-    fn eta(&self, remaining: u64, now: Instant) -> Option<Duration> {
+    fn eta_from(rate: f64, remaining: u64) -> Option<Duration> {
         if remaining == 0 {
             return Some(Duration::ZERO);
         }
-        let rate = self.per_sec(now);
         (rate > 1.0).then(|| Duration::from_secs_f64(remaining as f64 / rate))
+    }
+
+    /// 取用于显示的速率与 ETA：每秒最多重算一次
+    ///
+    /// 同一秒内多次重画直接返回缓存，数字不会高频跳动；跨过一秒后按当时
+    /// 的滑窗与剩余字节重新计算，速度和 ETA 一起更新。
+    fn snapshot(&mut self, remaining: u64, now: Instant) -> DisplayRate {
+        if let Some((at, cached)) = self.display
+            && now.duration_since(at) < SPEED_DISPLAY_INTERVAL
+        {
+            return cached;
+        }
+        let rate = self.per_sec(now);
+        let snapshot = DisplayRate {
+            rate,
+            eta: Self::eta_from(rate, remaining),
+        };
+        self.display = Some((now, snapshot));
+        snapshot
     }
 }
 
@@ -116,10 +161,14 @@ fn decimal_units(style: ProgressStyle, speed: Arc<Mutex<SpeedMeter>>) -> Progres
         )
         .with_key(
             "bytes_per_sec",
-            move |_state: &ProgressState, w: &mut dyn std::fmt::Write| {
-                let rate = rate_meter
-                    .lock()
-                    .map_or(0.0, |meter| meter.per_sec(Instant::now()));
+            move |state: &ProgressState, w: &mut dyn std::fmt::Write| {
+                let remaining = state
+                    .len()
+                    .unwrap_or(state.pos())
+                    .saturating_sub(state.pos());
+                let rate = rate_meter.lock().map_or(0.0, |mut meter| {
+                    meter.snapshot(remaining, Instant::now()).rate
+                });
                 let _ = write!(w, "{}/s", human_bytes(rate_bytes(rate)));
             },
         )
@@ -130,11 +179,10 @@ fn decimal_units(style: ProgressStyle, speed: Arc<Mutex<SpeedMeter>>) -> Progres
                     .len()
                     .unwrap_or(state.pos())
                     .saturating_sub(state.pos());
-                let now = Instant::now();
                 let text = speed
                     .lock()
                     .ok()
-                    .and_then(|meter| meter.eta(remaining, now))
+                    .and_then(|mut meter| meter.snapshot(remaining, Instant::now()).eta)
                     .map_or_else(|| "--".to_owned(), |eta| FormattedDuration(eta).to_string());
                 let _ = write!(w, "{text}");
             },
@@ -266,6 +314,10 @@ pub(crate) struct BarSink {
 struct SinkState {
     /// 下载阶段文案（可在下载开始前更新）
     message: String,
+    /// 长描述：接管进度条时打印到上一行，栏内只保留固定短标签
+    detail: Option<String>,
+    /// 长描述是否已经打印过（同一条线只打印一次）
+    detail_printed: bool,
     /// 是否已在这条线上回显下载
     started: bool,
     /// 是否已知总长并切成定长进度条
@@ -293,6 +345,34 @@ impl BarSink {
         state.message = message.into();
     }
 
+    /// 长描述：进度条接管这一行时打印到上一行，栏内只保留固定短标签
+    ///
+    /// 模组包名称这类长文本放进 `{msg}` 会把进度条挤到右侧甚至换行；移到
+    /// 上一行后，栏内前缀长度恒定，进度条位置稳定。只打印一次。
+    #[must_use]
+    pub(crate) fn with_detail(self, detail: impl Into<String>) -> Self {
+        if let Ok(mut state) = self.state.lock() {
+            state.detail = Some(detail.into());
+        }
+        self
+    }
+
+    /// 接管回显线：长描述打印到上一行，栏内切换成固定短标签
+    fn enter_line(&self, state: &mut SinkState, position: u64) {
+        if !state.detail_printed {
+            if let Some(detail) = state.detail.take() {
+                self.bar.println(detail);
+            }
+            state.detail_printed = true;
+        }
+        if let Ok(mut speed) = self.speed.lock() {
+            speed.reset(position, Instant::now());
+        }
+        resume(&self.bar);
+        apply_unknown_length_style(&self.bar, Arc::clone(&self.speed));
+        self.bar.set_message(state.message.clone());
+    }
+
     /// 进入下载阶段：立刻在这条线上显示「下载中」，不等首字节
     pub(crate) fn start(&self) {
         let Ok(mut state) = self.state.lock() else {
@@ -300,12 +380,7 @@ impl BarSink {
         };
         state.started = true;
         state.determinate = false;
-        if let Ok(mut speed) = self.speed.lock() {
-            speed.reset(self.bar.position(), Instant::now());
-        }
-        resume(&self.bar);
-        apply_unknown_length_style(&self.bar, Arc::clone(&self.speed));
-        self.bar.set_message(state.message.clone());
+        self.enter_line(&mut state, self.bar.position());
     }
 
     /// 下载阶段结束：把这条线交还阶段 spinner（不清屏，避免出现空白）
@@ -336,19 +411,15 @@ impl ProgressSink for BarSink {
         if !state.started {
             // 没有阶段回调的调用方：首个进度在这里接手回显
             state.started = true;
-            if let Ok(mut speed) = self.speed.lock() {
-                speed.reset(transferred, Instant::now());
-            }
-            resume(&self.bar);
-            apply_unknown_length_style(&self.bar, Arc::clone(&self.speed));
-            self.bar.set_message(state.message.clone());
+            self.enter_line(&mut state, transferred);
         }
         match total {
             Some(total) if !state.determinate => {
-                // 切换单行 bar，停 steady_tick，只在位置变化时刷新
+                // 切换单行 bar。速度 / ETA 按秒节流，但重画仍每秒来一次：
+                // 停顿时也要把速度归零、ETA 变成 `--`，不能等下一块数据。
                 self.bar.set_length(total);
                 apply_bar_style(&self.bar, Arc::clone(&self.speed));
-                self.bar.disable_steady_tick();
+                self.bar.enable_steady_tick(SPEED_DISPLAY_INTERVAL);
                 // 到此为止的字节可能全是续传时磁盘上已有的部分。先以当前位置
                 // 为新基线再落位：否则首个采样会把已有字节算成本轮吞吐，
                 // 画面瞬间飙到几十 MiB/s 再回落到真实值。
@@ -811,12 +882,18 @@ mod tests {
     fn speed_meter_eta() {
         let start = Instant::now();
         let mut meter = SpeedMeter::default();
-        assert_eq!(meter.eta(0, start), Some(Duration::ZERO));
-        assert_eq!(meter.eta(1000, start), None, "没有采样时不应编造 ETA");
+        assert_eq!(
+            SpeedMeter::eta_from(meter.per_sec(start), 0),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            SpeedMeter::eta_from(meter.per_sec(start), 1000),
+            None,
+            "没有采样时不应编造 ETA"
+        );
         meter.reset(0, start);
         meter.record(10_000_000, start + Duration::from_secs(1));
-        let eta = meter
-            .eta(30_000_000, start + Duration::from_secs(1))
+        let eta = SpeedMeter::eta_from(meter.per_sec(start + Duration::from_secs(1)), 30_000_000)
             .expect("有速率就该给 ETA");
         assert!(
             (2..=4).contains(&eta.as_secs()),
@@ -980,6 +1057,46 @@ mod tests {
 
         sink.finish();
         assert!(!handle.is_finished());
+    }
+
+    /// 长描述移到上一行后，进度条栏内只保留固定短标签
+    #[test]
+    fn detail_moves_long_text_above_the_bar() {
+        let spinner = TaskSpinner::new("取回整合包 Very Long Modpack Name 1.20.1", false);
+        let handle = spinner.handle();
+        let sink = BarSink::new(handle.clone(), "取回")
+            .with_detail("取回整合包 Very Long Modpack Name 1.20.1");
+
+        sink.start();
+        assert_eq!(handle.message(), "取回");
+        assert!(
+            sink.state.lock().expect("lock").detail_printed,
+            "长描述应在接管时打印到上一行"
+        );
+    }
+
+    /// 显示用的速度 / ETA 每秒最多重算一次：同一秒内多次重画复用同一快照
+    #[test]
+    fn display_rate_is_throttled_to_once_per_second() {
+        let mut meter = SpeedMeter::default();
+        let t0 = Instant::now();
+        meter.reset(0, t0);
+        meter.record(1024, t0 + Duration::from_millis(100));
+
+        let first = meter.snapshot(1000, t0 + Duration::from_millis(200));
+        let (first_at, cached) = meter.display.expect("已缓存");
+        assert!((cached.rate - first.rate).abs() < f64::EPSILON);
+
+        // 同一秒内即使又来了新字节，显示值也不变
+        meter.record(4096, t0 + Duration::from_millis(500));
+        let same = meter.snapshot(800, t0 + Duration::from_millis(900));
+        assert!((same.rate - first.rate).abs() < f64::EPSILON);
+        assert_eq!(meter.display.expect("已缓存").0, first_at);
+
+        // 跨过一秒后按新采样重算
+        let next = meter.snapshot(700, t0 + Duration::from_millis(1300));
+        assert!(meter.display.expect("已缓存").0 > first_at);
+        assert!((next.rate - first.rate).abs() > f64::EPSILON);
     }
 
     /// 安装器输出透传：session 提供同一令牌的句柄；取消 / 静默模式下不打印、不 panic

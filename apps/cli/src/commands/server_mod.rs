@@ -374,13 +374,14 @@ async fn download_and_apply(
     printer: Printer,
 ) -> Result<mcsup::service::ModInstalled> {
     let lang = printer.lang();
-    let label = pick(
+    let detail = pick(
         lang,
         format!("下载 {}", plan.file),
         format!("downloading {}", plan.file),
     );
-    let spinner = TaskSpinner::new(label.clone(), printer.is_human());
-    let sink = BarSink::new(spinner.handle(), label);
+    let short = pick(lang, "下载".to_owned(), "download".to_owned());
+    let spinner = TaskSpinner::new(detail.clone(), printer.is_human());
+    let sink = BarSink::new(spinner.handle(), short).with_detail(detail);
     let cancel = CancellationToken::new();
     let result = mods
         .install(

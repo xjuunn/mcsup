@@ -384,9 +384,12 @@ async fn finish_pick(
 ) -> Result<PickedModpack> {
     // 取回 `.mrpack` 是网络下载：版本选定后到「服务器已创建」之间若没有回显，
     // 用户会以为卡死。spinner 覆盖解析与建连，首字节到达后接管为进度条。
-    let label = format!("取回整合包 {title} {}", version.version_number);
-    let spinner = TaskSpinner::new(label.clone(), printer.is_human());
-    let sink = BarSink::new(spinner.handle(), label);
+    //
+    // 模组包名 + 版本很长，放进进度条前缀会挤占/换行；spinner 阶段照常显示，
+    // 进度条接管时移到上一行，栏内只保留固定短标签。
+    let detail = format!("取回整合包 {title} {}", version.version_number);
+    let spinner = TaskSpinner::new(detail.clone(), printer.is_human());
+    let sink = BarSink::new(spinner.handle(), "取回").with_detail(detail);
     let prepared = service
         .prepare(
             project,
@@ -757,9 +760,9 @@ pub(crate) async fn install_modpack(
     // 文案里不写文件数：清单里的仅客户端模组要等 `apply` 询问上游元数据后
     // 才会剔除（实测一个 30 项的清单实际落盘 28 个），在这里先报一个数字就会
     // 与结果不符。实际数量由结束后的输出给出。
-    let label = format!("布置整合包 {name}");
-    let spinner = TaskSpinner::new(label.clone(), printer.is_human());
-    let sink = BarSink::new(spinner.handle(), label);
+    let detail = format!("布置整合包 {name}");
+    let spinner = TaskSpinner::new(detail.clone(), printer.is_human());
+    let sink = BarSink::new(spinner.handle(), "布置").with_detail(detail);
     let cancel = CancellationToken::new();
     let result = service
         .apply(&prepared, server_dir, Some(&sink), &cancel)
