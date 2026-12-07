@@ -6,8 +6,8 @@
 # 目录锁；两个 worktree 同时跑门禁就退化成排队，`check.sh` 从几十秒变成小时级。
 # 各用一份 target 后，增量命中只看本 worktree 自己改了哪些 crate。
 #
-# 代价是磁盘：每份 1–4 GB。回收靠 `scripts/worktree-status.sh` 查看、
-# `sh scripts/clean-worktrees.sh --yes` 删除，以及合入后立即删除 worktree。
+# 代价是磁盘：每份 1–4 GB。缓存不在 worktree 内，删 worktree 不会带走它；
+# 回收靠 `sh scripts/clean-worktrees.sh --yes`（同时清扫已删 worktree 的孤儿缓存）。
 #
 # 目录选在 `$(git rev-parse --git-common-dir)/mcsup-build/<worktree 目录名>`：
 # `.git` 是所有 worktree 天然共享的同一处，不依赖 worktree 的相对位置，也不需要

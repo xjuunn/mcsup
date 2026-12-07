@@ -112,7 +112,9 @@ CI 是唯一能跑满 os × locale 矩阵的地方（见「代码质量门禁」
 
 worktree 各自带一份 `target`（`scripts/dev-tools-env.sh` 为每个 worktree 导出
 独立的 `CARGO_TARGET_DIR`，落在 `$(git rev-parse --git-common-dir)/mcsup-build/<目录名>`），
-单个 1–4 GB，只有删掉 worktree 才回收得回来。
+单个 1–4 GB。缓存目录在 worktree 之外，`git worktree remove` 只删 worktree
+目录，不会带走它；删完 worktree 后这份缓存就变成孤儿，必须由
+`clean-worktrees.sh` 清扫。
 
 不把所有 worktree 指到同一个 `CARGO_TARGET_DIR`：多个 agent 同时跑 `check.sh`
 时会争用同一份 target 目录里的锁与构建产物，并行退化成本地排队，而且不同分支
@@ -121,12 +123,14 @@ worktree 各自带一份 `target`（`scripts/dev-tools-env.sh` 为每个 worktre
 所以要及时删 worktree：
 
 ```
-sh scripts/worktree-status.sh        # 每个 worktree 的状态、落后数、target 体积
+sh scripts/worktree-status.sh        # 每个 worktree 的状态、落后数、target 体积、孤儿缓存
 sh scripts/clean-worktrees.sh        # 预览哪些可删
-sh scripts/clean-worktrees.sh --yes  # 真正删除（拒绝删有未跟踪文件的）
+sh scripts/clean-worktrees.sh --yes  # 真正删除（拒绝删有未跟踪文件的），并清扫孤儿缓存
 ```
 
 判定与上面「worktree 的建立与复用」一致：无未提交改动且已全部合入 = 应删。
+删除 worktree 后其构建缓存不再出现在 `git worktree list` 里，`clean-worktrees.sh`
+按「目录名不是现存 worktree」判定为孤儿并回收；`dev-tools` 与 `tmp` 保留。
 交付流程的第 6 步已要求合入后立即删除，这里的脚本用于兜底清理历史遗留的
 worktree，不能代替合入后的即时删除。
 
