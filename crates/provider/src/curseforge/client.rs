@@ -185,7 +185,10 @@ impl CurseForgeSourceBuilder {
 }
 
 /// `CurseForge` 内容来源
-#[derive(Debug)]
+///
+/// 内部只持有 `reqwest::Client` 与两个字符串，克隆成本低；整合包补全成员时
+/// 需要按并发分发给多个任务，因此实现 `Clone`。
+#[derive(Debug, Clone)]
 pub struct CurseForgeSource {
     http: Client,
     base_url: String,

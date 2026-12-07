@@ -11,8 +11,12 @@
 #![allow(clippy::expect_used, reason = "测试夹具，失败直接 panic 才有用")]
 
 use domain::server::content::{ContentKind, ContentRequest};
+use domain::server::modpack::{ModpackDependencies, ModpackFile, ModpackHashes, ModpackIndex};
+use port::CancellationToken;
 use port::content::{ContentQuery, ContentSource, ContentSourceInfo};
-use provider::curseforge::CurseForgeSource;
+use port::modpack::{ModpackQuery, ModpackSource};
+use provider::curseforge::{CurseForgeModpackSource, CurseForgeSource};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -47,6 +51,19 @@ const FILE: &str = r#"{
     {"value": "0e1ca36ec2ca7e35059dea1600aa31ee", "algo": 2}
   ],
   "gameVersions": ["Client", "NeoForge", "1.20.1", "Forge", "Server"]
+}"#;
+
+const MODPACK_HIT: &str = r#"{
+  "id": 900001,
+  "name": "Test Modpack",
+  "slug": "test-modpack",
+  "summary": "A pack for servers",
+  "classId": 4471,
+  "downloadCount": 12345,
+  "logo": {"thumbnailUrl": "https://media.forgecdn.net/avatars/pack.png"},
+  "authors": [{"name": "Packer"}],
+  "latestFilesIndexes": [{"gameVersion": "1.20.1", "modLoader": 1}],
+  "links": {"websiteUrl": "https://www.curseforge.com/minecraft/modpacks/test-modpack"}
 }"#;
 
 /// 一次收到的请求
@@ -135,6 +152,12 @@ impl Mock {
         // `candidates` / `resolve` 这几个同名方法（参数是上游模型），直接
         // 调用会解析到固有方法而不是 port 契约
         Box::new(CurseForgeSource::for_test(&self.base).expect("source"))
+    }
+
+    fn modpack_source(&self) -> Box<dyn ModpackSource> {
+        Box::new(CurseForgeModpackSource::from_source(
+            CurseForgeSource::for_test(&self.base).expect("source"),
+        ))
     }
 
     fn requests(&self) -> Vec<Received> {
@@ -498,4 +521,163 @@ fn source_declares_name_and_kinds() {
     let source = CurseForgeSource::for_test("http://127.0.0.1:1/curseforge/v1").expect("source");
     assert_eq!(ContentSourceInfo::name(&source), "curseforge");
     assert_eq!(source.supported_kinds(), ContentKind::ALL.to_vec());
+}
+
+// ---------------------------------------------------------------------------
+// 整合包来源
+// ---------------------------------------------------------------------------
+
+fn modpack_hit_page() -> String {
+    format!(
+        r#"{{"data":[{MODPACK_HIT}],"pagination":{{"index":0,"pageSize":20,"resultCount":1,"totalCount":7}}}}"#
+    )
+}
+
+/// 搜索必须带 `classId=4471`：否则同名的 mod 会抢在前面
+#[tokio::test]
+async fn modpack_search_filters_class_4471() {
+    let mock = Mock::start(vec![route(
+        "GET",
+        "/curseforge/v1/mods/search",
+        modpack_hit_page(),
+    )])
+    .await;
+    let source = mock.modpack_source();
+    let found = source
+        .search(&ModpackQuery::new().keyword("test"))
+        .await
+        .expect("search");
+    assert_eq!(found.total, 7);
+    assert_eq!(found.hits.len(), 1);
+    let hit = &found.hits[0];
+    assert_eq!(hit.id, "900001");
+    assert_eq!(hit.slug.as_deref(), Some("test-modpack"));
+    assert_eq!(hit.loaders, vec!["forge"]);
+    assert_eq!(hit.game_versions, vec!["1.20.1"]);
+    let target = &mock.requests()[0].target;
+    assert!(target.contains("classId=4471"), "{target}");
+    assert!(target.contains("searchFilter=test"), "{target}");
+}
+
+#[tokio::test]
+async fn modpack_detail_maps_project_page() {
+    let mock = Mock::start(vec![route(
+        "GET",
+        "/curseforge/v1/mods/900001",
+        format!("{{\"data\":{MODPACK_HIT}}}"),
+    )])
+    .await;
+    let source = mock.modpack_source();
+    let detail = source.detail("900001").await.expect("detail");
+    assert_eq!(detail.summary.title, "Test Modpack");
+    assert_eq!(detail.source_name, "CurseForge");
+    assert_eq!(
+        detail.page_url,
+        "https://www.curseforge.com/minecraft/modpacks/test-modpack"
+    );
+}
+
+/// 上游文件顺序不可信：版本列表必须按发布时间倒序
+#[tokio::test]
+async fn modpack_versions_list_files_newest_first() {
+    let older = FILE
+        .replace("\"id\": 5468648", "\"id\": 5000000")
+        .replace("2024-06-24T18:35:07.257Z", "2023-01-01T00:00:00Z");
+    let page = format!(
+        r#"{{"data":[{older},{FILE}],"pagination":{{"index":0,"pageSize":50,"resultCount":2,"totalCount":2}}}}"#
+    );
+    let mock = Mock::start(vec![route("GET", "/curseforge/v1/mods/900001/files", page)]).await;
+    let source = mock.modpack_source();
+    let versions = source.versions("900001").await.expect("versions");
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0].id, "5468648");
+    assert_eq!(versions[0].channel, "release");
+    assert_eq!(versions[0].game_versions, vec!["1.20.1"]);
+}
+
+#[tokio::test]
+async fn modpack_resolve_reads_file() {
+    let mock = Mock::start(vec![route(
+        "GET",
+        "/curseforge/v1/mods/900001/files/5468648",
+        file_envelope(900_001),
+    )])
+    .await;
+    let source = mock.modpack_source();
+    let resolved = source
+        .resolve("900001", Some("5468648"))
+        .await
+        .expect("resolve");
+    assert_eq!(resolved.project_id, "900001");
+    assert_eq!(resolved.version_id, "5468648");
+    assert_eq!(resolved.file.size, 23_332_091);
+}
+
+/// 只带上游 ID 的清单成员
+fn modpack_index() -> ModpackIndex {
+    let file = ModpackFile {
+        path: "mods/900001-5468648.jar".to_owned(),
+        downloads: Vec::new(),
+        size: 0,
+        hashes: ModpackHashes::default(),
+        env: None,
+        project_id: Some("900001".to_owned()),
+        version_id: Some("5468648".to_owned()),
+    };
+    ModpackIndex::new(
+        1,
+        "minecraft",
+        "1.0.0",
+        "Pack",
+        ModpackDependencies {
+            raw: BTreeMap::from([("minecraft".to_owned(), "1.20.1".to_owned())]),
+        },
+        vec![file],
+    )
+    .expect("index")
+}
+
+/// `manifest.json` 的成员只有 ID：补全后才能进入统一下载流程
+#[tokio::test]
+async fn hydrate_members_resolves_ids_to_downloads() {
+    let mock = Mock::start(vec![route(
+        "GET",
+        "/curseforge/v1/mods/900001/files/5468648",
+        file_envelope(900_001),
+    )])
+    .await;
+    let source = mock.modpack_source();
+    let mut index = modpack_index();
+    source
+        .hydrate_members(&mut index, &CancellationToken::new())
+        .await
+        .expect("hydrate");
+    let file = &index.files[0];
+    assert_eq!(
+        file.path,
+        "mods/twilightforest-1.20.1-4.3.2508-universal.jar"
+    );
+    assert_eq!(file.size, 23_332_091);
+    assert_eq!(
+        file.downloads,
+        vec![
+            "https://mediafilez.forgecdn.net/files/5468/648/twilightforest-1.20.1-4.3.2508-universal.jar"
+                .to_owned()
+        ]
+    );
+    assert!(file.hashes.sha1.is_some());
+}
+
+/// 已带下载地址的成员不补全：不发请求
+#[tokio::test]
+async fn hydrate_members_skips_files_with_downloads() {
+    let mock = Mock::start(vec![]).await;
+    let source = mock.modpack_source();
+    let mut index = modpack_index();
+    index.files[0].downloads = vec!["https://cdn.example.invalid/a.jar".to_owned()];
+    source
+        .hydrate_members(&mut index, &CancellationToken::new())
+        .await
+        .expect("hydrate");
+    assert!(mock.requests().is_empty());
 }

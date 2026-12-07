@@ -1,4 +1,4 @@
-//! 整合包来源：搜索「能开服」的整合包、取详情、列版本、下载清单
+//! 整合包来源：搜索整合包、取详情、列版本、下载清单
 //!
 //! 与 [`crate::content::ContentSource`] 的分工：
 //!
@@ -9,14 +9,13 @@
 //! 本 trait 仍只做查询与解析，不写本地文件、不装加载器。展开整合包（解压
 //! overrides、按清单下载、装 loader）属于 service 的编排。
 //!
-//! # 「支持服务端」的判定
+//! # 服务端适用性不在搜索阶段判定
 //!
-//! 整合包不一定能在服务端跑（许多是纯客户端整合）。来源实现必须按自身能力
-//! 只返回可开服的整合包，调用方不再二次过滤——判定口径只在一处。
-//!
-//! 注意上游的 facet 只是粗筛：Modrinth 带 `server_side:required|optional` 的
-//! 查询实测仍会返回 `server_side=unsupported` 的整合包。因此来源不能只靠
-//! facet，还要按响应体里的逐条字段再筛一次。
+//! 搜索返回全部命中，不按 `server_side` 之类的字段过滤：该字段误标严重，
+//! 会把实际能开服的整合包挡在列表外。服务端适用性由安装阶段判定——按成员的
+//! 上游标注与清单 `env` 跳过仅客户端文件，装完再读 jar 复核。因此
+//! [`ModpackSource::client_only_hashes`] 仍是必要的，它服务的是「装哪些成员」，
+//! 不是「列哪些整合包」。
 
 use async_trait::async_trait;
 use domain::server::modpack::{ModpackIndex, PackMemberGraph};
@@ -206,12 +205,11 @@ pub struct PackMemberVerdicts {
 
 /// 整合包来源
 ///
-/// 实现必须保证：**搜索与列表只返回能在服务端运行的整合包**。
-///
-/// 上游 facet 不可全信（见模块文档），实现要按响应体里的字段复核。
+/// 搜索返回全部命中，不按服务端可跑性过滤；服务端适用性由安装阶段的成员
+/// 判定与装完复核负责（见模块文档）。
 #[async_trait]
 pub trait ModpackSource: ContentSourceInfo + Send + Sync {
-    /// 搜索可开服的整合包
+    /// 搜索整合包
     ///
     /// # Errors
     ///
@@ -232,7 +230,7 @@ pub trait ModpackSource: ContentSourceInfo + Send + Sync {
     /// 项目不存在或上游异常时返回 [`SourceError`]
     async fn versions(&self, id_or_slug: &str) -> Result<Vec<ModpackVersion>, SourceError>;
 
-    /// 解析某版本的 `.mrpack` 下载目标
+    /// 解析某版本的整合包归档下载目标
     ///
     /// `version_id` 为 `None` 时由来源挑选最新正式版。
     ///
@@ -244,6 +242,25 @@ pub trait ModpackSource: ContentSourceInfo + Send + Sync {
         id_or_slug: &str,
         version_id: Option<&str>,
     ) -> Result<ResolvedModpack, SourceError>;
+
+    /// 补全只带上游 ID 的清单成员
+    ///
+    /// `.mrpack` 的清单直接给出下载地址与哈希，来源无需实现本方法。
+    /// `CurseForge` 的 `manifest.json` 只列出 `projectID` / `fileID`，必须回到
+    /// 上游换出文件名、下载地址与哈希，才能进入统一的下载流程。
+    ///
+    /// 默认实现不做事，保持 Modrinth 等「清单自带下载地址」的来源行为不变。
+    ///
+    /// # Errors
+    ///
+    /// 上游不可达、文件不存在或响应无法解析时返回 [`SourceError`]
+    async fn hydrate_members(
+        &self,
+        _index: &mut ModpackIndex,
+        _cancel: &crate::CancellationToken,
+    ) -> Result<(), SourceError> {
+        Ok(())
+    }
 
     /// 按文件哈希查上游的「仅客户端」标记
     ///

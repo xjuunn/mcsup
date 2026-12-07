@@ -240,10 +240,10 @@ async fn search_omits_empty_query() {
     assert!(target.contains("index=relevance"), "{target}");
 }
 
-/// 整合包默认列表：不带关键词、按下载量排序、只保留能开服的整合包
+/// 整合包默认列表：不带关键词、按下载量排序、不按服务端可跑性过滤
 ///
 /// 只打回环 mock，默认执行：首屏就是这份列表，参数写错等于用户打开搜索
-/// 看到空列表或客户端的整合包。
+/// 看到空列表。
 #[tokio::test]
 async fn modpack_default_search_sends_no_keyword() {
     let mock = Mock::start(vec![("GET", "/v2/search", 200, SEARCH.to_owned())]).await;
@@ -266,19 +266,19 @@ async fn modpack_default_search_sends_no_keyword() {
         "仍需限定整合包类型: {target}"
     );
     assert!(
-        target.contains("server_side%3Drequired") && target.contains("server_side%3Doptional"),
-        "只列能在服务端运行的整合包: {target}"
+        !target.contains("server_side"),
+        "搜索不再按服务端可跑性过滤: {target}"
     );
     assert!(target.contains("offset=0"), "首屏从第一页开始: {target}");
     assert!(target.contains("limit=20"), "{target}");
 }
 
-/// 上游 facet 会漏：命中项自己写着 `server_side=unsupported` 时必须剔除
+/// `server_side=unsupported` 的整合包也照常返回：搜索不做服务端门槛
 ///
-/// 实测带 `server_side:required|optional` 的查询仍返回纯客户端整合包
-/// （Sodium Plus 一类）。facet 是粗筛，返回体里的字段才是逐条事实。
+/// 该字段误标严重，隐藏它会把实际能开服的整合包挡在列表外；服务端适用性
+/// 交给安装时的成员判定与装完复核。
 #[tokio::test]
-async fn modpack_search_drops_hits_that_declare_server_unsupported() {
+async fn modpack_search_keeps_hits_regardless_of_server_side() {
     let body = r#"{
       "hits": [
         {"project_id": "AAA", "project_type": "modpack", "title": "Server Pack",
@@ -297,11 +297,11 @@ async fn modpack_search_drops_hits_that_declare_server_unsupported() {
 
     let search = source.search(&ModpackQuery::new()).await.expect("搜索");
     let ids: Vec<&str> = search.hits.iter().map(|hit| hit.id.as_str()).collect();
-    assert_eq!(ids, vec!["AAA"], "仅有客户端标记的整合包必须剔除");
-    assert_eq!(search.total, 1, "剔除后总数不该再把它算进去");
+    assert_eq!(ids, vec!["AAA", "BBB"], "不再按 server_side 剔除");
+    assert_eq!(search.total, 2);
 }
 
-/// 返回体没带 `server_side` 时不能凭猜测剔除：上游没说就不做否定判定
+/// 返回体没带 `server_side` 时同样照常返回
 #[tokio::test]
 async fn modpack_search_keeps_hits_without_server_side() {
     let mock = Mock::start(vec![("GET", "/v2/search", 200, SEARCH.to_owned())]).await;

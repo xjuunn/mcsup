@@ -128,6 +128,12 @@ pub struct ModpackInstallOptions<'a> {
     /// 文件不存在时回退到正常下载：暂存目录可能已被清理，静默成功会让调用方
     /// 拿到一个不存在的归档。
     pub archive: Option<&'a Path>,
+    /// 是否在读完清单后补全成员下载信息
+    ///
+    /// 只为拿 Minecraft 版本 / 加载器的调用（`server create` 落库前）不需要
+    /// 成员文件，关掉它可省掉一次按文件 ID 回源的网络往返。真正布置时必须
+    /// 保持开启，否则没有下载地址的文件会被当成「由 overrides 提供」而跳过。
+    pub hydrate: bool,
 }
 
 impl<'a> ModpackInstallOptions<'a> {
@@ -140,6 +146,7 @@ impl<'a> ModpackInstallOptions<'a> {
             server_dir,
             progress: None,
             archive: None,
+            hydrate: true,
         }
     }
 
@@ -147,6 +154,16 @@ impl<'a> ModpackInstallOptions<'a> {
     #[must_use]
     pub fn archive(mut self, archive: &'a Path) -> Self {
         self.archive = Some(archive);
+        self
+    }
+
+    /// 只读清单元数据，不补全成员下载信息
+    ///
+    /// 供「先拿 Minecraft 版本 / 加载器」的步骤使用。真正布置前必须用默认
+    /// 选项重新准备一次，否则成员没有下载地址。
+    #[must_use]
+    pub fn metadata_only(mut self) -> Self {
+        self.hydrate = false;
         self
     }
 
@@ -369,7 +386,12 @@ impl ModpackService {
             }
         };
 
-        let index = self.extractor.read_index(&archive_path)?;
+        let mut index = self.extractor.read_index(&archive_path)?;
+        // CurseForge 这类清单只带上游项目 / 文件 ID，下载地址与哈希要回源换出。
+        // 判定放在来源里（它才知道怎么问上游），这里只负责在统一入口触发一次。
+        if options.hydrate {
+            source.hydrate_members(&mut index, cancel).await?;
+        }
         Ok(ModpackPrepared {
             source: source.name(),
             resolved,

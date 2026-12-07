@@ -197,7 +197,7 @@ impl CurseForgeSource {
     /// `CurseForge` 没有按 slug 取详情的端点（`/mods/{slug}` 不存在），只能用
     /// 检索反查。反查要求 slug 精确命中：检索的首位可能是名字相近的别的项目，
     /// 拿它当目标会把用户装错东西。
-    async fn resolve_project_id(
+    pub(super) async fn resolve_project_id(
         &self,
         id_or_slug: &str,
         kind: Option<ContentKind>,
@@ -224,7 +224,7 @@ impl CurseForgeSource {
 }
 
 /// 上游项目 → 内容项目
-fn project_of(item: &Mod) -> ContentProject {
+pub(super) fn project_of(item: &Mod) -> ContentProject {
     let mut loaders: Vec<String> = Vec::new();
     let mut versions: Vec<String> = Vec::new();
     for index in &item.latest_files_indexes {
@@ -275,7 +275,7 @@ fn candidate_of(file: &File) -> ContentCandidate {
 }
 
 /// 展示用版本号：上游的 `displayName` 更可读，缺失时退回文件名
-fn version_number(file: &File) -> String {
+pub(super) fn version_number(file: &File) -> String {
     file.display_name
         .clone()
         .filter(|name| !name.trim().is_empty())
@@ -283,7 +283,7 @@ fn version_number(file: &File) -> String {
 }
 
 /// 发布渠道：1 = 正式版，2 = 测试版，3 = 内测版
-fn channel_of(release_type: u8) -> &'static str {
+pub(super) fn channel_of(release_type: u8) -> &'static str {
     match release_type {
         1 => "release",
         2 => "beta",
@@ -294,7 +294,7 @@ fn channel_of(release_type: u8) -> &'static str {
 }
 
 /// 文件声明的加载器
-fn loaders_of(game_versions: &[String]) -> Vec<String> {
+pub(super) fn loaders_of(game_versions: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for raw in game_versions {
         let name = match raw.to_ascii_lowercase().as_str() {
@@ -312,7 +312,7 @@ fn loaders_of(game_versions: &[String]) -> Vec<String> {
 }
 
 /// 文件声明的游戏版本
-fn versions_of(game_versions: &[String]) -> Vec<String> {
+pub(super) fn versions_of(game_versions: &[String]) -> Vec<String> {
     game_versions
         .iter()
         .filter(|value| is_game_version(value))
@@ -324,7 +324,7 @@ fn versions_of(game_versions: &[String]) -> Vec<String> {
 ///
 /// `gameVersions` 混着装侧别（`Client` / `Server`）与加载器名，只按「以数字
 /// 开头且含点」挑，不会把加载器当成 MC 版本。
-fn is_game_version(value: &str) -> bool {
+pub(super) fn is_game_version(value: &str) -> bool {
     value
         .chars()
         .next()
@@ -333,7 +333,7 @@ fn is_game_version(value: &str) -> bool {
 }
 
 /// 上游文件 → 下载描述
-fn content_file(file: &File) -> Result<ContentFile, SourceError> {
+pub(super) fn content_file(file: &File) -> Result<ContentFile, SourceError> {
     let location = download_location(file)?;
     Ok(ContentFile {
         location,
@@ -346,7 +346,7 @@ fn content_file(file: &File) -> Result<ContentFile, SourceError> {
 }
 
 /// 解析下载地址：优先上游给的，缺失时按文件 ID 换算官方 CDN
-fn download_location(file: &File) -> Result<url::Url, SourceError> {
+pub(super) fn download_location(file: &File) -> Result<url::Url, SourceError> {
     let candidate = file
         .download_url
         .as_deref()

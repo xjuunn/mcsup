@@ -14,14 +14,15 @@ use java::HostJavaScanner;
 use port::ServerJarSource;
 use port::content::{ContentSource, ContentSourceRegistry};
 use port::modpack::{ModpackExtractor, ModpackSource, ModpackSourceRegistry};
-use provider::curseforge::CurseForgeSource;
+use provider::curseforge::{CurseForgeModpackSource, CurseForgeSource};
 use provider::fabric::FabricSource;
 use provider::forge::ForgeSource;
 use provider::http::HttpByteSource;
 use provider::java::JavaSourceRegistry;
 use provider::leaf::LeafSource;
 use provider::mirror::{self as download_mirror, HttpSourceProbe};
-use provider::modrinth::{ModrinthModpackSource, ModrinthSource, MrpackExtractor};
+use provider::modpack::ArchiveExtractor;
+use provider::modrinth::{ModrinthModpackSource, ModrinthSource};
 use provider::mojang::MojangSource;
 use provider::neoforge::NeoForgeSource;
 use provider::papermc::{PaperProject, PaperSource};
@@ -643,7 +644,7 @@ impl McsupBuilder {
         let mut modpack = ModpackService::new(
             Arc::new(ModpackSourceRegistry::new(modpack_sources)),
             self.modpack_extractor
-                .unwrap_or_else(|| Arc::new(MrpackExtractor::new())),
+                .unwrap_or_else(|| Arc::new(ArchiveExtractor::new())),
             Arc::clone(&downloader),
         )
         .with_inspector(Arc::clone(&inspector));
@@ -818,31 +819,47 @@ pub fn default_content_sources() -> Result<Vec<Arc<dyn ContentSource>>, Bootstra
     let modrinth = ModrinthSource::new()
         .map(|source| Arc::new(source) as Arc<dyn ContentSource>)
         .map_err(|err| BootstrapError::Source(Box::new(err)))?;
-    let mut curseforge = CurseForgeSource::builder();
+    let curseforge =
+        curseforge_source().map(|source| Arc::new(source) as Arc<dyn ContentSource>)?;
+    Ok(vec![modrinth, curseforge])
+}
+
+/// 按环境装配 `CurseForge` 来源
+///
+/// 内容来源与整合包来源共用同一套地址 / 鉴权口径：没配 `CURSEFORGE_API_KEY`
+/// 时走匿名社区镜像，配了才切官方地址，避免把 key 交给第三方。
+fn curseforge_source() -> Result<CurseForgeSource, BootstrapError> {
+    let mut builder = CurseForgeSource::builder();
     if let Some(key) = std::env::var("CURSEFORGE_API_KEY")
         .ok()
         .filter(|key| !key.trim().is_empty())
     {
-        curseforge = curseforge
+        builder = builder
             .base_url(provider::curseforge::OFFICIAL_API)
             .api_key(key);
     }
-    let curseforge = curseforge
+    builder
         .build()
-        .map(|source| Arc::new(source) as Arc<dyn ContentSource>)
-        .map_err(|err| BootstrapError::Source(Box::new(err)))?;
-    Ok(vec![modrinth, curseforge])
+        .map_err(|err| BootstrapError::Source(Box::new(err)))
 }
 
-/// 默认的整合包来源集合：Modrinth 官方
+/// 默认的整合包来源集合：`Modrinth` 官方 + `CurseForge`
+///
+/// 顺序即默认来源：`Modrinth` 排第一，`--source` 缺省时行为不变；
+/// `CurseForge` 由 `--source curseforge` 显式选择。两者共用 `curseforge_source`
+/// 的镜像 / 鉴权口径，避免同一环境变量在两处各解析一遍。
 ///
 /// # Errors
 ///
 /// 来源构造失败时返回 [`BootstrapError::Source`]
 pub fn default_modpack_sources() -> Result<Vec<Arc<dyn ModpackSource>>, BootstrapError> {
-    let source =
-        ModrinthModpackSource::new().map_err(|err| BootstrapError::Source(Box::new(err)))?;
-    Ok(vec![Arc::new(source) as Arc<dyn ModpackSource>])
+    let modrinth = ModrinthModpackSource::new()
+        .map(|source| Arc::new(source) as Arc<dyn ModpackSource>)
+        .map_err(|err| BootstrapError::Source(Box::new(err)))?;
+    let curseforge = curseforge_source()
+        .map(CurseForgeModpackSource::from_source)
+        .map(|source| Arc::new(source) as Arc<dyn ModpackSource>)?;
+    Ok(vec![modrinth, curseforge])
 }
 
 /// 默认的来源集合（与 CLI 完全一致）

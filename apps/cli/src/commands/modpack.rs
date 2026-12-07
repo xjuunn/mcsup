@@ -3,8 +3,8 @@
 //! 这个模块只服务「按整合包建服务端」这一条路径，因此不对外暴露子命令。
 //! 流程：
 //!
-//! 1. 打开即展示**能在服务端运行**的整合包默认列表（上游按下载量排序），
-//!    输入框与列表同屏；输入关键字回车即按关键词远端搜索
+//! 1. 打开即展示整合包默认列表（上游按下载量排序），输入框与列表同屏；
+//!    输入关键字回车即按关键词远端搜索
 //! 2. 展示所选整合包的详情（标题、作者、加载器、MC 版本、下载量、简介、来源页）
 //! 3. 选版本（默认只列正式版）
 //! 4. 返回清单里的 MC 版本与版本 ID，交给 `server create` 落库
@@ -26,7 +26,7 @@ use crate::prompts::{
 use anyhow::{Context, Result};
 use mcsup::domain::server::variant::ServerVariant;
 use mcsup::port::CancellationToken;
-use mcsup::port::modpack::{ModpackDetail, ModpackQuery, ModpackVersion};
+use mcsup::port::modpack::{ModpackDetail, ModpackQuery, ModpackSource, ModpackVersion};
 use mcsup::service::ModpackInstallOptions;
 use std::path::Path;
 
@@ -35,6 +35,8 @@ use super::mod_review::file_name;
 /// 已选定的整合包
 #[derive(Debug, Clone)]
 pub(crate) struct PickedModpack {
+    /// 整合包来源名（`install_modpack` 据此回到同一来源）
+    pub source: &'static str,
     /// 项目 ID
     pub project_id: String,
     /// 项目标题
@@ -98,15 +100,35 @@ fn initial_state() -> Wizard {
 ///
 /// # Errors
 ///
-/// 上游失败、没有可开服的整合包、没有版本，或用户在搜索步取消时返回错误
+/// 上游失败、没有整合包、没有版本，或用户在搜索步取消时返回错误
 pub(crate) async fn pick_modpack(
     project_hint: Option<&str>,
     version_hint: Option<&str>,
+    source_hint: Option<&str>,
     printer: Printer,
 ) -> Result<PickedModpack> {
     let service = bootstrap::modpack_service()?;
+    // 来源只在这里解析一次：搜索、详情、版本、布置都沿用它，避免中途换源。
+    let source = service.select_source(source_hint).map_err(|err| {
+        if let Some(name) = source_hint {
+            anyhow::Error::from(AppDiagnostic::usage(
+                crate::i18n::pick(
+                    printer.lang(),
+                    format!("未知整合包来源: {name}"),
+                    format!("unknown modpack source: {name}"),
+                ),
+                Some(crate::i18n::pick(
+                    printer.lang(),
+                    format!("可用来源: {}", service.source_names().join(", ")),
+                    format!("available sources: {}", service.source_names().join(", ")),
+                )),
+            ))
+        } else {
+            anyhow::Error::from(err)
+        }
+    })?;
     if let Some(project) = project_hint {
-        return pick_by_project(&service, project, version_hint, printer).await;
+        return pick_by_project(&service, source.as_ref(), project, version_hint, printer).await;
     }
     if !printer.is_interactive() {
         // 缺必选参数：用法错误（2），与 clap 的参数判定同级
@@ -118,25 +140,25 @@ pub(crate) async fn pick_modpack(
             ),
             Some(crate::i18n::pick(
                 printer.lang(),
-                "mcsup server create <name> --variant modrinth-modpack --modpack <ID>".to_owned(),
-                "mcsup server create <name> --variant modrinth-modpack --modpack <ID>".to_owned(),
+                "mcsup server create <name> --modpack <ID> [--source curseforge]".to_owned(),
+                "mcsup server create <name> --modpack <ID> [--source curseforge]".to_owned(),
             )),
         )
         .into());
     }
-    run_wizard(&service, version_hint, printer).await
+    run_wizard(&service, source.as_ref(), version_hint, printer).await
 }
 
 /// 显式给了 `--modpack`：跳过搜索，直接取详情与版本
 async fn pick_by_project(
     service: &mcsup::service::ModpackService,
+    source: &dyn ModpackSource,
     project: &str,
     version_hint: Option<&str>,
     printer: Printer,
 ) -> Result<PickedModpack> {
     // 详情与版本一起取回、取完再打印：分两次取会让详情先上屏，随后才出现
     // 版本选择，看起来闪一下。
-    let source = service.select_source(None)?;
     let spinner = TaskSpinner::new(format!("获取 {project} 详情与版本"), printer.is_human());
     let (detail, versions) = tokio::join!(source.detail(project), source.versions(project));
     spinner.finish();
@@ -165,12 +187,13 @@ async fn pick_by_project(
             .cloned()
             .ok_or_else(|| no_available_version(printer.lang()))?,
     };
-    finish_pick(service, project, &title, version, printer).await
+    finish_pick(service, source, project, &title, version, printer).await
 }
 
 /// 交互向导主循环：状态转移全部集中在这里
 async fn run_wizard(
     service: &mcsup::service::ModpackService,
+    source: &dyn ModpackSource,
     version_hint: Option<&str>,
     printer: Printer,
 ) -> Result<PickedModpack> {
@@ -178,7 +201,7 @@ async fn run_wizard(
     loop {
         state = match state {
             Wizard::Results { keyword, page } => {
-                match browse_results(service, keyword.as_deref(), page, printer).await? {
+                match browse_results(source, keyword.as_deref(), page, printer).await? {
                     // 搜索结果页按 Esc：回到推荐列表，而不是退出整个命令
                     Browse::Back if keyword.is_some() => Wizard::Results {
                         keyword: None,
@@ -200,7 +223,6 @@ async fn run_wizard(
             Wizard::Modpack { id, keyword, page } => {
                 // 详情与版本同屏：两者一起取回、一起呈现，打印完详情紧接着就是
                 // 版本选择；先打印再取版本会让简介和版本列表分两次出现。
-                let source = service.select_source(None)?;
                 let spinner = TaskSpinner::new(format!("获取 {id} 详情与版本"), printer.is_human());
                 let (detail, versions) = tokio::join!(source.detail(&id), source.versions(&id));
                 spinner.finish();
@@ -234,7 +256,7 @@ async fn run_wizard(
                     };
                     version
                 };
-                return finish_pick(service, &id, &title, picked, printer).await;
+                return finish_pick(service, source, &id, &title, picked, printer).await;
             }
         };
     }
@@ -254,7 +276,7 @@ enum Browse {
 
 /// 拉取并展示一页结果，返回用户去向
 async fn browse_results(
-    service: &mcsup::service::ModpackService,
+    source: &dyn ModpackSource,
     keyword: Option<&str>,
     page: u32,
     printer: Printer,
@@ -267,11 +289,11 @@ async fn browse_results(
     let spinner = TaskSpinner::new(
         match keyword {
             Some(keyword) => format!("搜索整合包「{keyword}」"),
-            None => "浏览可开服的整合包".to_owned(),
+            None => "浏览整合包".to_owned(),
         },
         printer.is_human(),
     );
-    let search = service.select_source(None)?.search(&query).await;
+    let search = source.search(&query).await;
     spinner.finish();
     let search = search.context("搜索整合包失败")?;
 
@@ -327,7 +349,7 @@ fn results_label(keyword: Option<&str>, total: u64, page: u32) -> String {
     if total == 0 {
         return match keyword {
             Some(keyword) => format!("搜索整合包「{keyword}」 · 没有匹配结果"),
-            None => "搜索整合包 · 没有可在服务端运行的整合包".to_owned(),
+            None => "搜索整合包 · 没有可用的整合包".to_owned(),
         };
     }
     match keyword {
@@ -335,7 +357,7 @@ fn results_label(keyword: Option<&str>, total: u64, page: u32) -> String {
             "搜索整合包「{keyword}」 · 第 {} 页 · 共 {total} 个结果",
             page + 1
         ),
-        None => format!("搜索整合包 · 第 {} 页 · 共 {total} 个支持服务端", page + 1),
+        None => format!("搜索整合包 · 第 {} 页 · 共 {total} 个", page + 1),
     }
 }
 
@@ -354,6 +376,7 @@ const fn no_scope() -> ScopeHint {
 /// 之后，用同一份版本重新取回（本地缓存命中时不重复下载）。
 async fn finish_pick(
     service: &mcsup::service::ModpackService,
+    source: &dyn ModpackSource,
     project: &str,
     title: &str,
     version: ModpackVersion,
@@ -368,7 +391,10 @@ async fn finish_pick(
         .prepare(
             project,
             ModpackInstallOptions::new(std::env::temp_dir().as_path())
+                .source(source.name())
                 .version(&version.id)
+                // 只为拿 MC 版本 / 加载器：CurseForge 的成员补全留到真正布置时
+                .metadata_only()
                 .progress(&sink),
             &CancellationToken::new(),
         )
@@ -386,6 +412,7 @@ async fn finish_pick(
     // 暂存目录在系统临时目录下，布置完成后由 install_modpack 清理。
     let archive = prepared.archive_path.clone();
     Ok(PickedModpack {
+        source: source.name(),
         project_id: prepared.resolved.project_id,
         title: title.to_owned(),
         version_id: prepared.resolved.version_id,
@@ -671,7 +698,7 @@ pub(crate) async fn install_modpack(
     printer: Printer,
 ) -> Result<()> {
     let service = bootstrap::modpack_service()?;
-    let source = service.select_source(None)?;
+    let source = service.select_source(Some(picked.source))?;
 
     // 1. 取回并读清单（此时才拿到 loader 版本）
     //
@@ -697,7 +724,9 @@ pub(crate) async fn install_modpack(
         ),
         printer.is_human(),
     );
-    let mut options = ModpackInstallOptions::new(server_dir).version(&picked.version_id);
+    let mut options = ModpackInstallOptions::new(server_dir)
+        .source(picked.source)
+        .version(&picked.version_id);
     if let Some(archive) = picked.archive.as_deref() {
         options = options.archive(archive);
     }
@@ -1071,17 +1100,14 @@ mod tests {
             results_label(Some("音乐"), 0, 0),
             "搜索整合包「音乐」 · 没有匹配结果"
         );
-        assert_eq!(
-            results_label(None, 0, 0),
-            "搜索整合包 · 没有可在服务端运行的整合包"
-        );
+        assert_eq!(results_label(None, 0, 0), "搜索整合包 · 没有可用的整合包");
         assert_eq!(
             results_label(Some("fab"), 42, 2),
             "搜索整合包「fab」 · 第 3 页 · 共 42 个结果"
         );
         assert_eq!(
             results_label(None, 42, 2),
-            "搜索整合包 · 第 3 页 · 共 42 个支持服务端"
+            "搜索整合包 · 第 3 页 · 共 42 个"
         );
     }
 

@@ -51,6 +51,10 @@ struct FakeModpackSource {
     authoritative: Vec<(String, String)>,
     /// `authoritative_hashes` 被调用过的次数
     authoritative_calls: Arc<Mutex<usize>>,
+    /// 是否在 `hydrate_members` 里给成员补一个下载地址
+    hydrate: bool,
+    /// `hydrate_members` 被调用过的次数
+    hydrate_calls: Arc<Mutex<usize>>,
 }
 
 impl FakeModpackSource {
@@ -64,7 +68,20 @@ impl FakeModpackSource {
             queried: Arc::new(Mutex::new(Vec::new())),
             authoritative: Vec::new(),
             authoritative_calls: Arc::new(Mutex::new(0)),
+            hydrate: false,
+            hydrate_calls: Arc::new(Mutex::new(0)),
         }
+    }
+
+    /// 让 `hydrate_members` 补全第一个成员的下载地址
+    fn hydrating(mut self) -> Self {
+        self.hydrate = true;
+        self
+    }
+
+    /// 共享的 `hydrate_members` 调用计数
+    fn hydrate_calls(&self) -> Arc<Mutex<usize>> {
+        self.hydrate_calls.clone()
     }
 
     /// 让 `authoritative_hashes` 对 `filename` 返回 `sha1`
@@ -147,6 +164,20 @@ impl ModpackSource for FakeModpackSource {
         _version: Option<&str>,
     ) -> Result<ResolvedModpack, SourceError> {
         Ok(self.resolved.clone())
+    }
+
+    async fn hydrate_members(
+        &self,
+        index: &mut ModpackIndex,
+        _cancel: &CancellationToken,
+    ) -> Result<(), SourceError> {
+        *self.hydrate_calls.lock().expect("hydrate calls") += 1;
+        if self.hydrate
+            && let Some(file) = index.files.first_mut()
+        {
+            file.downloads = vec!["https://cdn.example.invalid/hydrated.jar".to_owned()];
+        }
+        Ok(())
     }
 
     async fn client_only_hashes(&self, hashes: &[String]) -> Result<HashSet<String>, SourceError> {
@@ -650,6 +681,87 @@ async fn applies_files_and_overrides() {
             .archive_path
             .starts_with(dir.join("modpack-staging"))
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// `prepare` 默认补全成员：CurseForge 清单只有上游 ID，不补全就没有下载地址
+#[tokio::test]
+async fn prepare_hydrates_members_by_default() {
+    let index = ModpackIndex::new(
+        1,
+        "minecraft",
+        "1.0.0",
+        "Pack",
+        deps(&[("minecraft", "1.20.1")]),
+        vec![ModpackFile {
+            path: "mods/1-2.jar".to_owned(),
+            downloads: Vec::new(),
+            size: 0,
+            hashes: ModpackHashes::default(),
+            env: None,
+            project_id: Some("1".to_owned()),
+            version_id: Some("2".to_owned()),
+        }],
+    )
+    .expect("index");
+    let source = Arc::new(FakeModpackSource::new().hydrating());
+    let calls = source.hydrate_calls();
+    let service = service_with_source(index, Vec::new(), FakeDownloader::ok(), source);
+    let dir = scratch("hydrate-default");
+
+    let prepared = service
+        .prepare(
+            "P",
+            ModpackInstallOptions::new(&dir),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("prepare");
+
+    assert_eq!(*calls.lock().expect("calls"), 1);
+    assert_eq!(
+        prepared.index.files[0].downloads,
+        vec!["https://cdn.example.invalid/hydrated.jar".to_owned()]
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// 只为拿 MC 版本的 `metadata_only` 不触发成员补全
+#[tokio::test]
+async fn metadata_only_skips_hydration() {
+    let index = ModpackIndex::new(
+        1,
+        "minecraft",
+        "1.0.0",
+        "Pack",
+        deps(&[("minecraft", "1.20.1")]),
+        vec![ModpackFile {
+            path: "mods/1-2.jar".to_owned(),
+            downloads: Vec::new(),
+            size: 0,
+            hashes: ModpackHashes::default(),
+            env: None,
+            project_id: Some("1".to_owned()),
+            version_id: Some("2".to_owned()),
+        }],
+    )
+    .expect("index");
+    let source = Arc::new(FakeModpackSource::new().hydrating());
+    let calls = source.hydrate_calls();
+    let service = service_with_source(index, Vec::new(), FakeDownloader::ok(), source);
+    let dir = scratch("hydrate-skip");
+
+    let prepared = service
+        .prepare(
+            "P",
+            ModpackInstallOptions::new(&dir).metadata_only(),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("prepare");
+
+    assert_eq!(*calls.lock().expect("calls"), 0);
+    assert!(prepared.index.files[0].downloads.is_empty());
     std::fs::remove_dir_all(&dir).ok();
 }
 

@@ -106,7 +106,8 @@ fn create_help_mentions_modpack() {
     ok(&out, "server create --help");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("--modpack"), "{text}");
-    assert!(text.contains("modrinth-modpack"), "{text}");
+    assert!(text.contains("--source"), "{text}");
+    assert!(text.contains("curseforge"), "{text}");
 }
 
 /// 非交互 + `--variant modrinth-modpack` + 无 `--modpack`：不能静默选包

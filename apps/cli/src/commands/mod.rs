@@ -224,6 +224,7 @@ async fn server(action: ServerAction, cfg: &ConfigFile, printer: Printer) -> Res
             workspace_name,
             workspace_dir,
             modpack,
+            source,
         } => {
             server_ops::create(
                 server_ops::CreateArgs {
@@ -235,6 +236,7 @@ async fn server(action: ServerAction, cfg: &ConfigFile, printer: Printer) -> Res
                     workspace_name: workspace_name.as_deref(),
                     workspace_dir: workspace_dir.as_deref(),
                     modpack: modpack.as_deref(),
+                    source: source.as_deref(),
                 },
                 printer,
             )

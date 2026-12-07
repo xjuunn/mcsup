@@ -2,17 +2,18 @@
 //!
 //! 两部分：
 //!
-//! - [`ModrinthModpackSource`]：`port::ModpackSource` 的实现，搜索「能在服务端
-//!   跑」的整合包、取详情、列版本、解析 `.mrpack` 下载目标
+//! - [`ModrinthModpackSource`]：`port::ModpackSource` 的实现，搜索整合包、
+//!   取详情、列版本、解析 `.mrpack` 下载目标
 //! - [`MrpackExtractor`]：`port::ModpackExtractor` 的实现，读归档里的
 //!   `modrinth.index.json` 并铺 `overrides/`
 //!
-//! # 「支持服务端」的判定
+//! # 搜索不按服务端可跑性过滤
 //!
-//! Modrinth 的搜索支持 `server_side` facet。客户端专属的整合包会把
-//! `server_side` 标成 `unsupported`，因此搜索时加
-//! `["server_side:required","server_side:optional"]` 这个 OR 组，只留下能在
-//! 服务端运行的整合包。判定只在这里做一次，调用方不再过滤。
+//! 早期搜索用 `server_side` facet 只留「能在服务端跑」的整合包，但该字段
+//! 误标严重（客户端模组常被标成 `server: required`），且会隐藏实际能开服的
+//! 整合包。现在搜索返回全部整合包，服务端适用性交给安装时判定：按成员的上游
+//! 标注与清单 `env` 跳过仅客户端文件，装完再读 jar 复核。`server_side` 仍用于
+//! [`ModpackSource::client_only_hashes`] 的成员分类，但不再作为搜索门槛。
 //!
 //! # 为什么清单解析放在 Provider
 //!
@@ -24,6 +25,7 @@ use super::client::{HashAlgorithm, ModrinthSource, SearchIndex, SearchQuery, Ver
 use super::facets::{Facet, FacetTree};
 use super::manifest::{Project, SearchHit, Version};
 use super::{server_archive, server_file};
+use crate::archive::{extract_entry, open_archive};
 use async_trait::async_trait;
 use domain::server::modpack::{
     FileEnv, ModpackDependencies, ModpackFile, ModpackHashes, ModpackIndex, PackMemberGraph,
@@ -39,7 +41,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use tracing::debug;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
@@ -106,8 +107,6 @@ impl ModrinthModpackSource {
 impl ModpackSource for ModrinthModpackSource {
     async fn search(&self, query: &ModpackQuery) -> Result<ModpackSearch, SourceError> {
         let mut facets = FacetTree::new().and([Facet::eq("project_type", "modpack")]);
-        // 服务端可跑：required 或 optional 都算（optional 表示服务端可用但非必需）
-        facets = facets.and(super::facets::server_usable());
         if !query.loaders.is_empty() {
             facets = facets.and(
                 query
@@ -134,35 +133,13 @@ impl ModpackSource for ModrinthModpackSource {
             request = request.query(keyword);
         }
         let results = self.inner.search(&request).await?;
-        // facet 是「粗筛」：实测带 `server_side:required|optional` 的查询仍会
-        // 返回 `server_side=unsupported` 的整合包（纯客户端整合包出现在服务端
-        // 列表里）。返回体里的字段才是逐条事实，因此在这里按字段再筛一遍——
-        // 不额外发请求，因为判定要的数据已经在手里。
-        let mut hits = Vec::with_capacity(results.hits.len());
-        let mut dropped = 0usize;
-        for hit in &results.hits {
-            if hit.server_side.as_deref() == Some("unsupported") {
-                dropped += 1;
-                continue;
-            }
-            hits.push(summary_from_hit(hit));
-        }
-        if dropped > 0 {
-            // 上游 facet 与字段不一致时留痕：这不是本项目的判定错误，
-            // 而是能观测到上游数据自相矛盾
-            debug!(
-                dropped,
-                keyword = query.keyword.as_deref().unwrap_or_default(),
-                "upstream returned client-only modpacks despite the server_side facet"
-            );
-        }
+        // 不按 `server_side` 过滤：该字段误标严重，且会把能开服的整合包挡在
+        // 列表外。服务端适用性在安装时按成员判定，装完再读 jar 复核。
         let total = u64::try_from(results.total_hits).unwrap_or_default();
         Ok(ModpackSearch {
-            hits,
+            hits: results.hits.iter().map(summary_from_hit).collect(),
             offset: u32::try_from(results.offset).unwrap_or_default(),
-            // 被剔除的条目来自本页，命中总数按它下调：明细由字段给出，
-            // 总数只能给个下限，多报会让「共 N 个」与翻页对不上
-            total: total.saturating_sub(dropped as u64),
+            total,
         })
     }
 
@@ -577,63 +554,6 @@ impl ModpackExtractor for MrpackExtractor {
 /// 避免把整个归档的大小读进内存。
 const INDEX_LIMIT: u64 = 4 * 1024 * 1024;
 
-/// 单个 override 成员的解压上限：256 MiB
-///
-/// overrides 是配置与少量资源，不是 mod 本体（mod 走清单下载）。声明大小
-/// 先校验一次，解压时再按字节截断，防止 zip 声明的 size 与实际流不一致。
-const OVERRIDE_FILE_LIMIT: u64 = 256 * 1024 * 1024;
-
-/// 全部 override 成员的解压总量上限：4 GiB
-///
-/// 曾经是 1 GiB，但真实整合包把客户端存档、资源包一并打进 `overrides/`
-/// 时很容易越过——实测一个随包携带的 GTA 5 存档就有 949 MiB，加上 72 MiB
-/// 配置后总量约 1025 MiB，直接顶到旧上限，安装中止且只报一句
-/// `exceeds the extraction limit`，用户无从判断哪一部分太大。
-/// `saves/` 已单独跳过（见 [`is_client_save`]），这条上限继续兜住其余成员
-/// 的 zip 炸弹式膨胀；4 GiB 对正经整合包的配置与资源包足够宽裕。
-const OVERRIDE_TOTAL_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
-
-/// 成员是否是客户端存档（`saves/` 下）
-///
-/// 存档是客户端世界的布置结果，不是服务端的部署目标：整份 `saves/` 铺到
-/// 服务端既无意义，又常是 overrides 里最大的单项（GTA 5 存档 949 MiB，
-/// 占一个整合包 overrides 的 93%）。跳过，不写盘也不计入总量。
-fn is_client_save(relative: &str) -> bool {
-    relative == "saves" || relative.starts_with("saves/")
-}
-
-/// 构造超限错误：按「单文件」还是「总量」给出触发的限制种类与对应上限
-fn limit_exceeded(
-    relative: &str,
-    file_size: u64,
-    written: u64,
-    allowed: u64,
-) -> ModpackExtractError {
-    use port::modpack::ExtractLimitKind;
-    // `allowed = min(file_limit, remaining)`：只有当剩余额度不小于单文件
-    // 上限时，超限才可能是单文件本身太大；否则是总量先到顶。
-    let (kind, limit) = if allowed >= OVERRIDE_FILE_LIMIT {
-        (ExtractLimitKind::File, OVERRIDE_FILE_LIMIT)
-    } else {
-        (ExtractLimitKind::Total, OVERRIDE_TOTAL_LIMIT)
-    };
-    ModpackExtractError::LimitExceeded {
-        kind,
-        file: relative.to_owned(),
-        file_size,
-        written,
-        limit,
-    }
-}
-
-/// 打开归档并给出统一的错误文本
-fn open_archive(archive: &Path) -> Result<ZipArchive<File>, ModpackExtractError> {
-    let file = File::open(archive)
-        .map_err(|err| ModpackExtractError::Extract(format!("open archive: {err}")))?;
-    ZipArchive::new(file)
-        .map_err(|err| ModpackExtractError::Extract(format!("read archive: {err}")))
-}
-
 /// 归档里 overrides 两类前缀的成员下标
 fn override_entries(
     zip: &mut ZipArchive<File>,
@@ -654,74 +574,6 @@ fn override_entries(
         }
     }
     Ok((server, plain))
-}
-
-/// 解开一个成员到 `dest`，去掉 `prefix` 这一层
-///
-/// `skip_existing` 用于「server-overrides 优先」的第二遍：同名文件已由
-/// 服务端专属覆盖写好后不再改写。
-fn extract_entry(
-    zip: &mut ZipArchive<File>,
-    index: usize,
-    dest: &Path,
-    prefix: &str,
-    skip_existing: bool,
-    written_total: &mut u64,
-) -> Result<(), ModpackExtractError> {
-    let mut entry = zip
-        .by_index(index)
-        .map_err(|err| ModpackExtractError::Extract(format!("read archive entry: {err}")))?;
-    let name = entry
-        .name()
-        .map_err(|err| ModpackExtractError::Extract(format!("read archive entry name: {err}")))?
-        .into_owned();
-    let Some(relative) = name.strip_prefix(prefix) else {
-        return Ok(());
-    };
-    if relative.is_empty() || entry.is_dir() {
-        return Ok(());
-    }
-    // 外部归档的成员名：与清单路径用同一套安全规则
-    domain::server::modpack::validate_relative_path(relative)
-        .map_err(ModpackExtractError::Index)?;
-    // 存档是客户端世界的布置结果，不是服务端的部署目标：跳过，不写盘
-    // 也不计入总量（见 [`is_client_save`]）。
-    if is_client_save(relative) {
-        return Ok(());
-    }
-    let target = dest.join(relative);
-    if skip_existing && target.exists() {
-        return Ok(());
-    }
-
-    let remaining = OVERRIDE_TOTAL_LIMIT.saturating_sub(*written_total);
-    let allowed = OVERRIDE_FILE_LIMIT.min(remaining);
-    if allowed == 0 || entry.size() > allowed {
-        return Err(limit_exceeded(
-            relative,
-            entry.size(),
-            *written_total,
-            allowed,
-        ));
-    }
-
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| ModpackExtractError::Extract(err.to_string()))?;
-    }
-    let mut out = File::create(&target).map_err(|err| {
-        ModpackExtractError::Extract(format!("create {}: {err}", target.display()))
-    })?;
-    let copied = std::io::copy(&mut (&mut entry).take(allowed + 1), &mut out).map_err(|err| {
-        ModpackExtractError::Extract(format!("write {}: {err}", target.display()))
-    })?;
-    if copied > allowed {
-        drop(out);
-        let _ = std::fs::remove_file(&target);
-        return Err(limit_exceeded(relative, copied, *written_total, allowed));
-    }
-    *written_total = (*written_total).saturating_add(copied);
-    Ok(())
 }
 
 /// 清单原始形状（只做反序列化）
@@ -1042,47 +894,5 @@ mod tests {
             None
         );
         assert_eq!(modrinth_version_id_from_url("not a url"), None);
-    }
-
-    /// 只有 `saves/`（含其下所有层级）算客户端存档，其它目录不受影响
-    #[test]
-    fn only_saves_subtree_is_treated_as_client_save() {
-        assert!(is_client_save("saves"));
-        assert!(is_client_save("saves/GTA 5/region/r.4.4.mca"));
-        assert!(!is_client_save("config/saves.toml"));
-        assert!(!is_client_save("saves_backup/x.mca"));
-        assert!(!is_client_save("mods/a.jar"));
-    }
-
-    /// 超限分类：剩余额度充足时归单文件，剩余不足时归总量
-    #[test]
-    fn limit_exceeded_classifies_file_vs_total() {
-        use port::modpack::{ExtractLimitKind, ModpackExtractError};
-
-        // 剩余额度 >= 单文件上限：文件本身超过 256 MiB → File
-        let file = limit_exceeded(
-            "config/big.bin",
-            OVERRIDE_FILE_LIMIT + 1,
-            0,
-            OVERRIDE_FILE_LIMIT,
-        );
-        match file {
-            ModpackExtractError::LimitExceeded { kind, limit, .. } => {
-                assert_eq!(kind, ExtractLimitKind::File);
-                assert_eq!(limit, OVERRIDE_FILE_LIMIT);
-            }
-            other => panic!("expected LimitExceeded, got {other:?}"),
-        }
-
-        // 剩余额度小于单文件上限：总量先到顶 → Total
-        let remaining = OVERRIDE_FILE_LIMIT / 2;
-        let total = limit_exceeded("config/x.yml", 10, 0, remaining);
-        match total {
-            ModpackExtractError::LimitExceeded { kind, limit, .. } => {
-                assert_eq!(kind, ExtractLimitKind::Total);
-                assert_eq!(limit, OVERRIDE_TOTAL_LIMIT);
-            }
-            other => panic!("expected LimitExceeded, got {other:?}"),
-        }
     }
 }

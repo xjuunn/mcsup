@@ -179,3 +179,110 @@ impl File {
         (value.len() == 40 && value.chars().all(|c| c.is_ascii_hexdigit())).then_some(value)
     }
 }
+
+/// 整合包归档里的 `manifest.json`
+///
+/// `CurseForge` 的整合包 zip 用这份清单描述：MC 版本、加载器版本，以及一份
+/// 只带 `projectID` / `fileID` 的成员表。成员**不含下载地址与哈希**，必须再回
+/// 上游按文件 ID 换出，见 `super::modpack` 的 `hydrate_members`。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Manifest {
+    /// Minecraft 版本与加载器
+    #[serde(default)]
+    pub minecraft: ManifestMinecraft,
+    /// 清单类型；正规整合包为 `minecraftModpack`
+    #[serde(default)]
+    pub manifest_type: String,
+    /// 清单格式版本（本项目只支持 1）
+    #[serde(default = "default_manifest_version")]
+    pub manifest_version: u32,
+    /// 整合包名
+    #[serde(default)]
+    pub name: String,
+    /// 整合包版本号（作者口径）
+    #[serde(default)]
+    pub version: String,
+    /// 作者
+    #[serde(default)]
+    pub author: String,
+    /// 成员表
+    #[serde(default)]
+    pub files: Vec<ManifestFile>,
+    /// overrides 目录名；缺省为 `overrides`
+    #[serde(default = "default_overrides")]
+    pub overrides: String,
+}
+
+/// `manifest.json` 的 `minecraft` 字段
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManifestMinecraft {
+    /// Minecraft 版本（如 `1.20.1`）
+    #[serde(default)]
+    pub version: String,
+    /// 加载器列表
+    #[serde(default)]
+    pub mod_loaders: Vec<ManifestLoader>,
+}
+
+impl ManifestMinecraft {
+    /// 主加载器：优先 `primary = true`，否则取第一个
+    #[must_use]
+    pub fn primary_loader(&self) -> Option<&ManifestLoader> {
+        self.mod_loaders
+            .iter()
+            .find(|loader| loader.primary)
+            .or_else(|| self.mod_loaders.first())
+    }
+}
+
+/// 一个加载器声明
+#[derive(Debug, Clone, Deserialize)]
+pub struct ManifestLoader {
+    /// 上游加载器串（如 `forge-47.2.0` / `fabric-0.15.0`）
+    pub id: String,
+    /// 是否为主加载器
+    #[serde(default)]
+    pub primary: bool,
+}
+
+impl ManifestLoader {
+    /// 拆成 `(加载器名, 版本)`；名字小写
+    ///
+    /// 上游串形如 `forge-47.2.0`，加载器名与版本以第一个 `-` 分隔。只有名字
+    /// 没有版本时返回 `(名字, "")`，由调用方决定是否退回最新版本。
+    #[must_use]
+    pub fn split(&self) -> (String, &str) {
+        match self.id.split_once('-') {
+            Some((name, version)) => (name.to_ascii_lowercase(), version),
+            None => (self.id.to_ascii_lowercase(), ""),
+        }
+    }
+}
+
+/// 成员表里的一项
+#[derive(Debug, Clone, Deserialize)]
+pub struct ManifestFile {
+    /// 上游项目 ID
+    #[serde(rename = "projectID")]
+    pub project_id: u64,
+    /// 上游文件 ID
+    #[serde(rename = "fileID")]
+    pub file_id: u64,
+    /// 是否必需（缺省视为必需）
+    #[serde(default = "default_required")]
+    pub required: bool,
+}
+
+fn default_manifest_version() -> u32 {
+    1
+}
+
+fn default_overrides() -> String {
+    "overrides".to_owned()
+}
+
+fn default_required() -> bool {
+    true
+}

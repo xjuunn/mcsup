@@ -725,8 +725,16 @@ pub(crate) fn backup_dry_run_arg() -> &'static str {
 #[must_use]
 pub(crate) fn server_create_modpack_arg() -> &'static str {
     t(
-        "整合包项目 ID / slug（选定 --variant modrinth-modpack，缺省时交互搜索）",
-        "modpack project ID or slug (implies --variant modrinth-modpack, searched interactively when omitted)",
+        "整合包项目 ID / slug（选定整合包流程，缺省时交互搜索）",
+        "modpack project ID or slug (selects the modpack flow, searched interactively when omitted)",
+    )
+}
+
+#[must_use]
+pub(crate) fn server_create_source_arg() -> &'static str {
+    t(
+        "整合包来源（modrinth / curseforge，缺省 modrinth）",
+        "modpack source (modrinth / curseforge, defaults to modrinth)",
     )
 }
 

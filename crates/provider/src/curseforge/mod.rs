@@ -19,9 +19,11 @@
 
 mod client;
 pub mod manifest;
+mod modpack;
 mod source;
 
 pub use client::{
     CurseForgeSource, CurseForgeSourceBuilder, GAME_ID_MINECRAFT, MCIM_API, OFFICIAL_API, cdn_url,
     class_id, kind_of_class, loader_id, loader_name, split_terms,
 };
+pub use modpack::{CurseForgeExtractor, CurseForgeModpackSource};

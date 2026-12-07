@@ -5,9 +5,10 @@
 - **动作总在名字前**：`mcsup server start <name>`、`mcsup server backup create <name>`。
 - **建站只有一个入口**：`server create`。整合包是它的一种变体
   （`--variant modrinth-modpack`，短名 `--variant modrinth`，或 `--modpack <ID>`
-  隐含该变体）：选定变体后搜索可开服的整合包、展示详情、选版本，再按清单装
-  加载器与 mod。变体列表按「用户需要懂多少」排序：`vanilla` 与整合包在前，
-  模组加载器其次，服务端分支与代理在后。
+  隐含该变体；来源用 `--source modrinth|curseforge` 选择，缺省 Modrinth）：
+  选定变体后搜索整合包、展示详情、选版本，再按清单装加载器与 mod。
+  变体列表按「用户需要懂多少」排序：`vanilla` 与整合包在前，模组加载器其次，
+  服务端分支与代理在后。
 - **凡属某个服务器的内容，挂在 `server` 下**：备份（`backup`）、Mod（`mod`）。
 - **服务属性统一 `server set`**：JVM 绑定、内存、自启等一律
   `mcsup server set <name> <key> <value>`，不为一类属性单开子命令；
@@ -181,7 +182,7 @@ CLI 是 Thin Entry Point，不承载业务逻辑；退出码、stdout/stderr、J
 | 子命令 | 用法 | 说明 |
 | --- | --- | --- |
 | `list` | `mcsup server list [--origin <all\|local\|remote\|名字>]` | 列出所有服务与状态；`--origin` 按来源过滤（缺省 `all`），见 `docs/remote.md` |
-| `create` | `mcsup server create [<name>] [--version <ver>] [--variant <v>] [--workspace <名或路径>] [--workspace-name <名>] [--workspace-dir <路径>] [--origin <名字>] [--modpack <项目>]` | 建站并下载核心 JAR；`--origin <远端>` 在对端创建（普通变体：登记 + 下载核心；`--modpack`：对端读清单、装加载器、铺 overrides，一次调用完成；TTY 下缺 `--variant` / `--version` 时从对端变体 / 版本列表交互补齐），本地缺省行为不变（变体从可用能力列选，缺省 vanilla；版本交互从列表选，也接受 `latest` / `lts` / `latest-snapshot` 别名，`lts` 等价 `latest`）。`--modpack` 隐含整合包流程，`--version` 此时是整合包版本（可省略取最新正式版），与只会选加载器的 `--variant` 互斥（同用 → 退出码 2）；只给 `--variant modrinth-modpack` 而缺 `--modpack` → 2。`--workspace` 命中已有工作区直接使用，未命中时配合 `--workspace-name` / `--workspace-dir` 新建；名称与路径不一致 → 退出码 2。TTY 缺名/缺版本进向导（名称重输直到唯一，步骤回显 `[n/3]`，参数给定则跳过对应步）；无工作区且可交互时先复用 `workspace init` 向导再继续；非 TTY 缺 `--version` 或缺名 → 退出码 2；显式变体未知/未支持 → 2 并列出可用变体；下载失败保留已注册结果，提示 `mcsup server install <name>` 重试。`--variant forge` 走「下载安装器 + 运行 `--installServer`」两步；`neoforge` 同理。`quilt` 的安装器是子命令式的（`install server <mc> <loader> --download-server --install-dir=<dir>`），产物是 `quilt-server-launch.jar` + `libraries/`，启动方式为单 JAR |
+| `create` | `mcsup server create [<name>] [--version <ver>] [--variant <v>] [--workspace <名或路径>] [--workspace-name <名>] [--workspace-dir <路径>] [--origin <名字>] [--modpack <项目>] [--source <来源>]` | 建站并下载核心 JAR；`--origin <远端>` 在对端创建（普通变体：登记 + 下载核心；`--modpack`：对端读清单、装加载器、铺 overrides，一次调用完成；TTY 下缺 `--variant` / `--version` 时从对端变体 / 版本列表交互补齐），本地缺省行为不变（变体从可用能力列选，缺省 vanilla；版本交互从列表选，也接受 `latest` / `lts` / `latest-snapshot` 别名，`lts` 等价 `latest`）。`--modpack` 隐含整合包流程，`--version` 此时是整合包版本（可省略取最新正式版），与只会选加载器的 `--variant` 互斥（同用 → 退出码 2）；只给 `--variant modrinth-modpack` 而缺 `--modpack` → 2。`--source` 选整合包来源（`modrinth` / `curseforge`，缺省 `modrinth`），仅在本地创建时有效：与 `--origin` 同用 → 2（远端整合包暂只支持 Modrinth）。`--workspace` 命中已有工作区直接使用，未命中时配合 `--workspace-name` / `--workspace-dir` 新建；名称与路径不一致 → 退出码 2。TTY 缺名/缺版本进向导（名称重输直到唯一，步骤回显 `[n/3]`，参数给定则跳过对应步）；无工作区且可交互时先复用 `workspace init` 向导再继续；非 TTY 缺 `--version` 或缺名 → 退出码 2；显式变体未知/未支持 → 2 并列出可用变体；下载失败保留已注册结果，提示 `mcsup server install <name>` 重试。`--variant forge` 走「下载安装器 + 运行 `--installServer`」两步；`neoforge` 同理。`quilt` 的安装器是子命令式的（`install server <mc> <loader> --download-server --install-dir=<dir>`），产物是 `quilt-server-launch.jar` + `libraries/`，启动方式为单 JAR |
 | `install` | `mcsup server install [<name>] [--version <ver>]` | 给既有服务安装/更换服务端核心（JAR），校验后落盘；交互无 `--version` 从版本列表选择（Release/Snapshot/旧版标注），非 TTY 缺省 `latest` 解析为 manifest 当前稳定版；服务器不存在 → 退出码 3。目标在对端时下载、校验、安装器执行全部在对端，支持裸名指向唯一远端；此时未给 `--version` 沿用在册版本（远端没有「列版本」帧，避免不可见的交互等待）。变体为 `forge` / `neoforge` 时要先运行安装器，缺可用 Java → 退出码 3 并提示先装 Java |
 | `start` | `mcsup server start [<name>] [--accept-eula]` | 经后台 supervisor 拉起 JVM（`server set java-version` 绑定了大版本则用该版本，否则取已注册 Java 最高大版本；核心 JAR 取已安装项；堆上限 `server set ram` 优先、缺省 2048 MiB），返回 supervisor PID；EULA 未同意时 TTY 询问，非交互缺 `--accept-eula` → 退出码 2；已在运行 → 4；无核心 / 无 Java / 绑定大版本无运行时 → 3；spawn / IPC 失败 → 5 |
 | `stop` | `mcsup server stop [<name>] [--grace <sec>] [--force]` | 先优雅停机（默认宽限 30s，上限 3600s，超过按用法错误退出 2），宽限后 `--force` 强杀；未在运行幂等成功（exit 0）；超时未 `--force` → 退出码 1 并提示 `--force` |
@@ -452,7 +453,7 @@ Sinytra Connector 这类加载器桥单独放行：它内嵌 Fabric 客户端 AP
 | `remove` | `mcsup workspace remove [<name>] [--purge] [--origin <名字>]` | `--origin <远端>` 在对端注销（可选删盘）。本地注销：同时清除该工作目录下的服务器登记；交互下询问是否删除磁盘数据（默认不删），同意后红色警示并要求输入工作区名称确认，`--purge` 跳过询问直接删除；删盘的前置条件（终端工作目录不在该工作区内、目录里的 `workspace.toml` 属于该记录）在确认框之前就校验，不满足立刻报错；终端工作目录就在该工作区内时拒绝（退出码 4，cd 出去后重试）；删除失败（目录被占用）保留注册，退出占用后重试即可；JSON 同时输出 `purged`（请求了删盘）与 `disk_purged`（磁盘真的删了），目录本就不存在时后者为 `false`；删除当前工作区时当前标记移交给剩余中按名称排序的第一个 |
 | `doctor` | `mcsup workspace doctor [--only <kind,...>] [--strict]` | 只读体检工作区与注册表一致性：10 项检查（见 `docs/workspace.md` 的表），error 级非零退出；`--only` 按检查项标识过滤，`--strict` 让 warning 也算失败 |
 
-## 整合包（`server create --variant modrinth-modpack`）
+## 整合包（`server create --variant modrinth-modpack` / `--modpack`）
 
 整合包不是独立命令，而是 `server create` 的一种变体。选定后进入显式向导：
 
@@ -467,9 +468,9 @@ Sinytra Connector 这类加载器桥单独放行：它内嵌 Fabric 客户端 AP
 读 `.mrpack` 清单 → 装加载器核心 → 铺 `overrides/` → 下载清单文件
 ```
 
-- 打开即显示**默认列表**：不发送关键词，上游按下载量返回能在服务端运行的
-  整合包。输入框与列表同屏：不输关键字就是推荐列表，输入关键字回车即转成
-  搜索结果，不需要先进单独的搜索页。
+- 打开即显示**默认列表**：不发送关键词，上游按下载量返回整合包。输入框与
+  列表同屏：不输关键字就是推荐列表，输入关键字回车即转成搜索结果，不需要
+  先进单独的搜索页。
 - 搜索是**真实的服务端搜索**：关键词直接作为 `ModpackQuery::keyword` 发给
   Modrinth，不是先拉一页再本地过滤，因此能搜到第一页之外的结果。输入过程中
   列表只按当前这页做即时过滤，回车才发远端搜索。
@@ -478,10 +479,10 @@ Sinytra Connector 这类加载器桥单独放行：它内嵌 Fabric 客户端 AP
   Esc 回到推荐列表；推荐列表本身按 Esc 取消整个建站。
 - 搜索返回 0 条也留在结果页：标题说明没有匹配，继续输入新关键词回车即可
   重搜，按 Esc 回到推荐列表，而不是直接结束整个建站流程。
-- 搜索结果只包含支持服务端的整合包。上游 facet 是粗筛：实测带
-  `server_side:required|optional` 的查询仍会返回 `server_side=unsupported` 的
-  整合包（Sodium Plus 一类纯客户端包），因此命中项还会按响应体里的字段再筛
-  一遍——判定口径一处收敛，不额外发请求。
+- 搜索**不按服务端可跑性过滤**：`server_side` 误标严重，按它隐藏整合包会把
+  实际能开服的包挡在列表外。服务端适用性交给安装阶段——按成员的上游标注与
+  清单 `env` 跳过仅客户端文件，装完再读 jar 复核；被判定不能加载的条目由
+  入口列出，由用户决定停用或删除。
 - 详情与版本列表在同一屏：两者并行取回后一次性呈现，详情打完紧接着就是版本
   选择，不会先出简介再刷出版本列表。版本列表即使只有一个候选也照常提问，
   选中后还必须确认一次（默认「是」）才开始下载——整合包动辄几百 MB，不能让
@@ -496,6 +497,8 @@ Sinytra Connector 这类加载器桥单独放行：它内嵌 Fabric 客户端 AP
 | `mcsup server create <name> --variant modrinth` | 交互向导（`modrinth-modpack` 等价） |
 | `mcsup server create <name> --modpack <ID或slug>` | 直接指定整合包（隐含该变体；非交互可用） |
 | `mcsup server create <name> --modpack <ID> --version <版本ID或版本号>` | 固定版本，脚本可复现 |
+| `mcsup server create <name> --source curseforge` | 从 CurseForge 进入整合包交互向导 |
+| `mcsup server create <name> --source curseforge --modpack <项目ID>` | 直接指定 CurseForge 整合包（非交互可用） |
 
 非交互模式必须用 `--modpack` 指定项目；只用 `--variant modrinth` 且没有
 `--modpack` 会以用法错误退出，而不是静默挑一个包。
@@ -509,6 +512,22 @@ Sinytra Connector 这类加载器桥单独放行：它内嵌 Fabric 客户端 AP
 归档的最新正式版。版本列表里带服务端归档的版本会标记「服务端」并排在前面。
 客户端包里仅客户端模组可能被错误标记为 `server: required`，用服务端归档可
 避免启动崩溃。
+
+### CurseForge 整合包
+
+`--source curseforge` 把上述向导切到 CurseForge：搜索按 `classId=4471` 过滤，
+详情页链接指向 `curseforge.com/minecraft/modpacks/<slug>`。与 Modrinth 的两个
+结构差异决定了实现：
+
+- 归档是 `manifest.json` 而非 `modrinth.index.json`：它只列 `projectID` /
+  `fileID`，**没有下载地址与哈希**。安装时逐个回源换出文件名、下载地址与
+  sha1，再进入与 Modrinth 相同的统一下载流程；作者未授权分发时按文件 ID
+  换算官方 CDN（与 `mod` 安装同一套回退）。
+- 搜索与 Modrinth 口径一致：返回全部命中，不按服务端可跑性过滤。CurseForge
+  本身也没有 `server_side` 字段，服务端适用性同样交给安装时的成员判定与装完
+  的本地复核（读 jar）。
+- `--source` 只在本地创建时有效：远端整合包帧不携带来源，`--source` 与
+  `--origin` 同用 → 2。
 
 清单的 `env` 字段不是权威数据。安装时还会把 `mods/` 下 jar 的 sha1 批量
 反查 Modrinth（`POST /version_files` → `POST /projects`），取上游的项目级

@@ -1,3 +1,4 @@
+mod archive;
 mod calendar;
 pub mod curseforge;
 pub mod fabric;
@@ -6,6 +7,7 @@ pub mod http;
 pub mod java;
 pub mod leaf;
 pub mod mirror;
+pub mod modpack;
 pub mod modrinth;
 pub mod mojang;
 pub mod neoforge;

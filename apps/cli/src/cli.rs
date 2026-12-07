@@ -255,6 +255,12 @@ pub(crate) enum ServerAction {
             help = crate::meta::server_create_modpack_arg()
         )]
         modpack: Option<String>,
+        #[arg(
+            long = "source",
+            value_name = "SOURCE",
+            help = crate::meta::server_create_source_arg()
+        )]
+        source: Option<String>,
         #[arg(long, value_name = "ORIGIN", help = crate::meta::origin_target_arg())]
         origin: Option<String>,
     },

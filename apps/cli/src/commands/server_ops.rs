@@ -290,8 +290,10 @@ pub(crate) struct CreateArgs<'a> {
     pub(crate) workspace_name: Option<&'a str>,
     /// 与 `--workspace` 配合：要新建的工作区目录
     pub(crate) workspace_dir: Option<&'a Path>,
-    /// 整合包项目 ID / slug（`--modpack`，隐含 `--variant modrinth-modpack`）
+    /// 整合包项目 ID / slug（`--modpack`，隐含整合包流程）
     pub(crate) modpack: Option<&'a str>,
+    /// 整合包来源（`--source`，仅本地整合包创建使用）
+    pub(crate) source: Option<&'a str>,
 }
 
 /// 空选择器等价于「未指定工作区」
@@ -302,6 +304,19 @@ fn non_empty_selector(selector: String) -> Option<String> {
 /// `--variant` 是否指向整合包变体（含 `modrinth` 短名）
 pub(super) fn is_modpack_flag(raw: &str) -> bool {
     raw.eq_ignore_ascii_case("modrinth-modpack") || raw.eq_ignore_ascii_case("modrinth")
+}
+
+/// 远端整合包暂不携带来源，`--source` 只在本地创建时可用
+fn remote_source_unsupported(printer: Printer) -> anyhow::Error {
+    AppDiagnostic::usage(
+        crate::i18n::pick(
+            printer.lang(),
+            "--source 仅用于本地整合包创建，远端暂只支持 Modrinth".to_owned(),
+            "--source is only supported for local modpack creation; remotes still only support Modrinth".to_owned(),
+        ),
+        None,
+    )
+    .into()
 }
 
 /// `server create`：非交互走参数直通（缺必选参数 → 退出码 2），
@@ -321,6 +336,7 @@ pub(crate) async fn create(args: CreateArgs<'_>, printer: Printer) -> Result<()>
         workspace_name,
         workspace_dir,
         modpack,
+        source,
     } = args;
     let origin = origin
         .map(mcsup::port::Origin::parse)
@@ -339,6 +355,9 @@ pub(crate) async fn create(args: CreateArgs<'_>, printer: Printer) -> Result<()>
     if let Some(origin) = &origin
         && !origin.is_local()
     {
+        if source.is_some() {
+            return Err(remote_source_unsupported(printer));
+        }
         let workspace =
             super::server_remote::remote_workspace_for_origin(origin, workspace, printer)?;
         return super::server_remote::create_remote(
@@ -356,6 +375,9 @@ pub(crate) async fn create(args: CreateArgs<'_>, printer: Printer) -> Result<()>
         && let Some((target_origin, target_ws)) =
             super::server_remote::remote_create_target(workspace, workspace_name, workspace_dir)?
     {
+        if source.is_some() {
+            return Err(remote_source_unsupported(printer));
+        }
         return super::server_remote::create_remote(
             &target_origin,
             name,
@@ -388,7 +410,27 @@ pub(crate) async fn create(args: CreateArgs<'_>, printer: Printer) -> Result<()>
         )
         .into());
     }
-    let variant = modpack.is_some().then_some("modrinth-modpack").or(variant);
+    // `--source` 同样选定整合包流程，与非整合包的 `--variant` 互斥。
+    if let (Some(raw), Some(_source)) = (variant, source)
+        && !is_modpack_flag(raw)
+    {
+        return Err(AppDiagnostic::usage(
+            crate::i18n::pick(
+                printer.lang(),
+                "server create: --source 与 --variant 不能同时指定".to_owned(),
+                "server create: --source and --variant are mutually exclusive".to_owned(),
+            ),
+            Some(crate::i18n::pick(
+                printer.lang(),
+                format!("--source 已选定整合包流程，去掉 --variant {raw}"),
+                format!("--source already selects the modpack flow; drop --variant {raw}"),
+            )),
+        )
+        .into());
+    }
+    let variant = (modpack.is_some() || source.is_some())
+        .then_some("modrinth-modpack")
+        .or(variant);
 
     // 1. 用法闸（先于落库与联网，快速失败）
     if name.is_none() && !interactive {
@@ -460,7 +502,7 @@ pub(crate) async fn create(args: CreateArgs<'_>, printer: Printer) -> Result<()>
 
     // 4-6. 名称 / 变体 / 版本：给定即用，缺哪项补哪项
     let inputs = finish_create_inputs(
-        &local_reg, &available, name, variant, version, modpack, printer,
+        &local_reg, &available, name, variant, version, modpack, source, printer,
     )
     .await?;
     let CreateInputs {
@@ -572,6 +614,7 @@ struct CreateInputs {
     modpack: Option<super::modpack::PickedModpack>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn finish_create_inputs(
     local_reg: &ServerRegistry,
     available: &[ServerVariant],
@@ -579,6 +622,7 @@ async fn finish_create_inputs(
     variant: Option<ServerVariant>,
     version: Option<&str>,
     modpack: Option<&str>,
+    source: Option<&str>,
     printer: Printer,
 ) -> Result<CreateInputs> {
     let name = if let Some(name) = name {
@@ -600,7 +644,7 @@ async fn finish_create_inputs(
 
     // 整合包：MC 版本由清单声明，`pick_modpack` 先读清单再返回可落库的版本
     if bootstrap::is_modpack(&variant) {
-        let picked = super::modpack::pick_modpack(modpack, version, printer).await?;
+        let picked = super::modpack::pick_modpack(modpack, version, source, printer).await?;
         return Ok(CreateInputs {
             name,
             // 落库用清单加载器对应的变体（fabric / forge / ...），而不是
