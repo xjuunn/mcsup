@@ -97,15 +97,20 @@ pub(crate) fn available_variants() -> Result<Vec<ServerVariant>> {
 /// 排序口径（越不需要用户懂，越靠前）：
 ///
 /// 1. `vanilla`：不用选加载器
-/// 2. `modrinth-modpack`：加载器由整包决定，同样不用选
+/// 2. `modrinth-modpack` / `curseforge-modpack`：加载器由整包决定，同样不用选
 /// 3. 模组加载器（`fabric` / `forge` / `neoforge` / `quilt`）
 /// 4. 服务端分支与代理（`paper` / `purpur` / `folia` / `leaf` / `velocity` …）
 /// 5. 其余第三方变体保持注册顺序
 ///
 /// 这样整合包一眼可见，且位置有明确理由，而不是随手提到前面。
 pub(crate) fn available_with_modpack(mut available: Vec<ServerVariant>) -> Vec<ServerVariant> {
-    if !available.contains(&ServerVariant::ModrinthModpack) {
-        available.push(ServerVariant::ModrinthModpack);
+    for marker in [
+        ServerVariant::ModrinthModpack,
+        ServerVariant::CurseForgeModpack,
+    ] {
+        if !available.contains(&marker) {
+            available.push(marker);
+        }
     }
     sort_by_discovery_order(&mut available);
     available
@@ -115,7 +120,7 @@ pub(crate) fn available_with_modpack(mut available: Vec<ServerVariant>) -> Vec<S
 fn discovery_rank(variant: &ServerVariant) -> u8 {
     match variant {
         ServerVariant::Vanilla => 0,
-        ServerVariant::ModrinthModpack => 1,
+        ServerVariant::ModrinthModpack | ServerVariant::CurseForgeModpack => 1,
         ServerVariant::Fabric
         | ServerVariant::Forge
         | ServerVariant::NeoForge
@@ -147,6 +152,7 @@ fn sort_by_discovery_order(variants: &mut [ServerVariant]) {
 pub(crate) fn variant_label(variant: &ServerVariant) -> String {
     match variant {
         ServerVariant::ModrinthModpack => "modrinth".to_owned(),
+        ServerVariant::CurseForgeModpack => "curseforge".to_owned(),
         other => other.as_str().to_owned(),
     }
 }
@@ -160,7 +166,9 @@ pub(crate) fn variant_label(variant: &ServerVariant) -> String {
 pub(crate) fn variant_note(variant: &ServerVariant, lang: Lang) -> Option<String> {
     match variant {
         ServerVariant::Vanilla => Some(crate::i18n::pick(lang, "官方", "official")),
-        ServerVariant::ModrinthModpack => Some(crate::i18n::pick(lang, "整合包", "modpack")),
+        ServerVariant::ModrinthModpack | ServerVariant::CurseForgeModpack => {
+            Some(crate::i18n::pick(lang, "整合包", "modpack"))
+        }
         _ => None,
     }
 }
@@ -182,6 +190,17 @@ pub(crate) fn variant_from_label(
 /// 该变体是否由整合包承载（需要走整合包开服流程）
 pub(crate) fn is_modpack(variant: &ServerVariant) -> bool {
     mcsup::service::is_modpack_variant(variant)
+}
+
+/// 整合包变体对应的来源名；非整合包返回 `None`
+///
+/// 交互选中 `curseforge` 时没有 `--source`，需要从这里补出缺省来源。
+pub(crate) fn modpack_source(variant: &ServerVariant) -> Option<&'static str> {
+    match variant {
+        ServerVariant::ModrinthModpack => Some("modrinth"),
+        ServerVariant::CurseForgeModpack => Some("curseforge"),
+        _ => None,
+    }
 }
 
 /// 整合包开服服务
@@ -779,6 +798,7 @@ mod tests {
             vec![
                 ServerVariant::Vanilla,
                 ServerVariant::ModrinthModpack,
+                ServerVariant::CurseForgeModpack,
                 ServerVariant::Fabric,
                 ServerVariant::Paper,
             ]
@@ -814,6 +834,7 @@ mod tests {
             );
         }
         assert!(variant_label(&ServerVariant::ModrinthModpack).contains("modrinth"));
+        assert!(variant_label(&ServerVariant::CurseForgeModpack).contains("curseforge"));
     }
 
     /// 只有 vanilla 与 modrinth 带说明，其余保持清爽
@@ -828,11 +849,19 @@ mod tests {
             Some("整合包")
         );
         assert_eq!(
+            variant_note(&ServerVariant::CurseForgeModpack, Lang::Zh).as_deref(),
+            Some("整合包")
+        );
+        assert_eq!(
             variant_note(&ServerVariant::Vanilla, Lang::En).as_deref(),
             Some("official")
         );
         assert_eq!(
             variant_note(&ServerVariant::ModrinthModpack, Lang::En).as_deref(),
+            Some("modpack")
+        );
+        assert_eq!(
+            variant_note(&ServerVariant::CurseForgeModpack, Lang::En).as_deref(),
             Some("modpack")
         );
         for variant in [

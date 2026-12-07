@@ -25,7 +25,9 @@ use crate::progress::{InstallSession, TaskSpinner};
 use crate::prompts;
 
 use super::install::select_version;
-use super::server_ops::{is_modpack_flag, pick_variant, resolve_flag_variant};
+use super::server_ops::{
+    is_curseforge_modpack_flag, is_modpack_flag, pick_variant, resolve_flag_variant,
+};
 
 /// 显式 `--origin <remote>` 时确定远端工作区名
 ///
@@ -404,6 +406,17 @@ fn create_remote_modpack(
     printer: Printer,
 ) -> Result<()> {
     let lang = printer.lang();
+    if variant.is_some_and(is_curseforge_modpack_flag) {
+        return Err(AppDiagnostic::usage(
+            crate::i18n::pick(
+                lang,
+                "远端整合包暂只支持 Modrinth",
+                "remote modpacks currently only support Modrinth",
+            ),
+            None,
+        )
+        .into());
+    }
     if let Some(variant) = variant.filter(|raw| !is_modpack_flag(raw)) {
         return Err(AppDiagnostic::usage(
             crate::i18n::pick(

@@ -959,11 +959,15 @@ mod tests {
         let sources = default_jar_sources().expect("默认来源");
         let registered: Vec<ServerVariant> = sources.iter().map(|s| s.variant()).collect();
 
-        // 两个有意的例外：
+        // 有意的例外：
         // - `Unknown` 是历史数据兜底项，不是可安装变体
-        // - `ModrinthModpack` 由整合包来源承载（`default_modpack_sources`），
-        //   没有 `ServerJarSource`——加载器由清单决定，不由变体决定
-        let non_jar = [ServerVariant::Unknown, ServerVariant::ModrinthModpack];
+        // - 整合包变体由整合包来源承载（`default_modpack_sources`），没有
+        //   `ServerJarSource`——加载器由清单决定，不由变体决定
+        let non_jar = [
+            ServerVariant::Unknown,
+            ServerVariant::ModrinthModpack,
+            ServerVariant::CurseForgeModpack,
+        ];
         let mut missing: Vec<&str> = Vec::new();
         for variant in ServerVariant::builtin() {
             if !non_jar.contains(variant) && !registered.contains(variant) {
@@ -979,9 +983,10 @@ mod tests {
             "整合包变体没有对应来源，server create 会给出一个无法安装的选项"
         );
         assert!(
-            sources
-                .iter()
-                .all(|source| source.variant() != ServerVariant::ModrinthModpack),
+            sources.iter().all(|source| !matches!(
+                source.variant(),
+                ServerVariant::ModrinthModpack | ServerVariant::CurseForgeModpack
+            )),
             "整合包变体不应注册 JAR 来源"
         );
 

@@ -111,6 +111,12 @@ pub enum ServerVariant {
     /// 并把服务端侧文件落到各自目录。因此它没有 `ServerJarSource`，只有
     /// `port::ModpackSource`。
     ModrinthModpack,
+    /// `CurseForge` 整合包：由整合包清单决定加载器与游戏版本
+    ///
+    /// 与 [`Self::ModrinthModpack`] 同一形态：不是一种服务端软件，而是「按整合包
+    /// 布置服务端」的来源，安装时取回 zip、读 `manifest.json` 得到版本与加载器，
+    /// 再装对应 loader。它同样没有 `ServerJarSource`，只有 `port::ModpackSource`。
+    CurseForgeModpack,
     /// 外部目录链接（`server link`）进来的服务器，变体未知
     Unknown,
     /// 第三方自定义变体
@@ -141,6 +147,7 @@ impl ServerVariant {
             Self::SpongeVanilla => "spongevanilla",
             Self::Leaf => "leaf",
             Self::ModrinthModpack => "modrinth-modpack",
+            Self::CurseForgeModpack => "curseforge-modpack",
             Self::Unknown => "unknown",
             Self::Custom(id) => id.as_str(),
         }
@@ -223,6 +230,7 @@ impl ServerVariant {
             Self::SpongeVanilla,
             Self::Leaf,
             Self::ModrinthModpack,
+            Self::CurseForgeModpack,
             Self::Unknown,
         ]
     }
@@ -246,6 +254,7 @@ impl ServerVariant {
             Self::SpongeVanilla => "SpongeVanilla",
             Self::Leaf => "Leaf",
             Self::ModrinthModpack => "Modrinth Modpack",
+            Self::CurseForgeModpack => "CurseForge Modpack",
             Self::Unknown => "Unknown",
             Self::Custom(id) => id.as_str(),
         }
@@ -264,7 +273,7 @@ impl ServerVariant {
     #[must_use]
     pub fn content_loader(&self) -> Option<&str> {
         match self {
-            Self::Vanilla | Self::Unknown | Self::ModrinthModpack => None,
+            Self::Vanilla | Self::Unknown | Self::ModrinthModpack | Self::CurseForgeModpack => None,
             Self::Fabric => Some("fabric"),
             Self::Forge => Some("forge"),
             Self::NeoForge => Some("neoforge"),
@@ -295,6 +304,7 @@ impl ServerVariant {
             "spongevanilla" => Self::SpongeVanilla,
             "leaf" => Self::Leaf,
             "modrinth-modpack" => Self::ModrinthModpack,
+            "curseforge-modpack" => Self::CurseForgeModpack,
             "unknown" => Self::Unknown,
             _ => return None,
         })
@@ -368,6 +378,9 @@ mod tests {
         // 没有加载器：不能拿一个上游不认识的名字去查
         assert_eq!(ServerVariant::Vanilla.content_loader(), None);
         assert_eq!(ServerVariant::Unknown.content_loader(), None);
+        // 整合包的加载器由清单决定，变体本身不绑定加载器
+        assert_eq!(ServerVariant::ModrinthModpack.content_loader(), None);
+        assert_eq!(ServerVariant::CurseForgeModpack.content_loader(), None);
         // 第三方变体按自己的名字查
         let custom = ServerVariant::custom("my-loader").expect("custom");
         assert_eq!(custom.content_loader(), Some("my-loader"));

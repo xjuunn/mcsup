@@ -301,9 +301,22 @@ fn non_empty_selector(selector: String) -> Option<String> {
     (!selector.is_empty()).then_some(selector)
 }
 
-/// `--variant` 是否指向整合包变体（含 `modrinth` 短名）
+/// `--variant` 是否指向整合包变体（含 `modrinth` / `curseforge` 短名）
 pub(super) fn is_modpack_flag(raw: &str) -> bool {
-    raw.eq_ignore_ascii_case("modrinth-modpack") || raw.eq_ignore_ascii_case("modrinth")
+    matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "modrinth-modpack" | "modrinth" | "curseforge-modpack" | "curseforge"
+    )
+}
+
+/// `--variant` 是否指向 `CurseForge` 整合包（含 `curseforge` 短名）
+///
+/// 远端整合包协议不携带来源，目前只支持 Modrinth；入口据此提前拒绝。
+pub(super) fn is_curseforge_modpack_flag(raw: &str) -> bool {
+    matches!(
+        raw.to_ascii_lowercase().as_str(),
+        "curseforge-modpack" | "curseforge"
+    )
 }
 
 /// 远端整合包暂不携带来源，`--source` 只在本地创建时可用
@@ -428,9 +441,14 @@ pub(crate) async fn create(args: CreateArgs<'_>, printer: Printer) -> Result<()>
         )
         .into());
     }
-    let variant = (modpack.is_some() || source.is_some())
-        .then_some("modrinth-modpack")
-        .or(variant);
+    // 来源决定隐含的整合包标记；`--modpack` 未指定来源时默认 Modrinth
+    let implied = match source {
+        Some(source) if source.eq_ignore_ascii_case("curseforge") => Some("curseforge-modpack"),
+        Some(_) => Some("modrinth-modpack"),
+        None if modpack.is_some() => Some("modrinth-modpack"),
+        None => None,
+    };
+    let variant = implied.or(variant);
 
     // 1. 用法闸（先于落库与联网，快速失败）
     if name.is_none() && !interactive {
@@ -644,6 +662,8 @@ async fn finish_create_inputs(
 
     // 整合包：MC 版本由清单声明，`pick_modpack` 先读清单再返回可落库的版本
     if bootstrap::is_modpack(&variant) {
+        // 交互选中 `curseforge` 时没有 `--source`，从变体补出缺省来源
+        let source = source.or_else(|| bootstrap::modpack_source(&variant));
         let picked = super::modpack::pick_modpack(modpack, version, source, printer).await?;
         return Ok(CreateInputs {
             name,
@@ -731,10 +751,12 @@ pub(super) fn resolve_flag_variant(
     available: &[ServerVariant],
     lang: Lang,
 ) -> Result<ServerVariant> {
-    // 用户向的短名：`--variant modrinth` 等价于整合包变体。存储与展示仍用
-    // `modrinth-modpack`，别名只降低输入成本，不改变持久化口径。
+    // 用户向的短名：`--variant modrinth` / `--variant curseforge` 等价于对应
+    // 整合包变体。存储与展示仍用完整机器名，别名只降低输入成本，不改变持久化口径。
     let raw = if raw.eq_ignore_ascii_case("modrinth") {
         ServerVariant::ModrinthModpack.as_str()
+    } else if raw.eq_ignore_ascii_case("curseforge") {
+        ServerVariant::CurseForgeModpack.as_str()
     } else {
         raw
     };
@@ -1571,6 +1593,21 @@ mod tests {
         }
         // 未注册时别名同样走「暂未支持」，不静默失败
         assert!(resolve_flag_variant("modrinth", &[], Lang::Zh).is_err());
+    }
+
+    /// `--variant curseforge` 是 `CurseForge` 整合包的短名别名
+    #[test]
+    fn curseforge_alias_resolves_to_modpack_variant() {
+        let available = vec![ServerVariant::Vanilla, ServerVariant::CurseForgeModpack];
+        for raw in ["curseforge", "CURSEFORGE", "curseforge-modpack"] {
+            assert_eq!(
+                resolve_flag_variant(raw, &available, Lang::Zh).expect(raw),
+                ServerVariant::CurseForgeModpack
+            );
+        }
+        assert!(is_modpack_flag("curseforge"));
+        assert!(is_curseforge_modpack_flag("curseforge"));
+        assert!(!is_curseforge_modpack_flag("modrinth"));
     }
 
     /// 展示标签由 `bootstrap::variant_label` 统一给出，并能回映变体

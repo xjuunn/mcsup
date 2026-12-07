@@ -4,11 +4,12 @@
 
 - **动作总在名字前**：`mcsup server start <name>`、`mcsup server backup create <name>`。
 - **建站只有一个入口**：`server create`。整合包是它的一种变体
-  （`--variant modrinth-modpack`，短名 `--variant modrinth`，或 `--modpack <ID>`
-  隐含该变体；来源用 `--source modrinth|curseforge` 选择，缺省 Modrinth）：
+  （`--variant modrinth-modpack` / `curseforge-modpack`，短名
+  `--variant modrinth` / `curseforge`，或 `--modpack <ID>` 隐含该变体；来源用
+  `--source modrinth|curseforge` 选择，缺省 Modrinth）：
   选定变体后搜索整合包、展示详情、选版本，再按清单装加载器与 mod。
-  变体列表按「用户需要懂多少」排序：`vanilla` 与整合包在前，模组加载器其次，
-  服务端分支与代理在后。
+  变体列表按「用户需要懂多少」排序：`vanilla` 与两个整合包来源在前，模组加载器
+  其次，服务端分支与代理在后。
 - **凡属某个服务器的内容，挂在 `server` 下**：备份（`backup`）、Mod（`mod`）。
 - **服务属性统一 `server set`**：JVM 绑定、内存、自启等一律
   `mcsup server set <name> <key> <value>`，不为一类属性单开子命令；
@@ -52,7 +53,7 @@
   service / domain。
 - 提示行首符号统一：待答 `标签 > 输入`、已答 `> 标签 答案`，不用 inquire
   默认的 `?`；选择器只给名字看不出差别的候选补一句灰色说明（服务端类型里
-  `vanilla` 是「官方」、`modrinth` 是「整合包」），说明只影响渲染，不参与
+  `vanilla` 是「官方」、`modrinth` / `curseforge` 是「整合包」），说明只影响渲染，不参与
   过滤与提交值。
 - `workspace init` 无 `--dir` 且可交互时：目录三选项（数据目录 =
   `{data_dir}/mcsup/workspaces/<名称>`；当前目录；自定义目录，输入时校验、
@@ -495,17 +496,18 @@ Sinytra Connector 这类加载器桥单独放行：它内嵌 Fabric 客户端 AP
 | 用法 | 说明 |
 | --- | --- |
 | `mcsup server create <name> --variant modrinth` | 交互向导（`modrinth-modpack` 等价） |
+| `mcsup server create <name> --variant curseforge` | 交互向导（`curseforge-modpack` 等价） |
 | `mcsup server create <name> --modpack <ID或slug>` | 直接指定整合包（隐含该变体；非交互可用） |
 | `mcsup server create <name> --modpack <ID> --version <版本ID或版本号>` | 固定版本，脚本可复现 |
 | `mcsup server create <name> --source curseforge` | 从 CurseForge 进入整合包交互向导 |
 | `mcsup server create <name> --source curseforge --modpack <项目ID>` | 直接指定 CurseForge 整合包（非交互可用） |
 
-非交互模式必须用 `--modpack` 指定项目；只用 `--variant modrinth` 且没有
-`--modpack` 会以用法错误退出，而不是静默挑一个包。
+非交互模式必须用 `--modpack` 指定项目；只用 `--variant modrinth` /
+`--variant curseforge` 且没有 `--modpack` 会以用法错误退出，而不是静默挑一个包。
 
 注册表记录的是清单加载器对应的真实变体（`fabric` / `forge` / `neoforge` /
 `quilt` / `vanilla`），因此建站后 `server install` 能按变体找到核心来源；
-`modrinth-modpack` 只作为「走整合包流程」的入口标记。
+`modrinth-modpack` / `curseforge-modpack` 只作为「走整合包流程」的入口标记。
 
 同一版本同时提供客户端与服务端文件时，优先下载文件名带 `[server]` 的
 `.mrpack`；没有服务端归档才退回主文件。不指定版本时，默认跳过没有服务端
@@ -527,7 +529,8 @@ Sinytra Connector 这类加载器桥单独放行：它内嵌 Fabric 客户端 AP
   本身也没有 `server_side` 字段，服务端适用性同样交给安装时的成员判定与装完
   的本地复核（读 jar）。
 - `--source` 只在本地创建时有效：远端整合包帧不携带来源，`--source` 与
-  `--origin` 同用 → 2。
+  `--origin` 同用 → 2；`--variant curseforge` / `curseforge-modpack` 走远端
+  同样 → 2（远端暂只支持 Modrinth）。
 
 清单的 `env` 字段不是权威数据。安装时还会把 `mods/` 下 jar 的 sha1 批量
 反查 Modrinth（`POST /version_files` → `POST /projects`），取上游的项目级

@@ -1320,7 +1320,10 @@ fn first_https(downloads: &[String]) -> Result<Url, ModpackError> {
 /// 供装配层判断：某变体是否由整合包承载
 #[must_use]
 pub fn is_modpack_variant(variant: &ServerVariant) -> bool {
-    matches!(variant, ServerVariant::ModrinthModpack)
+    matches!(
+        variant,
+        ServerVariant::ModrinthModpack | ServerVariant::CurseForgeModpack
+    )
 }
 
 /// 从清单的加载器版本构造 `ServerJarSource` 的版本参数
@@ -1403,8 +1406,9 @@ mod tests {
     }
 
     #[test]
-    fn is_modpack_variant_matches_only_modrinth() {
+    fn is_modpack_variant_matches_both_sources() {
         assert!(is_modpack_variant(&ServerVariant::ModrinthModpack));
+        assert!(is_modpack_variant(&ServerVariant::CurseForgeModpack));
         assert!(!is_modpack_variant(&ServerVariant::Fabric));
     }
 
