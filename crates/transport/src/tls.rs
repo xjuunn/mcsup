@@ -22,13 +22,18 @@ static INSTALL: Once = Once::new();
 ///
 /// 进程内可能已有别处安装过（`provider` 的 HTTP 客户端）；这里只在没人安装时
 /// 安装，失败也不报错——已有 provider 就够用。
+#[allow(deprecated)]
 pub(crate) fn install_provider() {
     INSTALL.call_once(|| {
+        // rustls 0.23.48 起把 ring 的 `default_provider` 标记为 deprecated：
+        // ring 不含后量子算法。改用默认的 aws-lc-rs 需要 C 工具链，本项目
+        // 为免除此依赖继续用 ring，故在这里显式忽略该建议。
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
 
 /// 本进程的密码学后端
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     install_provider();
     CryptoProvider::get_default()

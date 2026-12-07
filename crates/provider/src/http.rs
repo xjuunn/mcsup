@@ -69,9 +69,13 @@ const USER_AGENT: &str = concat!("mcsup/", env!("CARGO_PKG_VERSION"));
 /// Cargo.toml 注释），provider 由本 crate 显式提供：进程内首次构造
 /// reqwest Client 前装一次；宿主已装过自己的 provider 时（try 语义）
 /// 尊重宿主选择，不覆盖。
+#[allow(deprecated)]
 pub(crate) fn install_crypto_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // rustls 0.23.48 起把 ring 的 `default_provider` 标记为 deprecated：
+        // ring 不含后量子算法。改用默认的 aws-lc-rs 需要 C 工具链，本 crate
+        // 为免除该依赖继续用 ring，故在这里显式忽略该建议。
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
