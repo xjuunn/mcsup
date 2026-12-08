@@ -34,8 +34,8 @@ use mcsup::domain::server::content::{ContentKind, UpdateDecision};
 use mcsup::domain::server::settings::SettingKey;
 use mcsup::port::CancellationToken;
 use mcsup::service::{
-    ApplyOptions, FixJava, InstallPlan, InstallSpec, ListOptions, ModEntry, ModFixPlan, ModList,
-    ModService, ServerSettingsService, UpdatePlan,
+    ApplyOptions, InstallPlan, InstallSpec, ListOptions, ModEntry, ModFixPlan, ModList, ModService,
+    ServerSettingsService, UpdatePlan,
 };
 use serde::Serialize;
 
@@ -595,8 +595,8 @@ async fn fix(
     }
 
     // 先切 Java：装不上 / 写不进属性时，mods 一个都别动，便于恢复
-    if let (Some(java), Some(choice)) = (&plan.java, java_choice) {
-        apply_java_choice(&name, java, choice, &mc, printer).await?;
+    if let Some(choice) = java_choice {
+        apply_java_choice(&name, choice, &mc, printer).await?;
     }
 
     let apply_spinner = TaskSpinner::new(
@@ -624,7 +624,6 @@ async fn fix(
 /// 先把 Java 准备好再动 mods：安装失败或写属性失败时文件保持原样，重试即可。
 async fn apply_java_choice(
     name: &str,
-    java: &FixJava,
     choice: JavaSelection,
     mc: &mcsup::bootstrap::Mcsup,
     printer: Printer,
@@ -644,16 +643,8 @@ async fn apply_java_choice(
     printer.print_outcome(
         &pick(
             printer.lang(),
-            format!(
-                "已将 {name} 的 Java 切换到 {}（触发文件：{}）",
-                choice.major,
-                java.files.join("、")
-            ),
-            format!(
-                "switched {name} to Java {} (triggered by: {})",
-                choice.major,
-                java.files.join(", ")
-            ),
+            format!("已将 {name} 的 Java 切换到 {}", choice.major),
+            format!("switched {name} to Java {}", choice.major),
         ),
         &(),
     )
@@ -822,29 +813,12 @@ fn report_fix_plan(
     if !actionable && plan.unresolved.is_empty() {
         return Ok(());
     }
-    if let (Some(java), Some(choice)) = (&plan.java, java_choice) {
-        let action = if choice.installed {
-            text(lang, "使用已安装版本", "use the installed runtime")
-        } else {
-            text(
-                lang,
-                "本机未安装，将自动下载安装",
-                "not installed locally; will download and install",
-            )
-        };
+    if let Some(choice) = java_choice {
         printer.print_outcome(
             &pick(
                 lang,
-                format!(
-                    "切换服务端 Java 到 {}（{action}）：以下文件需要更高 Java，切换后无需移除：{}",
-                    choice.major,
-                    java.files.join("、")
-                ),
-                format!(
-                    "switch server Java to {} ({action}): these files need a newer Java and will not be removed: {}",
-                    choice.major,
-                    java.files.join(", ")
-                ),
+                format!("切换服务端 Java 到 {}", choice.major),
+                format!("switch server Java to {}", choice.major),
             ),
             &(),
         )?;
