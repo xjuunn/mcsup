@@ -271,6 +271,8 @@ struct Verdict {
     gui_window_halt: bool,
     /// 字节码里最大的 class 文件版本对应的大版本（用于 Java 适配判定）
     java_compiled: Option<u32>,
+    /// 这个 jar 是加载器桥（Sinytra Connector 之类，桥出 Fabric）
+    bridge: bool,
 }
 
 /// 假检查器：按**文件名**给结论（暂存路径每次不同，不能按全路径匹配）
@@ -293,6 +295,7 @@ impl FakeInspector {
                         depends: Vec::new(),
                         gui_window_halt: false,
                         java_compiled: None,
+                        bridge: false,
                     })
                     .collect(),
             ),
@@ -341,6 +344,14 @@ impl FakeInspector {
         }
     }
 
+    /// 声明某个文件是加载器桥（Sinytra Connector：`bridges_to = Fabric`）
+    fn declare_bridge(&self, file: &str) {
+        let mut verdicts = self.verdicts.lock().expect("verdicts");
+        if let Some(verdict) = verdicts.iter_mut().find(|verdict| verdict.file == file) {
+            verdict.bridge = true;
+        }
+    }
+
     /// 同上，但指定这条依赖在哪一侧生效
     fn declare_dep_with_side(&self, file: &str, dep: &str, side: domain::mod_::DepSide) {
         let mut verdicts = self.verdicts.lock().expect("verdicts");
@@ -370,6 +381,9 @@ impl ModInspector for FakeInspector {
         capability.side = SideVerdict::declared(SideSupport::Required, verdict.side);
         capability.gui_window_halt = verdict.gui_window_halt;
         capability.java_compiled = verdict.java_compiled;
+        if verdict.bridge {
+            capability.bridges_to = Some(ModLoader::Fabric);
+        }
         for (dep, dep_side) in &verdict.depends {
             capability.depends.push(domain::mod_::ModDependency {
                 id: dep.clone(),
@@ -1054,6 +1068,55 @@ async fn plan_fix_skips_fabric_api_when_present() {
             .any(|item| item.missing == "fabric-api"),
         "已装 Fabric API 时不应再补：{plan:?}"
     );
+}
+
+/// 桥已装、但 Fabric API 缺：仍要补 Fabric API
+///
+/// 现场：SkyFactory 5 服务器上 Connector 已装（`bridged_loaders` 含 Fabric），
+/// 但 Fabric API 缺。此时不再需要装桥（`bridge_files` 为空），但 `mod fix`
+/// 仍必须补 Fabric API，否则启动照样 `HARD_DEP_NO_CANDIDATE` 崩溃。
+#[tokio::test]
+async fn plan_fix_installs_fabric_api_when_bridge_already_present() {
+    let harness = Harness::new_forge(
+        CommandLog::stopped(),
+        &[
+            ("Connector-1.0.0.jar", SideSupport::Required),
+            ("forgeconfigapiport.jar", SideSupport::Required),
+        ],
+        b"jar-bytes",
+    );
+    harness.inspector.declare_bridge("Connector-1.0.0.jar");
+    harness
+        .inspector
+        .declare_id("forgeconfigapiport.jar", "forgeconfigapiport");
+    harness.write("mods/Connector-1.0.0.jar", b"c");
+    harness.write("mods/forgeconfigapiport.jar", b"f");
+    harness.source.configure(|config| {
+        config.by_keyword = vec![(
+            "fabric-api".to_owned(),
+            vec![search_hit("fabric-api", false)],
+        )];
+        config.candidates = vec![candidate("v1")];
+    });
+    harness.add_resolved_for("fabric-api", &[("v1", "fabric-api-0.92.0+1.20.1.jar")]);
+
+    let plan = harness
+        .mods
+        .plan_fix("alpha", ContentKind::Mod)
+        .await
+        .expect("plan_fix");
+    // 桥已装，不再规划补桥
+    assert!(
+        !plan.installs.iter().any(|item| item.bridge),
+        "桥已装不应重复补：{plan:?}"
+    );
+    // 但 Fabric API 缺，必须补
+    let api = plan
+        .installs
+        .iter()
+        .find(|item| item.missing == "fabric-api")
+        .expect("桥已装时也应补 Fabric API");
+    assert_eq!(api.project_id, "fabric-api");
 }
 
 /// 仅 Java 大版本不符：不删文件，改为切换服务端 Java

@@ -1260,6 +1260,24 @@ impl ModService {
                 .await;
         }
 
+        // 目标 Forge / NeoForge 上的「纯 Fabric」mod 必须靠 Sinytra Connector
+        // 才能被加载。桥可能已经装了（`bridged_loaders` 含 Fabric），也可能要
+        // 这次补装；两种情况都往下走，别只在补桥时处理。
+        let connector_present = target.bridged_loaders.contains(&ModLoader::Fabric);
+        let fabric_only_files: Vec<String> = audit
+            .mods
+            .iter()
+            .filter(|report| {
+                !report.capability.loaders.is_empty()
+                    && report
+                        .capability
+                        .loaders
+                        .iter()
+                        .all(|loader| *loader == ModLoader::Fabric)
+            })
+            .map(|report| file_name_of(&report.capability.path))
+            .collect();
+
         // 缺加载器桥：这批 Fabric mod 唯一的问题是目标 Forge / NeoForge 服务端
         // 没有 Sinytra Connector。补桥而不是逐个移除——移除会把能跑的内容删光。
         let bridge_files: Vec<String> = audit
@@ -1268,6 +1286,7 @@ impl ModService {
             .filter(|report| report.capability.needs_bridge(&target))
             .map(|report| file_name_of(&report.capability.path))
             .collect();
+        let mut bridge_available = connector_present;
         if !bridge_files.is_empty() {
             // 桥自身没有 modid（无模组元数据），不能走按 modid 检索；
             // 按项目名 `connector` 检索，只收 slug 精确等于它的那一个
@@ -1276,7 +1295,7 @@ impl ModService {
                 .await?
                 .into_iter()
                 .find(|hit| hit.slug.as_deref() == Some("connector"));
-            let connector_found = if let Some(hit) = connector {
+            if let Some(hit) = connector {
                 installs.push(FixInstall {
                     needed_by: bridge_files.join("、"),
                     missing: ModLoader::Fabric.as_str().to_owned(),
@@ -1287,46 +1306,49 @@ impl ModService {
                     bridge: true,
                     version_id: None,
                 });
-                true
+                bridge_available = true;
             } else {
                 unresolved.push("sinytra-connector".to_owned());
-                false
-            };
+            }
+        }
 
-            // 桥只负责「让 Fabric mod 被 Forge 加载」；Connector 本身与这些
-            // Fabric mod 都要 Fabric API。缺了 Fabric API，Fabric 解析会以
-            // `HARD_DEP_NO_CANDIDATE` 直接中止（实测 SkyFactory 5 的
-            // ForgeConfigAPIPort-Fabric 就是这样崩的）。Fabric API 只有
-            // Fabric 版本，按服务端 Forge 条件搜不到，必须按 Fabric 条件补。
-            let fabric_api_present = audit.mods.iter().any(|report| {
-                report
-                    .capability
-                    .provided_ids()
-                    .iter()
-                    .any(|id| id.eq_ignore_ascii_case("fabric-api"))
-            });
-            if connector_found
-                && !fabric_api_present
-                && !installs
-                    .iter()
-                    .any(|item| item.missing.eq_ignore_ascii_case("fabric-api"))
+        // 桥只负责「让 Fabric mod 被 Forge 加载」；Connector 本身与这些 Fabric
+        // mod 都要 Fabric API。缺了 Fabric API，Fabric 解析会以
+        // `HARD_DEP_NO_CANDIDATE` 直接中止（实测 SkyFactory 5 的
+        // ForgeConfigAPIPort-Fabric 就是这样崩的）。Fabric API 只有 Fabric
+        // 版本，按服务端 Forge 条件搜不到，必须按 Fabric 条件补。
+        //
+        // 「桥已装、Fabric API 缺」也要补：此时 `bridge_files` 为空（不需要再装
+        // 桥），但仍要补 Fabric API，否则已建好的服务器跑 `mod fix` 也修不好。
+        let fabric_api_present = audit.mods.iter().any(|report| {
+            report
+                .capability
+                .provided_ids()
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case("fabric-api"))
+        });
+        if bridge_available
+            && !fabric_only_files.is_empty()
+            && !fabric_api_present
+            && !installs
+                .iter()
+                .any(|item| item.missing.eq_ignore_ascii_case("fabric-api"))
+        {
+            match self
+                .resolve_bridged_dependency("fabric-api", &server)
+                .await?
             {
-                match self
-                    .resolve_bridged_dependency("fabric-api", &server)
-                    .await?
-                {
-                    Some(candidate) => installs.push(FixInstall {
-                        needed_by: bridge_files.join("、"),
-                        missing: "fabric-api".to_owned(),
-                        source: candidate.source,
-                        project_id: candidate.project_id,
-                        title: candidate.title,
-                        client_only: candidate.client_only,
-                        bridge: false,
-                        version_id: candidate.version_id,
-                    }),
-                    None => unresolved.push("fabric-api".to_owned()),
-                }
+                Some(candidate) => installs.push(FixInstall {
+                    needed_by: fabric_only_files.join("、"),
+                    missing: "fabric-api".to_owned(),
+                    source: candidate.source,
+                    project_id: candidate.project_id,
+                    title: candidate.title,
+                    client_only: candidate.client_only,
+                    bridge: false,
+                    version_id: candidate.version_id,
+                }),
+                None => unresolved.push("fabric-api".to_owned()),
             }
         }
 
