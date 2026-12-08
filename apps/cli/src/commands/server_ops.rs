@@ -643,28 +643,31 @@ async fn finish_create_inputs(
     source: Option<&str>,
     printer: Printer,
 ) -> Result<CreateInputs> {
-    let name = if let Some(name) = name {
-        name.to_owned()
-    } else {
-        prompts::step(
-            printer,
-            1,
-            3,
-            &crate::i18n::pick(printer.lang(), "服务器名称", "server name"),
-        );
-        prompt_unique_name(local_reg, printer)?
-    };
-
+    // 1. 先选服务端类型：类型决定下一步是「整合包版本」还是「服务端版本」，
+    //    也决定默认服务器名能否取自整合包
     let variant = match variant {
         Some(variant) => variant,
-        None => pick_variant(available, printer)?,
+        None => pick_variant(available, 1, printer)?,
     };
 
-    // 整合包：MC 版本由清单声明，`pick_modpack` 先读清单再返回可落库的版本
+    // 2. 版本 / 整合包：整合包的 MC 版本由清单声明，`pick_modpack` 先读清单
+    //    再返回可落库的版本
     if bootstrap::is_modpack(&variant) {
         // 交互选中 `curseforge` 时没有 `--source`，从变体补出缺省来源
         let source = source.or_else(|| bootstrap::modpack_source(&variant));
+        // 交互时给这一步一个序号；非交互由 `pick_modpack` 按 `--modpack` 直取
+        if printer.is_interactive() {
+            prompts::step(
+                printer,
+                2,
+                3,
+                &crate::i18n::pick(printer.lang(), "整合包版本", "modpack version"),
+            );
+        }
         let picked = super::modpack::pick_modpack(modpack, version, source, printer).await?;
+        // 3. 名称最后：默认取「整合包标题 + 版本号」，用户可改
+        let default_name = default_server_name(&picked.title, &picked.version_number);
+        let name = resolve_create_name(name, &default_name, local_reg, printer)?;
         return Ok(CreateInputs {
             name,
             // 落库用清单加载器对应的变体（fabric / forge / ...），而不是
@@ -682,12 +685,15 @@ async fn finish_create_inputs(
     } else {
         prompts::step(
             printer,
-            3,
+            2,
             3,
             &crate::i18n::pick(printer.lang(), "服务端版本", "server version"),
         );
         pick_version(source.as_ref(), &variant, printer).await?
     };
+
+    // 3. 名称最后（无整合包时默认仍是 `server`）
+    let name = resolve_create_name(name, "server", local_reg, printer)?;
     Ok(CreateInputs {
         name,
         variant,
@@ -695,6 +701,35 @@ async fn finish_create_inputs(
         source: Some(source),
         modpack: None,
     })
+}
+
+/// 第 3 步：服务器名称。给定即用；缺省时按 `default` 交互输入并查重
+fn resolve_create_name(
+    name: Option<&str>,
+    default: &str,
+    local_reg: &ServerRegistry,
+    printer: Printer,
+) -> Result<String> {
+    let Some(name) = name else {
+        prompts::step(
+            printer,
+            3,
+            3,
+            &crate::i18n::pick(printer.lang(), "服务器名称", "server name"),
+        );
+        return prompt_unique_name(local_reg, default, printer);
+    };
+    Ok(name.to_owned())
+}
+
+/// 从整合包推导默认服务器名：标题 + 版本号，收敛成合法名称
+fn default_server_name(title: &str, version: &str) -> String {
+    let version = version.trim();
+    if version.is_empty() {
+        prompts::sanitize_name(title)
+    } else {
+        prompts::sanitize_name(&format!("{title}-{version}"))
+    }
 }
 
 /// `server create` 的结果输出：human 一行 + 后续提示，JSON 单个对象
@@ -815,13 +850,19 @@ fn default_variant(available: &[ServerVariant], lang: Lang) -> Result<ServerVari
 }
 
 /// 交互变体选择：仅列可用；单可用项免提问（不打步骤回显）
-pub(super) fn pick_variant(available: &[ServerVariant], printer: Printer) -> Result<ServerVariant> {
+///
+/// `step` 由调用方给出：本地创建把类型放在第 1 步，远端创建放在第 2 步。
+pub(super) fn pick_variant(
+    available: &[ServerVariant],
+    step: usize,
+    printer: Printer,
+) -> Result<ServerVariant> {
     if let [only] = available {
         return Ok(only.clone());
     }
     let lang = printer.lang();
     let title = crate::i18n::pick(lang, "服务端类型", "server type");
-    prompts::step(printer, 2, 3, &title);
+    prompts::step(printer, step, 3, &title);
     // 标签由 `bootstrap::variant_label` 统一给出，候选与变体一一对应；说明
     // 只影响渲染，不参与过滤与提交值
     let choices: Vec<prompts::ScopedChoice> = available
@@ -852,12 +893,18 @@ pub(super) fn pick_variant(available: &[ServerVariant], printer: Printer) -> Res
 /// 只查本地注册表：这格是交互预检，候选列表与提示必须立刻出现，不能为一台
 /// 离线远端付建连等待。远端 / 全局重名由登记阶段（`ServerRegistry::create`）
 /// 兜底——那里才是名称唯一性的判定点。
-fn prompt_unique_name(local_reg: &ServerRegistry, printer: Printer) -> Result<String> {
+///
+/// `default` 是回车时采用的候选（整合包流程传整合包标题 + 版本号）。
+fn prompt_unique_name(
+    local_reg: &ServerRegistry,
+    default: &str,
+    printer: Printer,
+) -> Result<String> {
     loop {
         let candidate = prompts::input_name(
             printer.lang(),
             &crate::i18n::pick(printer.lang(), "服务器名称", "server name"),
-            "server",
+            default,
         )?;
         match local_reg.get(&candidate) {
             Err(ServerRegistryError::NotFound(_)) => return Ok(candidate),
@@ -1466,6 +1513,21 @@ fn report_removed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcsup::domain::server::meta::ServerName;
+
+    /// 整合包默认名：标题 + 版本号，收敛为合法名称；版本为空时只用标题
+    #[test]
+    fn default_server_name_uses_title_and_version() {
+        assert_eq!(
+            default_server_name("Better MC [FORGE] BMC4", "v63 HF"),
+            "Better-MC-FORGE-BMC4-v63-HF"
+        );
+        assert_eq!(default_server_name("RLCraft", ""), "RLCraft");
+        // 全非法标题退回 server
+        assert_eq!(default_server_name("[]", ""), "server");
+        // 结果必然能通过 domain 名称校验
+        assert!(ServerName::parse(&default_server_name("Prominence™ II", "2.0")).is_ok());
+    }
 
     /// 新建工作区目录：显式目录优先；`--workspace` 是路径时按路径；
     /// 否则落在数据目录下的 workspaces/<名称>

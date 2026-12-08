@@ -185,7 +185,7 @@ pub(super) fn create_remote(
         }
         None if interactive => {
             let available = remote_variants(member, printer)?;
-            pick_variant(&available, printer)?
+            pick_variant(&available, 2, printer)?
         }
         None => {
             return Err(AppDiagnostic::usage(

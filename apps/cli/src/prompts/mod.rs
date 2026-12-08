@@ -368,6 +368,48 @@ pub(crate) fn validate_name(lang: Lang, input: &str) -> Validation {
     }
 }
 
+/// 把任意文本收敛成合法的服务器 / 工作区名（`[A-Za-z0-9_-]`，≤64 字节）
+///
+/// 用于从整合包标题 + 版本号推导默认服务器名：非法字符折叠为单个 `-`，
+/// 去掉首尾的 `-`，超长截断到 64 字节。结果为空时退回 `server`。
+#[must_use]
+pub(crate) fn sanitize_name(raw: &str) -> String {
+    const MAX: usize = 64;
+    let mut out = String::with_capacity(raw.len());
+    let mut last_dash = false;
+    for ch in raw.chars() {
+        let mapped = if ch.is_ascii_alphanumeric() || ch == '_' {
+            ch
+        } else {
+            '-'
+        };
+        if mapped == '-' {
+            // 连续的非法字符只留一个 `-`；开头的 `-` 直接丢弃
+            if last_dash || out.is_empty() {
+                continue;
+            }
+            last_dash = true;
+        } else {
+            last_dash = false;
+        }
+        out.push(mapped);
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.len() > MAX {
+        out.truncate(MAX);
+        while out.ends_with('-') {
+            out.pop();
+        }
+    }
+    if out.is_empty() {
+        "server".to_owned()
+    } else {
+        out
+    }
+}
+
 /// 远端名输入：回车取默认值，非法即时重输
 ///
 /// 与工作区 / 服务器名不同，远端名允许 `.`，且禁用 `all` / `local` / `remote`
@@ -741,6 +783,32 @@ mod tests {
             default_name_for_dir(Path::new("relative-name")).as_deref(),
             Some("relative-name")
         );
+    }
+
+    #[test]
+    fn sanitize_name_folds_invalid_chars_and_truncates() {
+        // 空格、方括号、冒号等非法字符折叠成单个 `-`
+        assert_eq!(
+            sanitize_name("Better MC [FORGE] BMC4-v63 HF"),
+            "Better-MC-FORGE-BMC4-v63-HF"
+        );
+        // 非 ASCII（商标符号）同样折叠
+        assert_eq!(
+            sanitize_name("Prominence™ II: Hasturian Era"),
+            "Prominence-II-Hasturian-Era"
+        );
+        // 下划线保留，首尾与连续的 `-` 去掉
+        assert_eq!(sanitize_name("__a__"), "__a__");
+        assert_eq!(sanitize_name("  --x--  "), "x");
+        // 空 / 全非法 → 退回 server
+        assert_eq!(sanitize_name("   "), "server");
+        assert_eq!(sanitize_name("[]"), "server");
+        // 超长截断到不超过 64 字节，且不留尾部 `-`
+        let long = sanitize_name(&"a ".repeat(80));
+        assert!(long.len() <= 64, "{long}");
+        assert!(!long.ends_with('-'));
+        // 结果必然能通过 domain 名称校验
+        assert!(matches!(validate_name(Lang::Zh, &long), Validation::Valid));
     }
 
     #[test]
