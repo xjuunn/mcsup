@@ -722,14 +722,43 @@ fn resolve_create_name(
     Ok(name.to_owned())
 }
 
-/// 从整合包推导默认服务器名：标题 + 版本号，收敛成合法名称
+/// 从整合包推导默认服务器名：标题 + 简洁版本，收敛成合法名称
 fn default_server_name(title: &str, version: &str) -> String {
-    let version = version.trim();
-    if version.is_empty() {
-        prompts::sanitize_name(title)
-    } else {
-        prompts::sanitize_name(&format!("{title}-{version}"))
+    let base = prompts::sanitize_name(title);
+    match short_version(version) {
+        Some(token) => {
+            let token = prompts::sanitize_name(token);
+            // 版本片段与标题相同或不可用时，不重复拼接
+            if token == base || token == "server" {
+                base
+            } else {
+                prompts::sanitize_name(&format!("{base}-{token}"))
+            }
+        }
+        None => base,
     }
+}
+
+/// 从整合包版本串里取一个简洁版本（如 `v2.9.3`）
+///
+/// `CurseForge` 的 `version_number` 是文件名（`RLCraft 1.12.2 - Release
+/// v2.9.3.zip`），整段拼进服务器名会带上 `.zip` 与冗长描述。这里去掉归档
+/// 后缀，取最后一个含数字的空白分隔片段，得到可读版本；取不到时返回 `None`
+/// （调用方只用标题）。
+fn short_version(version: &str) -> Option<&str> {
+    let trimmed = version.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let end = [".zip", ".jar", ".mrpack", ".rar", ".7z"]
+        .iter()
+        .find_map(|ext| lower.strip_suffix(ext).map(str::len))
+        .unwrap_or(trimmed.len());
+    trimmed[..end]
+        .split_whitespace()
+        .rev()
+        .find(|token| token.chars().any(|c| c.is_ascii_digit()))
 }
 
 /// `server create` 的结果输出：human 一行 + 后续提示，JSON 单个对象
@@ -1515,15 +1544,28 @@ mod tests {
     use super::*;
     use mcsup::domain::server::meta::ServerName;
 
-    /// 整合包默认名：标题 + 版本号，收敛为合法名称；版本为空时只用标题
+    /// 整合包默认名：标题 + 简洁版本，收敛为合法名称
     #[test]
-    fn default_server_name_uses_title_and_version() {
+    fn default_server_name_uses_title_and_short_version() {
+        // CurseForge 的 version_number 是文件名：去 .zip、取最后一段带数字的版本，
+        // 不重复标题
         assert_eq!(
-            default_server_name("Better MC [FORGE] BMC4", "v63 HF"),
-            "Better-MC-FORGE-BMC4-v63-HF"
+            default_server_name("RLCraft", "RLCraft 1.12.2 - Release v2.9.3.zip"),
+            "RLCraft-v2-9-3"
         );
+        assert_eq!(
+            default_server_name("Better MC [FORGE] BMC4", "BMC4 [FORGE] 1.20.1 v63 HF.zip"),
+            "Better-MC-FORGE-BMC4-v63"
+        );
+        // Modrinth 的干净版本号原样保留
+        assert_eq!(
+            default_server_name("Fabulously Optimized", "14.1.1"),
+            "Fabulously-Optimized-14-1-1"
+        );
+        // 版本为空 / 无数字片段 → 只用标题
         assert_eq!(default_server_name("RLCraft", ""), "RLCraft");
-        // 全非法标题退回 server
+        assert_eq!(default_server_name("RLCraft", "Release"), "RLCraft");
+        // 全非法标题 → server
         assert_eq!(default_server_name("[]", ""), "server");
         // 结果必然能通过 domain 名称校验
         assert!(ServerName::parse(&default_server_name("Prominence™ II", "2.0")).is_ok());
