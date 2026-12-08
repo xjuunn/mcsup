@@ -172,6 +172,13 @@ pub(crate) fn is_side_predicate_name(name: &str) -> bool {
             | "getdist"
             | "getphysicalside"
             | "getlogicalside"
+            // 1.12.2 Forge 的客/服判断：`FMLCommonHandler.instance().getSide()` /
+            // `getEffectiveSide()`。实测 Mekanism 的 `GasRegistry.register` 在
+            // 入口初始化链里用 `getEffectiveSide()` 包住 `Minecraft` 引用，不认
+            // 它就会把服务端可用的 Mekanism 误判成仅客户端并停用，连带依赖它的
+            // `mekanismgenerators` 起不来。
+            | "getside"
+            | "geteffectiveside"
     )
 }
 
@@ -425,6 +432,15 @@ mod tests {
         assert!(is_guard_call(
             "com/mt1006/nbt_ac/NBTacForge",
             "isDedicatedServer"
+        ));
+        // 1.12.2：FMLCommonHandler.instance().getEffectiveSide() / getSide()
+        assert!(is_guard_call(
+            "net/minecraftforge/fml/common/FMLCommonHandler",
+            "getEffectiveSide"
+        ));
+        assert!(is_guard_call(
+            "net/minecraftforge/fml/common/FMLCommonHandler",
+            "getSide"
         ));
         // 客户端类自己的方法不是 guard：那本身就是要检出的证据
         assert!(!is_guard_call(

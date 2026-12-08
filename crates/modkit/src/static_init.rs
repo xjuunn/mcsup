@@ -437,6 +437,40 @@ mod tests {
         assert!(find(&classes).is_none());
     }
 
+    /// 1.12.2 的 `FMLCommonHandler.instance().getEffectiveSide()` 也是 dist 判断
+    ///
+    /// 现场：Mekanism 的 `GasRegistry.register` 在入口初始化链里用它包住
+    /// `Minecraft` 引用。旧逻辑不认这个判断，把服务端可用的 Mekanism 误判成
+    /// 仅客户端并停用，连带依赖它的 `mekanismgenerators` 起不来。
+    #[test]
+    fn legacy_fml_side_guard_prevents_flagging() {
+        let classes = vec![
+            class(
+                "mekanism/common/Mekanism",
+                true,
+                vec![method(
+                    "<clinit>",
+                    &[],
+                    &[("mekanism/api/gas/GasRegistry", "register", "()V")],
+                )],
+            ),
+            class(
+                "mekanism/api/gas/GasRegistry",
+                false,
+                vec![method(
+                    "register",
+                    &["net/minecraft/client/Minecraft"],
+                    &[(
+                        "net/minecraftforge/fml/common/FMLCommonHandler",
+                        "getEffectiveSide",
+                        "()Lnet/minecraftforge/fml/relauncher/Side;",
+                    )],
+                )],
+            ),
+        ];
+        assert!(find(&classes).is_none());
+    }
+
     /// 包装在平台工具类里的 dist 判断同样放弃升级
     ///
     /// 现场：Kiwi 的 `Kiwi.<init>` 用 `Platform.isPhysicalClient()` 分支包住
