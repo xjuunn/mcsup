@@ -973,6 +973,89 @@ async fn plan_fix_installs_connector_bridge_instead_of_removing_fabric_mods() {
     assert!(bridge.needed_by.contains("numismatic.jar"), "{plan:?}");
 }
 
+/// 桥需要 Fabric API：Connector 与它桥接的 Fabric mod 都要 Fabric API，缺了
+/// Fabric 解析会以 `HARD_DEP_NO_CANDIDATE` 中止（SkyFactory 5 的
+/// `ForgeConfigAPIPort-Fabric` 就是这样崩的）。补桥时必须一并补 Fabric API，
+/// 且按 Fabric 条件选版本（Forge 条件搜不到 Fabric 专用项目）。
+#[tokio::test]
+async fn plan_fix_installs_fabric_api_alongside_the_bridge() {
+    let harness = Harness::new_forge(
+        CommandLog::stopped(),
+        &[("numismatic.jar", SideSupport::Required)],
+        b"jar-bytes",
+    );
+    harness.write("mods/numismatic.jar", b"m");
+    harness.source.configure(|config| {
+        config.search_pool = vec![search_hit("connector", false)];
+        // `fabric-api` 只有在按该关键词检索时才返回（模拟上游按词命中）
+        config.by_keyword = vec![(
+            "fabric-api".to_owned(),
+            vec![search_hit("fabric-api", false)],
+        )];
+        config.candidates = vec![candidate("v1")];
+    });
+    harness.set_resolved_for("connector", &[("v1", "Connector-1.0.0.jar")]);
+    harness.add_resolved_for("fabric-api", &[("v1", "fabric-api-0.92.0+1.20.1.jar")]);
+
+    let plan = harness
+        .mods
+        .plan_fix("alpha", ContentKind::Mod)
+        .await
+        .expect("plan_fix");
+    assert!(plan.removals.is_empty(), "{plan:?}");
+    assert!(
+        plan.installs
+            .iter()
+            .any(|item| item.bridge && item.missing == "fabric"),
+        "缺桥补装：{plan:?}"
+    );
+    let api = plan
+        .installs
+        .iter()
+        .find(|item| item.missing == "fabric-api")
+        .expect("应同时补装 Fabric API");
+    assert_eq!(api.project_id, "fabric-api");
+    assert_eq!(api.version_id.as_deref(), Some("v1"));
+    assert!(!api.bridge, "Fabric API 走 modid 校验，不是桥本身");
+}
+
+/// 已装 Fabric API 时不再重复补装
+#[tokio::test]
+async fn plan_fix_skips_fabric_api_when_present() {
+    let harness = Harness::new_forge(
+        CommandLog::stopped(),
+        &[
+            ("numismatic.jar", SideSupport::Required),
+            ("fabric-api.jar", SideSupport::Required),
+        ],
+        b"jar-bytes",
+    );
+    harness.inspector.declare_id("fabric-api.jar", "fabric-api");
+    harness.write("mods/numismatic.jar", b"m");
+    harness.write("mods/fabric-api.jar", b"f");
+    harness.source.configure(|config| {
+        config.search_pool = vec![search_hit("connector", false)];
+        config.by_keyword = vec![(
+            "fabric-api".to_owned(),
+            vec![search_hit("fabric-api", false)],
+        )];
+    });
+    harness.set_resolved_for("connector", &[("v1", "Connector-1.0.0.jar")]);
+
+    let plan = harness
+        .mods
+        .plan_fix("alpha", ContentKind::Mod)
+        .await
+        .expect("plan_fix");
+    assert!(
+        !plan
+            .installs
+            .iter()
+            .any(|item| item.missing == "fabric-api"),
+        "已装 Fabric API 时不应再补：{plan:?}"
+    );
+}
+
 /// 仅 Java 大版本不符：不删文件，改为切换服务端 Java
 ///
 /// 现场：服务端是 1.21.1（推算 Java 21），mod 字节码需要 Java 26。删掉 mod

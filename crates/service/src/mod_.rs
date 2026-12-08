@@ -1276,8 +1276,8 @@ impl ModService {
                 .await?
                 .into_iter()
                 .find(|hit| hit.slug.as_deref() == Some("connector"));
-            match connector {
-                Some(hit) => installs.push(FixInstall {
+            let connector_found = if let Some(hit) = connector {
+                installs.push(FixInstall {
                     needed_by: bridge_files.join("、"),
                     missing: ModLoader::Fabric.as_str().to_owned(),
                     source: hit.source.to_owned(),
@@ -1286,8 +1286,47 @@ impl ModService {
                     client_only: hit.client_only,
                     bridge: true,
                     version_id: None,
-                }),
-                None => unresolved.push("sinytra-connector".to_owned()),
+                });
+                true
+            } else {
+                unresolved.push("sinytra-connector".to_owned());
+                false
+            };
+
+            // 桥只负责「让 Fabric mod 被 Forge 加载」；Connector 本身与这些
+            // Fabric mod 都要 Fabric API。缺了 Fabric API，Fabric 解析会以
+            // `HARD_DEP_NO_CANDIDATE` 直接中止（实测 SkyFactory 5 的
+            // ForgeConfigAPIPort-Fabric 就是这样崩的）。Fabric API 只有
+            // Fabric 版本，按服务端 Forge 条件搜不到，必须按 Fabric 条件补。
+            let fabric_api_present = audit.mods.iter().any(|report| {
+                report
+                    .capability
+                    .provided_ids()
+                    .iter()
+                    .any(|id| id.eq_ignore_ascii_case("fabric-api"))
+            });
+            if connector_found
+                && !fabric_api_present
+                && !installs
+                    .iter()
+                    .any(|item| item.missing.eq_ignore_ascii_case("fabric-api"))
+            {
+                match self
+                    .resolve_bridged_dependency("fabric-api", &server)
+                    .await?
+                {
+                    Some(candidate) => installs.push(FixInstall {
+                        needed_by: bridge_files.join("、"),
+                        missing: "fabric-api".to_owned(),
+                        source: candidate.source,
+                        project_id: candidate.project_id,
+                        title: candidate.title,
+                        client_only: candidate.client_only,
+                        bridge: false,
+                        version_id: candidate.version_id,
+                    }),
+                    None => unresolved.push("fabric-api".to_owned()),
+                }
             }
         }
 
@@ -1596,6 +1635,65 @@ impl ModService {
                 })
                 .collect(),
         ))
+    }
+
+    /// 为「桥接进 `Forge` / `NeoForge` 的 Fabric 依赖」选一个可安装版本
+    ///
+    /// 这类依赖（典型是 `fabric-api`）只有 Fabric 版本，按服务端 Forge 条件检索
+    /// 会被加载器过滤掉。这里按 Fabric 条件重新检索并挑该 MC 版本的版本，返回
+    /// 带精确 `version_id` 的候选：精确版本让后续安装跳过按服务端条件重挑，
+    /// 否则 Forge 条件又会把 Fabric 版本筛空。
+    async fn resolve_bridged_dependency(
+        &self,
+        modid: &str,
+        server: &RegisteredServer,
+    ) -> Result<Option<FixCandidate>, ModError> {
+        let mc = server.meta.version.as_str();
+        let request = request_for(ContentKind::Mod, &ServerVariant::Fabric, mc);
+        let mut best: Option<(u8, String, ContentProject, String)> = None;
+        for source in self.content.source_names() {
+            let mut query = ContentQuery::new().keyword(modid).page(0, 5);
+            query.kinds = vec![ContentKind::Mod];
+            query.loaders = vec![ModLoader::Fabric.as_str().to_owned()];
+            query.game_versions = vec![mc.to_owned()];
+            query.server_usable_only = false;
+            let Ok(found) = self.content.search(Some(source), &query).await else {
+                continue;
+            };
+            for hit in found.hits {
+                // 只认本体：slug 或 id 精确等于 modid，避免把名字相近的附加组件
+                // 当成 Fabric API 本身
+                let exact =
+                    hit.slug.as_deref() == Some(modid) || hit.id.eq_ignore_ascii_case(modid);
+                if !exact {
+                    continue;
+                }
+                let Some(rank) = provider_hit_rank(&hit, modid) else {
+                    continue;
+                };
+                let Ok(candidates) = self
+                    .content
+                    .candidates(Some(source), &hit.id, &request)
+                    .await
+                else {
+                    continue;
+                };
+                if let Some(candidate) = candidates.into_iter().next()
+                    && best
+                        .as_ref()
+                        .is_none_or(|(best_rank, ..)| rank < *best_rank)
+                {
+                    best = Some((rank, source.to_owned(), hit, candidate.version_id));
+                }
+            }
+        }
+        Ok(best.map(|(_, source, hit, version_id)| FixCandidate {
+            source,
+            project_id: hit.id,
+            title: hit.title,
+            client_only: hit.client_only,
+            version_id: Some(version_id),
+        }))
     }
 
     /// 把刚读到的 modid 回填进快照，并重写文件
