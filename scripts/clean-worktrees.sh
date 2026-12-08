@@ -13,8 +13,9 @@
 # 判定与 scripts/worktree-status.sh 一致：无未提交改动且已全部合入 = 可删。
 #
 # 用法：
-#   sh scripts/clean-worktrees.sh            预览
-#   sh scripts/clean-worktrees.sh --yes      执行删除
+#   sh scripts/clean-worktrees.sh                          预览
+#   sh scripts/clean-worktrees.sh --yes                    执行删除
+#   sh scripts/clean-worktrees.sh --orphans-only --yes     只清扫孤儿构建缓存（不动 worktree）
 
 set -u
 
@@ -29,11 +30,13 @@ if ! git rev-parse --verify --quiet "$base" >/dev/null; then
 fi
 
 apply=no
+orphans_only=no
 for arg in "$@"; do
 	case $arg in
 		--yes) apply=yes ;;
+		--orphans-only) orphans_only=yes ;;
 		-h | --help)
-			sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' | sed 's/^#\{0,1\}$//'
+			awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"
 			exit 0
 			;;
 		*)
@@ -85,6 +88,13 @@ sweep_orphan_caches() {
 		fi
 	done
 }
+
+# 只清扫孤儿缓存：post-merge 钩子用这个模式，绝不动还活着的 worktree
+# （包括刚建好、还没开始改的空 worktree）。
+if [ "$orphans_only" = yes ]; then
+	sweep_orphan_caches
+	exit 0
+fi
 
 git worktree list --porcelain | awk '
 	/^worktree / { if (path != "") print path; path = substr($0, 10) }

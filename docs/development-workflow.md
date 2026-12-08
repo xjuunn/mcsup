@@ -35,13 +35,18 @@ worktree 的建立与复用：
 
 ```
 git -C <主工作区> merge <分支>
-git worktree remove <worktree 路径>
+sh scripts/clean-worktrees.sh --yes   # 删除已合入 worktree，并清扫其构建缓存
 git branch -d <分支>
 ```
 
-删除是合入的必要收尾：每个 worktree 自带一份 `target`，单个 1–4 GB，不删会持续
-占用磁盘。顺序不可颠倒——合入成功之后才删，合入失败或有冲突时先解决冲突；
-删除前确认 `git status` 无未提交改动，有则如实报告，不强行删除。
+`clean-worktrees.sh --yes` 只删「无未提交改动且已全部合入」的 worktree，并清扫
+`.git/mcsup-build/<目录名>` 下对应的构建缓存（单个约 1–9 GB，`git worktree
+remove` 不会带走）。`.githooks/post-merge` 会在每次合入后自动清扫已删除 worktree
+遗留的孤儿缓存作为兜底；钩子未安装时手动跑一次 `clean-worktrees.sh --yes` 即可。
+
+删除是合入的必要收尾：构建缓存不删会持续占用磁盘。顺序不可颠倒——合入成功之后
+才删，合入失败或有冲突时先解决冲突；删除前确认 `git status` 无未提交改动，有则
+如实报告，不强行删除。
 
 ## 为什么主工作区不是开工的地方
 
@@ -131,8 +136,9 @@ sh scripts/clean-worktrees.sh --yes  # 真正删除（拒绝删有未跟踪文�
 判定与上面「worktree 的建立与复用」一致：无未提交改动且已全部合入 = 应删。
 删除 worktree 后其构建缓存不再出现在 `git worktree list` 里，`clean-worktrees.sh`
 按「目录名不是现存 worktree」判定为孤儿并回收；`dev-tools` 与 `tmp` 保留。
-交付流程的第 6 步已要求合入后立即删除，这里的脚本用于兜底清理历史遗留的
-worktree，不能代替合入后的即时删除。
+交付流程的第 6 步要求合入后立即删除，删除命令就是 `clean-worktrees.sh --yes`
+（删 worktree + 清缓存）。`.githooks/post-merge` 还会在每次合入后自动清扫已删除
+worktree 遗留的孤儿缓存作为兜底；钩子未生效时手动跑一次即可。
 
 需要跨 worktree 复用编译结果时，用 `sccache`（`RUSTC_WRAPPER=sccache`）而不是
 共享 target 目录：它只共享编译结果，不共享构建状态与锁。装好 sccache 后按

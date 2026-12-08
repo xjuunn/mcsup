@@ -1,0 +1,26 @@
+#!/usr/bin/env sh
+# 合入后自动清扫「已删除 worktree 遗留的构建缓存」。
+#
+# 每个 worktree 的构建缓存在 `$(git rev-parse --git-common-dir)/mcsup-build/<目录名>`，
+# 单个约 1–9 GB。`git worktree remove` 只删 worktree 目录，不带走这份缓存；不回收
+# 就会随任务累积，最终写满磁盘。
+#
+# 这里只清扫孤儿缓存（`clean-worktrees.sh --orphans-only`），不动任何还活着的
+# worktree（包括刚建好、还没开始改的空 worktree）。已合入 worktree 本身由交付
+# 流程里的 `clean-worktrees.sh --yes` 删除，那一步会顺带清掉它自己的缓存。
+#
+# 只在主工作区执行：在某个 worktree 里 `git merge master` 对齐时不动别的工作区。
+# 任何失败都忽略，绝不影响合入结果。
+set -u
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+main=$(git worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | head -n 1)
+[ -n "$main" ] || exit 0
+
+here=$(CDPATH='' cd -- "$root" 2>/dev/null && pwd -P) || exit 0
+main_norm=$(CDPATH='' cd -- "$main" 2>/dev/null && pwd -P) || exit 0
+[ "$here" = "$main_norm" ] || exit 0
+
+[ -f "$root/scripts/clean-worktrees.sh" ] || exit 0
+sh "$root/scripts/clean-worktrees.sh" --orphans-only --yes || true
+exit 0

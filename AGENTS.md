@@ -146,16 +146,22 @@ agent 已经停止，由用户决定是否合入：
 若发送通知后又必须做事，事后再发一次，说明这是最新状态。
 
 用户同意合入后，完成合入必须先回到主工作区再操作，并在合入成功后立即删除该
-worktree：
+worktree 与其构建缓存：
 
 ```
 git -C <主工作区> merge <分支>
-git worktree remove <worktree 路径>
+sh scripts/clean-worktrees.sh --yes   # 删除已合入 worktree，并清扫其构建缓存
 git branch -d <分支>
 ```
 
-留在已合入的 worktree 里不删会持续占用磁盘：每个 worktree 自带一份 `target`，
-单个 1–4 GB。删除要独立于合入单独做，且必须在合入成功之后：
+`clean-worktrees.sh --yes` 只删「无未提交改动且已全部合入」的 worktree，并清扫
+`.git/mcsup-build/<目录名>` 下对应的构建缓存（单个约 1–9 GB，`git worktree
+remove` 不会带走）。`.githooks/post-merge` 还会在每次合入后自动清扫已删除
+worktree 遗留的孤儿缓存作为兜底；钩子未安装（`core.hooksPath` 未指向 `.githooks`）
+时手动跑一次 `clean-worktrees.sh --yes` 即可。
+
+留在已合入的 worktree 里不删会持续占用磁盘。删除要独立于合入单独做，且必须在
+合入成功之后：
 
 ```
 禁止 → 合入后把 worktree 留着「下次接着用」        → 已提交即结束，不复用
