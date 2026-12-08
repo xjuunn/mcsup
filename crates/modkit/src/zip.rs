@@ -297,6 +297,91 @@ fn parse_metadata<R: Read + std::io::Seek>(zip: &mut ZipArchive<R>, cap: &mut Mo
     if let Some(raw) = read_entry(zip, "plugin.yml") {
         parse_plugin_yml(&raw, cap);
     }
+    if let Some(raw) = read_entry(zip, "mcmod.info") {
+        parse_mcmod_info(&raw, cap);
+    }
+}
+
+/// 解析 1.12.2 及更早 Forge 的 `mcmod.info`
+///
+/// 只取 `modid` 与 `dependencies`：前者决定这个 jar 提供什么（补装依赖时的
+/// `expect_modid` 校验靠它），后者参与缺失依赖判定。不解析就会把 1.12.2 的
+/// mod 当成「不提供任何 modid」，依赖补装必然被判成 `WrongProvider`，最后
+/// 报成「上游找不到提供方」。
+///
+/// `mcmod.info` 可能是数组，也可能是 `{ "modList": [...] }`；多条目时第一条
+/// 作 id，其余进 `provides`（加载器会把它们都视为本 jar 提供）。
+fn parse_mcmod_info(raw: &[u8], cap: &mut ModCapability) {
+    let Some(value) = json::parse_lenient(raw) else {
+        return;
+    };
+    let entries: Vec<&serde_json::Value> = match &value {
+        serde_json::Value::Array(items) => items.iter().collect(),
+        serde_json::Value::Object(map) => {
+            match map.get("modList").and_then(serde_json::Value::as_array) {
+                Some(items) => items.iter().collect(),
+                None => vec![&value],
+            }
+        }
+        _ => return,
+    };
+    for entry in entries {
+        let Some(modid) = entry
+            .get("modid")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        if cap.id.is_none() {
+            cap.id = Some(modid.to_owned());
+        } else if !cap.provides.iter().any(|have| have == modid) {
+            cap.provides.push(modid.to_owned());
+        }
+        let Some(deps) = entry
+            .get("dependencies")
+            .and_then(serde_json::Value::as_array)
+        else {
+            continue;
+        };
+        for dep in deps {
+            let Some((id, range, mandatory)) = dep.as_str().and_then(parse_legacy_dependency)
+            else {
+                continue;
+            };
+            cap.depends
+                .push(ModDependency::new(id, range, mandatory).with_loader(ModLoader::LegacyForge));
+        }
+    }
+}
+
+/// 解析 `mcmod.info` 的一条依赖声明
+///
+/// Forge 的依赖串形如 `required-after:modid@[1.0,2.0)`、`after:modid`，也可能
+/// 是裸 `modid`（简写，按必需处理）。返回 `(modid, range, mandatory)`：
+/// `required-*` 与裸 modid 是必需，`after` / `before` 只约束加载顺序。
+fn parse_legacy_dependency(clause: &str) -> Option<(String, String, bool)> {
+    let clause = clause.trim();
+    if clause.is_empty() {
+        return None;
+    }
+    let (head, range) = match clause.split_once('@') {
+        Some((head, range)) => (head.trim(), range.trim()),
+        None => (clause, ""),
+    };
+    let (prefix, id) = match head.split_once(':') {
+        Some((prefix, id)) => (Some(prefix.trim().to_ascii_lowercase()), id.trim()),
+        None => (None, head),
+    };
+    if id.is_empty() {
+        return None;
+    }
+    let mandatory = match prefix.as_deref() {
+        Some(prefix) => prefix.starts_with("required"),
+        None => true,
+    };
+    Some((id.to_owned(), range.to_owned(), mandatory))
 }
 
 /// 从嵌套 jar 里读 modid
@@ -1736,6 +1821,51 @@ mod tests {
             &pool_class(&["java/lang/Runtime", "halt"]),
         )]));
         assert!(!cap.gui_window_halt);
+    }
+
+    /// `mcmod.info` 的 `modid` 必须被读出：补装依赖的 `expect_modid` 校验靠它
+    ///
+    /// 现场：CreativeCore(1.12.2) 只有 `mcmod.info`，不解析就报不出提供
+    /// `creativecore`，补装被判 `WrongProvider`，最后显示「找不到提供方」。
+    #[test]
+    fn mcmod_info_yields_modid_and_dependencies() {
+        let json = br#"[{
+            "modid": "creativecore",
+            "name": "CreativeCore",
+            "dependencies": ["required-after:forge@[14.23.5.2854,)"]
+        }]"#;
+        let cap = inspect_bytes(&archive_with_classes(&[("mcmod.info", json)]));
+        assert_eq!(cap.id.as_deref(), Some("creativecore"));
+        assert!(cap.loaders.contains(&ModLoader::LegacyForge));
+        let forge = cap
+            .depends
+            .iter()
+            .find(|dep| dep.id == "forge")
+            .expect("forge dependency parsed");
+        assert!(forge.mandatory);
+        assert_eq!(forge.version_range, "[14.23.5.2854,)");
+    }
+
+    /// 裸 modid 按必需处理，`after` / `before` 只是加载顺序
+    #[test]
+    fn mcmod_info_dependency_prefixes() {
+        let json = br#"[{
+            "modid": "enhancedvisuals",
+            "dependencies": ["creativecore", "after:forge", "required-before:other"]
+        }]"#;
+        let cap = inspect_bytes(&archive_with_classes(&[("mcmod.info", json)]));
+        let dep = |id: &str| cap.depends.iter().find(|dep| dep.id == id).expect(id);
+        assert!(dep("creativecore").mandatory, "裸 modid 视为必需");
+        assert!(!dep("forge").mandatory, "after 只是加载顺序");
+        assert!(dep("other").mandatory, "required-before 是必需");
+    }
+
+    /// 接受 `{ "modList": [...] }` 包装形态
+    #[test]
+    fn mcmod_info_accepts_modlist_wrapper() {
+        let json = br#"{"modListVersion": 2, "modList": [{"modid": "x"}]}"#;
+        let cap = inspect_bytes(&archive_with_classes(&[("mcmod.info", json)]));
+        assert_eq!(cap.id.as_deref(), Some("x"));
     }
 
     /// 构造一个只含 class 头 + 给定量常量池字符串的字节序列

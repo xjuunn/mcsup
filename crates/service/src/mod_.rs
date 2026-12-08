@@ -1349,14 +1349,29 @@ impl ModService {
                     && fit.loader != Fit::Mismatch
                     && fit.mc_version != Fit::Mismatch
                 {
-                    if let Some(compiled) = report
+                    if let Some(required) = report
                         .capability
                         .java_compiled
                         .and_then(|major| JavaMajor::parse(i64::from(major)).ok())
                     {
-                        java_required =
-                            Some(java_required.map_or(compiled, |current| current.max(compiled)));
-                        java_files.push(file_name_of(&report.capability.path));
+                        let mc = server.meta.version.as_str();
+                        if domain::server::version::java_switch_is_safe(mc, required) {
+                            java_required = Some(
+                                java_required.map_or(required, |current| current.max(required)),
+                            );
+                            java_files.push(file_name_of(&report.capability.path));
+                        } else {
+                            // 该服务端版本支持的 Java 有上限：超过时换 Java 也
+                            // 起不来，只能按不兼容移除，不能拿整个服务端迁就它
+                            let ceiling = domain::server::version::max_java_major(mc)
+                                .map_or_else(|| required.to_string(), |max| max.to_string());
+                            removals.push(FixRemove {
+                                file: PathBuf::from(&report.capability.path),
+                                reason: format!(
+                                    "需要 Java {required}，超过该服务端版本支持的 Java {ceiling}（可停用或更换适配版本）"
+                                ),
+                            });
+                        }
                     }
                     continue;
                 }
@@ -1807,8 +1822,17 @@ impl ModService {
             }
         }
         let mut expansions = 0usize;
+        // 已经补上的 modid：同一 modid 的多个候选只装第一个成功的。候选是
+        // 「名字最像的未必提供这个 modid」时逐个试用的手段，第一个成功后再
+        // 装其余候选会落下两份同 modid 的 jar，加载器直接冲突。
+        let mut satisfied: HashSet<String> = HashSet::new();
 
         while let Some(pending) = queue.pop_front() {
+            if let Some(missing) = pending.missing.as_deref()
+                && satisfied.contains(missing)
+            {
+                continue;
+            }
             if state
                 .visited
                 .contains(&fix_key(&pending.source, &pending.project_id))
@@ -1859,6 +1883,9 @@ impl ModService {
                     state
                         .visited
                         .insert(fix_key(&pending.source, &pending.project_id));
+                    if let Some(missing) = pending.missing.as_deref() {
+                        satisfied.insert(missing.to_owned());
+                    }
                     installed.push(installed_mod);
                 }
                 // 缺依赖被拒：先补它自己的依赖，再回头重试本项

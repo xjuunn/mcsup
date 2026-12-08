@@ -542,13 +542,21 @@ impl ModpackService {
         let Some(inspector) = self.inspector.clone() else {
             return Vec::new();
         };
+        let mc_version = prepared.index.dependencies.minecraft().map(str::to_owned);
+        // 装上时还没有 `server set java-version` 绑定，实际会用的就是该 MC 版本
+        // 自身要求的 Java。带上它，Java 不兼容的 mod（如 1.12.2 上需要 Java 9
+        // 的 spark）在安装复核时就能暴露，不必等 `server start` 才被拦下。
+        let java_major = mc_version
+            .as_deref()
+            .and_then(domain::server::version::required_java_major)
+            .and_then(|major| u32::try_from(major.as_i16()).ok());
         let target = ServerTarget {
             loader: prepared
                 .index
                 .loader()
                 .and_then(|(name, _version)| ModLoader::parse(name)),
-            mc_version: prepared.index.dependencies.minecraft().map(str::to_owned),
-            java_major: None,
+            mc_version,
+            java_major,
             bridged_loaders: Vec::new(),
         };
         let dir = server_dir.to_path_buf();

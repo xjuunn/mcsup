@@ -414,6 +414,39 @@ pub fn required_java_major(mc: &str) -> Option<crate::java::JavaMajor> {
     crate::java::JavaMajor::parse(i64::from(java)).ok()
 }
 
+/// 该 MC 版本能运行的 Java 大版本上限（用于判断「换 Java 是否可行」）
+///
+/// 只对能明确判定的老版本设上限，更新的版本返回 `None`（不设限，按启动实际
+/// 能力处理）。原因：1.12.2 及更早的 Forge 只认 Java 8，1.13–1.16.5 的生态
+/// 普遍只到 Java 11；把服务端切到更高 Java 会直接起不来。更新的版本（1.17+）
+/// 与 Java 的对应关系随加载器与发行版而变，这里不做硬性上限。
+///
+/// 解析不出主次版本号时返回 `None`。
+#[must_use]
+pub fn max_java_major(mc: &str) -> Option<crate::java::JavaMajor> {
+    let mut parts = mc.split('.');
+    let major: u32 = parts.next()?.parse().ok()?;
+    if major != 1 {
+        return None;
+    }
+    let minor: u32 = parts.next()?.parse().ok()?;
+    let java = match minor {
+        0..=12 => 8,
+        13..=16 => 11,
+        _ => return None,
+    };
+    crate::java::JavaMajor::parse(i64::from(java)).ok()
+}
+
+/// 把服务端 Java 换到 `required` 能否让这台 MC 版本的服务端起得来
+///
+/// 超过 [`max_java_major`] 上限时换 Java 也没用——那种 mod 只能停用或换版本，
+/// 不能拿整个服务端去迁就它。没有明确上限的版本按可行处理。
+#[must_use]
+pub fn java_switch_is_safe(mc: &str, required: crate::java::JavaMajor) -> bool {
+    max_java_major(mc).is_none_or(|max| required <= max)
+}
+
 impl ServerVariant {
     /// 解析为**内置**变体
     ///
@@ -435,6 +468,7 @@ impl ServerVariant {
 mod tests {
     use super::required_java_major;
     use super::{ServerVariant, ServerVersion, VersionId, VersionKind};
+    use super::{java_switch_is_safe, max_java_major};
 
     fn version(kind: VersionKind, id: &str) -> ServerVersion {
         ServerVersion {
@@ -675,6 +709,39 @@ mod tests {
         assert_eq!(java("1.16.5"), Some(8));
         assert_eq!(java("1.12.2"), Some(8));
         assert_eq!(java("1.6.4"), Some(8));
+    }
+
+    fn max_java(mc: &str) -> Option<i16> {
+        max_java_major(mc).map(crate::java::JavaMajor::as_i16)
+    }
+
+    fn major(n: i64) -> crate::java::JavaMajor {
+        crate::java::JavaMajor::parse(n).expect("major")
+    }
+
+    #[test]
+    fn legacy_versions_cap_the_switchable_java() {
+        assert_eq!(max_java("1.12.2"), Some(8));
+        assert_eq!(max_java("1.7.10"), Some(8));
+        assert_eq!(max_java("1.16.5"), Some(11));
+        // 现代版本不设上限
+        assert_eq!(max_java("1.17"), None);
+        assert_eq!(max_java("1.20.1"), None);
+        assert_eq!(max_java("1.21.1"), None);
+        // 解析不出就不判
+        assert_eq!(max_java("24w14a"), None);
+    }
+
+    #[test]
+    fn java_switch_safety_respects_the_cap() {
+        // 1.12.2 最高 Java 8：spark 需要 9，换 Java 也起不来
+        assert!(!java_switch_is_safe("1.12.2", major(9)));
+        assert!(java_switch_is_safe("1.12.2", major(8)));
+        // 1.16.5 最高 11
+        assert!(!java_switch_is_safe("1.16.5", major(17)));
+        assert!(java_switch_is_safe("1.16.5", major(11)));
+        // 现代版本不设限
+        assert!(java_switch_is_safe("1.20.1", major(26)));
     }
 
     #[test]

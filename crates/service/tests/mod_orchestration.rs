@@ -464,10 +464,23 @@ impl Harness {
         variant: ServerVariant,
         extra: Option<&'static str>,
     ) -> Self {
+        Self::new_with_variant_version(log, verdicts, bytes, variant, extra, "1.21.1")
+    }
+
+    /// 指定 MC 版本：用于验证 Java 上限（如 1.12.2 最高 Java 8）
+    fn new_with_variant_version(
+        log: CommandLog,
+        verdicts: &[(&str, SideSupport)],
+        bytes: &[u8],
+        variant: ServerVariant,
+        extra: Option<&'static str>,
+        version: &str,
+    ) -> Self {
         let fixture = ServiceFixture::new();
         let repo = Arc::new(MemServerRepo::new());
         let mut meta = testkit::server_meta("alpha", fixture.workspace().id.as_str());
         meta.variant = variant;
+        meta.version = domain::server::version::VersionId::new(version);
         repo.insert(meta);
         let dir = fixture.root().join("servers").join("alpha");
         std::fs::create_dir_all(&dir).expect("mkdir server");
@@ -1016,6 +1029,38 @@ async fn plan_fix_takes_max_java_requirement_across_files() {
         domain::java::JavaMajor::parse(27).expect("27")
     );
     assert_eq!(java.files.len(), 2);
+}
+
+/// 超过该服务端版本支持的 Java 上限：换 Java 也起不来，改为移除
+///
+/// 现场：1.12.2 的 Forge 只认 Java 8，spark 的字节码需要 Java 9。之前直接
+/// 把服务端切到 17，Forge 1.12.2 反而起不来；正确处置是按不兼容移除。
+#[tokio::test]
+async fn plan_fix_removes_java_beyond_server_ceiling() {
+    let harness = Harness::new_with_variant_version(
+        CommandLog::stopped(),
+        &[("spark.jar", SideSupport::Required)],
+        b"jar-bytes",
+        ServerVariant::Fabric,
+        None,
+        "1.12.2",
+    );
+    harness.inspector.declare_java_compiled("spark.jar", 9);
+    harness.write("mods/spark.jar", b"m");
+
+    let plan = harness
+        .mods
+        .plan_fix("alpha", ContentKind::Mod)
+        .await
+        .expect("plan_fix");
+    assert!(plan.java.is_none(), "{plan:?}");
+    assert_eq!(plan.removals.len(), 1, "{plan:?}");
+    assert!(plan.removals[0].file.ends_with("spark.jar"));
+    assert!(
+        plan.removals[0].reason.contains("Java 9"),
+        "{}",
+        plan.removals[0].reason
+    );
 }
 
 /// 要图形窗口的 mod 进移除表，且不为它补依赖
@@ -1586,6 +1631,61 @@ async fn apply_fix_tries_the_next_candidate_when_the_first_lacks_the_modid() {
         "候选还没试完就报「没有提供方」：{applied:?}"
     );
     assert!(harness.mods_dir().join("satin.jar").is_file());
+}
+
+/// 同一依赖的多个候选都提供该 modid 时，只装第一个成功的
+///
+/// 候选是「名字最像的未必提供这个 modid」时逐个试用的手段，不是「全都装」。
+/// 第一个成功后继续装其余候选，会落下两份同 modid 的 jar（实测同一依赖在
+/// `CurseForge` 与 `Modrinth` 都有提供方），加载器因重复 modid 冲突。
+#[tokio::test]
+async fn apply_fix_installs_only_one_provider_per_missing_dependency() {
+    let harness = Harness::new(
+        CommandLog::stopped(),
+        &[
+            ("needy.jar", SideSupport::Required),
+            ("lib-a.jar", SideSupport::Required),
+            ("lib-b.jar", SideSupport::Required),
+        ],
+        b"jar-bytes",
+    );
+    harness.inspector.declare_dep("needy.jar", "some-lib");
+    harness.write("mods/needy.jar", b"n");
+    // 两个候选的 jar 都声明同一个 modid
+    harness.inspector.declare_id("lib-a.jar", "some-lib");
+    harness.inspector.declare_id("lib-b.jar", "some-lib");
+    harness.source.configure(|config| {
+        config.search_pool = vec![
+            search_hit("some-lib-a", false),
+            search_hit("some-lib-b", false),
+        ];
+        config.candidates = vec![candidate("v1")];
+    });
+    harness.set_resolved_for("some-lib-a", &[("v1", "lib-a.jar")]);
+    harness.add_resolved_for("some-lib-b", &[("v1", "lib-b.jar")]);
+
+    let plan = harness
+        .mods
+        .plan_fix("alpha", ContentKind::Mod)
+        .await
+        .expect("plan_fix");
+    assert_eq!(plan.installs.len(), 2, "{plan:?}");
+
+    let applied = harness
+        .mods
+        .apply_fix(
+            "alpha",
+            &plan,
+            ApplyOptions {
+                allow_blocking: false,
+                progress: None,
+                cancel: &CancellationToken::new(),
+            },
+        )
+        .await
+        .expect("apply_fix");
+    assert_eq!(applied.installed.len(), 1, "{applied:?}");
+    assert!(applied.refused.is_empty(), "{applied:?}");
 }
 
 /// 有整合包清单快照时，补依赖按快照里的项目 / 版本 ID 直装，不再搜索
