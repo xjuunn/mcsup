@@ -6,29 +6,43 @@
 //! 接，先不在本数据源暴露。
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use mcsup::bootstrap::Mcsup;
 use mcsup::domain::backup::{Page, SnapshotStatus};
+use mcsup::domain::server::content::ContentKind;
 use mcsup::domain::server::status::ServerStatus;
 use mcsup::port::StopSpec;
-use mcsup::service::StartOptions;
+use mcsup::service::{ListOptions, StartOptions};
+use tokio::runtime::Handle;
 
 use super::data::DataSource;
 use super::model::{ConsoleLine, LogLevel, RowItem, ServerView, WorkspaceView};
+use super::msg::Msg;
 use super::tab::Tab;
 use super::theme::StatusKind;
 
 /// 真实数据源
 pub(crate) struct LiveSource {
-    mc: Mcsup,
+    mc: Arc<Mcsup>,
     exe: PathBuf,
+    /// 后台异步任务调度用
+    handle: Handle,
+    /// 后台结果回填到 UI
+    tx: Sender<Msg>,
 }
 
 impl LiveSource {
-    /// 用组合根与自身可执行文件构造
-    pub(crate) fn new(mc: Mcsup, exe: PathBuf) -> Self {
-        Self { mc, exe }
+    /// 用组合根、自身可执行文件、后台运行时句柄与消息发送端构造
+    pub(crate) fn new(mc: Arc<Mcsup>, exe: PathBuf, handle: Handle, tx: Sender<Msg>) -> Self {
+        Self {
+            mc,
+            exe,
+            handle,
+            tx,
+        }
     }
 
     fn start_options(&self) -> StartOptions {
@@ -107,7 +121,7 @@ impl DataSource for LiveSource {
 
     fn tab_rows(&self, tab: Tab, server: Option<&str>) -> Vec<RowItem> {
         match tab {
-            Tab::Servers => Vec::new(),
+            Tab::Servers | Tab::Help => Vec::new(),
             Tab::Java => match self.mc.java.list() {
                 Ok(list) => list
                     .into_iter()
@@ -193,11 +207,53 @@ impl DataSource for LiveSource {
                 ],
                 Err(err) => err_row("读取配置失败", &err),
             },
-            other => vec![RowItem {
-                title: format!("{}（暂未接线）", other.label()),
-                detail: "该页数据将在后续接入".to_owned(),
+            Tab::Mods => vec![RowItem {
+                title: "加载 Mod 列表…".to_owned(),
+                detail: "后台读取中".to_owned(),
             }],
         }
+    }
+
+    fn request_mods(&self, server: Option<&str>) {
+        let Some(server) = server.map(str::to_owned) else {
+            return;
+        };
+        let mc = Arc::clone(&self.mc);
+        let tx = self.tx.clone();
+        self.handle.spawn(async move {
+            let opts = ListOptions {
+                kind: ContentKind::Mod,
+                identify: false,
+                source: None,
+                updates: false,
+            };
+            let rows = match mc.mods.list(&server, opts).await {
+                Ok(list) => list
+                    .mods
+                    .into_iter()
+                    .map(|e| RowItem {
+                        title: e.file,
+                        detail: format!(
+                            "风险 {:?}{}",
+                            e.report.risk,
+                            if e.report.missing_deps.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · 缺依赖 {}", e.report.missing_deps.join("、"))
+                            }
+                        ),
+                    })
+                    .collect(),
+                Err(err) => vec![RowItem {
+                    title: "读取 Mod 失败".to_owned(),
+                    detail: err.to_string(),
+                }],
+            };
+            let _ = tx.send(Msg::Rows {
+                tab: Tab::Mods,
+                rows,
+            });
+        });
     }
 
     fn start_server(&self, name: &str) -> Result<String, String> {

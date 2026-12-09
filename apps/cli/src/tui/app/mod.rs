@@ -5,6 +5,7 @@
 //! 因此状态迁移可单测（见文末）。
 
 use std::collections::BTreeSet;
+use std::sync::mpsc::Receiver;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -12,6 +13,7 @@ use super::command::{self, LocalCmd, Parsed};
 use super::data::DataSource;
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ConsoleLine, RowItem, WorkspaceView};
+use super::msg::Msg;
 use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
 
@@ -75,13 +77,22 @@ pub(crate) struct App {
     pub(crate) theme_name: &'static str,
     /// 当前排序键
     sort_key: &'static str,
+    /// 后台任务回填消息
+    rx: Receiver<Msg>,
     /// 数据来源
     source: Box<dyn DataSource>,
 }
 
 impl App {
-    /// 从数据源加载初值
+    /// 从数据源加载初值（无后台通道；测试用）
+    #[cfg(test)]
     pub(crate) fn new(source: Box<dyn DataSource>) -> Self {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        Self::with_channel(source, rx)
+    }
+
+    /// 带后台消息通道构造（真实运行用）
+    pub(crate) fn with_channel(source: Box<dyn DataSource>, rx: Receiver<Msg>) -> Self {
         let view = source.workspace();
         let console = view
             .current()
@@ -107,10 +118,22 @@ impl App {
             theme: Theme::dark(),
             theme_name: "dark",
             sort_key: "name",
+            rx,
             source,
         };
         app.refresh_tab();
         app
+    }
+
+    /// 排空后台消息（每帧调用）
+    pub(crate) fn tick(&mut self) {
+        while let Ok(msg) = self.rx.try_recv() {
+            if let Msg::Rows { tab, rows } = msg
+                && tab == self.tab
+            {
+                self.tab_rows = rows;
+            }
+        }
     }
 
     /// which-key 可续键（前缀激活时）；否则空
@@ -369,6 +392,10 @@ impl App {
             self.tab = tab;
             self.prefix.clear();
             self.refresh_tab();
+            if tab == Tab::Mods {
+                let server = self.view.current().map(|s| s.name.clone());
+                self.source.request_mods(server.as_deref());
+            }
         }
     }
 

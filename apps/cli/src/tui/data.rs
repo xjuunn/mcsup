@@ -19,6 +19,9 @@ pub(crate) trait DataSource {
     /// 某个页签的行数据（Servers 页另走 workspace/console）
     fn tab_rows(&self, tab: Tab, server: Option<&str>) -> Vec<RowItem>;
 
+    /// 请求异步加载某服务器的 Mod 列表（默认：数据源不提供异步读）
+    fn request_mods(&self, _server: Option<&str>) {}
+
     /// 启动（默认：该数据源不支持）
     fn start_server(&self, _name: &str) -> Result<String, String> {
         Err("当前数据源不支持启动".to_owned())

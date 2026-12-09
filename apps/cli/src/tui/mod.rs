@@ -20,6 +20,7 @@ mod data;
 mod keys;
 mod live;
 mod model;
+mod msg;
 mod run;
 mod tab;
 mod theme;
@@ -37,8 +38,10 @@ mod snapshot_tests;
 ///
 /// 终端初始化或运行失败时返回错误
 pub(crate) fn start(inline: bool) -> anyhow::Result<()> {
-    let mc = crate::bootstrap::open_mcsup_with_remotes()?;
+    let mc = std::sync::Arc::new(crate::bootstrap::open_mcsup_with_remotes()?);
     let exe = std::env::current_exe()?;
-    let source: Box<dyn data::DataSource> = Box::new(live::LiveSource::new(mc, exe));
-    run::run(inline, source)
+    let handle = tokio::runtime::Handle::current();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let source: Box<dyn data::DataSource> = Box::new(live::LiveSource::new(mc, exe, handle, tx));
+    run::run(inline, source, rx)
 }

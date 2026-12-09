@@ -1,0 +1,18 @@
+//! 后台任务回填到 UI 的消息
+//!
+//! TUI 事件循环是阻塞的，异步 service（mods.list、安装、备份…）在后台 tokio 任务里
+//! 跑，完成后通过 [`std::sync::mpsc`] 发一条 [`Msg`]，主循环每次 `tick` 排空。
+
+use super::model::RowItem;
+use super::tab::Tab;
+
+/// 一条后台消息
+pub(crate) enum Msg {
+    /// 某页签的行数据刷新完成
+    Rows {
+        /// 目标页签
+        tab: Tab,
+        /// 行数据
+        rows: Vec<RowItem>,
+    },
+}

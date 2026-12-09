@@ -300,17 +300,20 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 - 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
   （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）。
 - Java：运行时列表（`java.list`）。
+- Mod：列表（`mods.list`，异步：后台 tokio 任务读取，经消息通道回填 UI）。
 - 备份：选中服务器的快照列表（`backup.list`）。
 - 插件：已安装插件列表（`plugins.list`）。
 - 远端 / 配置：读平台配置（`config.toml` 的 `remotes` 与基础项）。
 - 本地交互：主题（`:theme` / `Space v t`）、排序（`:sort` / `Space v s`）、
   `:echo` / `:clear` / `:reload`、which-key、命令补全、多选、帮助 / 键位浏览器。
 
-**待接线**：
+**异步桥**：TUI 事件循环是阻塞的；`mods.list` 等异步读在后台 tokio 任务里跑，
+完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧 `App::tick` 排空并刷新。
+`run` 用 `tokio::runtime::Handle::current().spawn` 调度，不阻塞 UI。
 
-- Mod 页（`mods.list` 是异步，需要后台运行时 + 通道回填）。
-- 写动作：备份 create/delete、Java install、插件启停/安装、mod fix、modpack、
-  远端 connect——异步或耗时，需后台运行时把结果/进度回填到 UI。
+**待接线（写动作）**：备份 create/delete、Java install、插件启停/安装、mod fix、
+modpack、远端 connect、服务创建向导、整合包搜索。这些多为异步/多步，复用同一
+异步桥 + 表单/向导浮层逐步接入。
 
 接法固定：读走 `tui/live.rs` 的 `tab_rows`，动作在 `app::run_id` 加分派；新增
 快捷键仍是往 `keys::BINDINGS` 加一行。
