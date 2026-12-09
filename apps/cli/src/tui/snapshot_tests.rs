@@ -83,3 +83,47 @@ fn help_overlay_renders_when_open() {
     assert!(text.contains("快"), "帮助浮层标题缺失:\n{text}");
     assert!(text.contains("退"), "帮助浮层内容缺失:\n{text}");
 }
+
+#[test]
+fn which_key_popup_renders_when_prefix_active() {
+    use crate::tui::keys::Chord;
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.prefix.push(Chord {
+        code: KeyCode::Char(' '),
+        mods: KeyModifiers::NONE,
+    });
+    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
+    let buffer = terminal.backend().buffer().clone();
+    let mut text = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            text.push_str(buffer[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    assert!(text.contains("which-key"), "which-key 面板缺失:\n{text}");
+    assert!(text.contains("启"), "which-key 候选缺失:\n{text}");
+}
+
+#[test]
+fn keymap_overlay_renders_bindings() {
+    let backend = TestBackend::new(100, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(crate::tui::keys::Action::ToggleKeymap);
+    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
+    let buffer = terminal.backend().buffer().clone();
+    let mut text = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            text.push_str(buffer[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    assert!(text.contains("键"), "键位浏览器标题缺失:\n{text}");
+    assert!(text.contains("退"), "键位绑定内容缺失:\n{text}");
+}

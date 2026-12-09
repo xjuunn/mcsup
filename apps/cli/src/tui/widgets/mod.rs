@@ -8,10 +8,31 @@ use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
+use unicode_width::UnicodeWidthStr;
 
 use super::keys::{self, Binding, Chord, Mode};
 use super::theme::{StatusKind, Theme};
 use crate::tui::tab::Tab;
+
+/// 字符串显示宽度（CJK / 全角记 2 列，制表对齐按此计算）
+pub(crate) fn dw(s: &str) -> usize {
+    UnicodeWidthStr::width(s)
+}
+
+/// 右侧补空格到指定显示宽度（已超宽则原样返回）
+pub(crate) fn pad(s: &str, width: usize) -> String {
+    let w = dw(s);
+    if w >= width {
+        s.to_owned()
+    } else {
+        format!("{s}{}", " ".repeat(width - w))
+    }
+}
+
+/// 一组文本里最宽的显示宽度
+pub(crate) fn max_width<'a>(items: impl IntoIterator<Item = &'a str>) -> usize {
+    items.into_iter().map(dw).max().unwrap_or(0)
+}
 
 /// 状态徽标：圆点 + 文案，按状态着色
 pub(crate) fn status_badge(theme: Theme, kind: StatusKind) -> Span<'static> {
@@ -177,6 +198,7 @@ pub(crate) fn panel(theme: Theme, title: &str, focused: bool) -> Block<'static> 
 /// which-key：前缀激活时在底部弹出一列「下一键 + 说明」
 ///
 /// 数据来自 [`keys::continuations`]，与分发同一份表；`Esc`/超时由调用方收起。
+/// 多列按显示宽度对齐（CJK 记 2 列），列与列之间留统一间距。
 pub(crate) fn which_key(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -187,13 +209,23 @@ pub(crate) fn which_key(
     if items.is_empty() {
         return;
     }
-    // 每行放两个「键 说明」，宽度不够就一行一个
-    let wide = area.width >= 60;
-    let per_line = if wide { 2 } else { 1 };
-    let rows = items.len().div_ceil(per_line);
-    let height = u16::try_from(rows).unwrap_or(u16::MAX).saturating_add(2);
-    let height = height.min(area.height);
-    let width = area.width.min(if wide { 64 } else { 44 });
+    let labels: Vec<String> = items.iter().map(|(c, _)| c.label()).collect();
+    let key_w = max_width(labels.iter().map(String::as_str));
+    let desc_w = max_width(items.iter().map(|(_, d)| *d));
+    let gutter = 3;
+    let cell_w = key_w + 3 + desc_w;
+    let avail = area.width.saturating_sub(4) as usize;
+    let cols = ((avail + gutter) / (cell_w + gutter)).clamp(1, 4);
+    let cols = cols.min(items.len()).max(1);
+    let rows = items.len().div_ceil(cols);
+
+    let content_w = cols * cell_w + cols.saturating_sub(1) * gutter;
+    let width = (u16::try_from(content_w).unwrap_or(u16::MAX)).saturating_add(4);
+    let width = width.min(area.width);
+    let height = u16::try_from(rows)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
     let y = area.bottom().saturating_sub(height);
     let rect = Rect::new(area.x + 1, y, width, height);
     frame.render_widget(Clear, rect);
@@ -203,23 +235,29 @@ pub(crate) fn which_key(
         Span::styled(" ", Style::default()),
         Span::styled(format!("{prefix} …"), theme.accent_style()),
     ]));
-    for chunk in items.chunks(per_line) {
+    for r in 0..rows {
         let mut spans: Vec<Span<'_>> = Vec::new();
-        for (i, (chord, desc)) in chunk.iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::styled("   ", Style::default()));
+        for c in 0..cols {
+            if c > 0 {
+                spans.push(Span::styled(" ".repeat(gutter), Style::default()));
             }
-            spans.push(Span::styled(
-                format!(" {} ", chord.label()),
-                Style::default()
-                    .fg(theme.bg)
-                    .bg(theme.accent_alt)
-                    .add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled(
-                format!(" {desc}"),
-                Style::default().fg(theme.fg),
-            ));
+            let idx = c * rows + r;
+            if let Some((chord, desc)) = items.get(idx) {
+                let key = pad(&chord.label(), key_w);
+                spans.push(Span::styled(
+                    format!(" {key} "),
+                    Style::default()
+                        .fg(theme.bg)
+                        .bg(theme.accent_alt)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(
+                    format!(" {}", pad(desc, desc_w)),
+                    Style::default().fg(theme.fg),
+                ));
+            } else {
+                spans.push(Span::styled(" ".repeat(cell_w), Style::default()));
+            }
         }
         lines.push(Line::from(spans));
     }
@@ -234,21 +272,26 @@ pub(crate) fn help_overlay(
     theme: Theme,
     entries: &[(&str, &str)],
 ) {
-    let width = area.width.min(58);
+    let key_w = max_width(entries.iter().map(|(k, _)| *k));
+    let desc_w = max_width(entries.iter().map(|(_, d)| *d));
+    let content_w = key_w + 3 + desc_w;
+    let width = (u16::try_from(content_w).unwrap_or(u16::MAX))
+        .saturating_add(6)
+        .min(area.width);
     let rows = u16::try_from(entries.len()).unwrap_or(u16::MAX);
     let height = rows.saturating_add(4).min(area.height);
     let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
     let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
+    frame.render_widget(Clear, area);
     let popup = vertical.split(area)[0];
     let popup = horizontal.split(popup)[0];
-    frame.render_widget(Clear, popup);
 
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(entries.len() + 1);
     lines.push(Line::from(Span::styled("快捷键", theme.accent_style())));
     for (key, desc) in entries {
         lines.push(Line::from(vec![
             Span::styled(
-                format!(" {key:<12}"),
+                format!(" {}", pad(key, key_w)),
                 Style::default()
                     .fg(theme.accent_alt)
                     .add_modifier(Modifier::BOLD),
@@ -270,38 +313,58 @@ pub(crate) fn keymap_overlay(
     bindings: &[Binding],
 ) {
     let rows: Vec<&Binding> = bindings.iter().filter(|b| b.mode == mode).collect();
+    if rows.is_empty() {
+        return;
+    }
+    let key_labels: Vec<String> = rows.iter().map(|b| keys::keys_label(b.keys)).collect();
+    let key_w = max_width(key_labels.iter().map(String::as_str));
+    let desc_w = max_width(rows.iter().map(|b| b.desc));
+    let cell_w = key_w + 3 + desc_w;
+    let gutter = 4;
     let width = area.width.saturating_sub(4).min(96);
-    let height = area.height.saturating_sub(2);
+    let inner = width.saturating_sub(4) as usize;
+    let two_cols = inner >= cell_w * 2 + gutter;
+    let cols = if two_cols { 2 } else { 1 };
+    let per_col = rows.len().div_ceil(cols);
+
+    let height = area.height;
     let rect = Rect::new(
         area.x + (area.width.saturating_sub(width)) / 2,
-        area.y + 1,
+        area.y,
         width,
         height,
     );
-    frame.render_widget(Clear, rect);
+    frame.render_widget(Clear, area);
 
-    let inner_width = width.saturating_sub(4) as usize;
-    let col_w = inner_width / 2;
-    let per_col = rows.len().div_ceil(2);
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(per_col);
     for i in 0..per_col {
-        let left = rows.get(i);
-        let right = rows.get(i + per_col);
-        let cell = |b: Option<&&Binding>| -> String {
-            match b {
-                Some(b) => {
-                    let k = keys::keys_label(b.keys);
-                    format!("{k:<14} {}", b.desc)
-                }
-                None => String::new(),
+        let mut spans: Vec<Span<'_>> = Vec::new();
+        for c in 0..cols {
+            if c > 0 {
+                spans.push(Span::styled(" ".repeat(gutter), Style::default()));
             }
-        };
-        lines.push(Line::from(vec![
-            Span::styled(format!(" {}", cell(left)), Style::default().fg(theme.fg)),
-            Span::styled(format!("   {}", cell(right)), Style::default().fg(theme.fg)),
-        ]));
+            let idx = c * per_col + i;
+            match rows.get(idx) {
+                Some(b) => {
+                    let key = pad(&key_labels[idx], key_w);
+                    spans.push(Span::styled(
+                        format!(" {key} "),
+                        Style::default()
+                            .fg(theme.accent_alt)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    spans.push(Span::styled(
+                        format!(" {}", pad(b.desc, desc_w)),
+                        Style::default().fg(theme.fg),
+                    ));
+                }
+                None => {
+                    spans.push(Span::styled(" ".repeat(cell_w), Style::default()));
+                }
+            }
+        }
+        lines.push(Line::from(spans));
     }
-    let _ = col_w;
     let block = panel(theme, &format!("键位 · {}（Esc 关闭）", mode.label()), true);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
@@ -317,11 +380,16 @@ pub(crate) fn completions(
         return;
     }
     let show = items.len().min(6);
+    let name_w = max_width(items.iter().take(show).map(|(n, _)| *n));
+    let desc_w = max_width(items.iter().take(show).map(|(_, d)| *d));
+    let content_w = name_w + 3 + desc_w;
+    let width = (u16::try_from(content_w).unwrap_or(u16::MAX))
+        .saturating_add(4)
+        .min(area.width);
     let height = u16::try_from(show)
         .unwrap_or(6)
         .saturating_add(2)
         .min(area.height);
-    let width = area.width.min(60);
     let y = area.bottom().saturating_sub(height);
     let rect = Rect::new(area.x + 1, y, width, height);
     frame.render_widget(Clear, rect);
@@ -332,12 +400,12 @@ pub(crate) fn completions(
         .map(|(name, desc)| {
             Line::from(vec![
                 Span::styled(
-                    format!(" {name:<24}"),
+                    format!(" {}", pad(name, name_w)),
                     Style::default()
                         .fg(theme.accent_alt)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!(" {desc}"), Style::default().fg(theme.dim)),
+                Span::styled(format!("  {desc}"), Style::default().fg(theme.dim)),
             ])
         })
         .collect();
@@ -345,10 +413,11 @@ pub(crate) fn completions(
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
-/// 顶部页签栏：数字 + 标题，当前页签高亮
+/// 顶部页签栏：数字 + 标题，当前页签高亮；各页签等宽对齐
 pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: Tab) {
     let block = Block::default().style(Style::default().bg(theme.header_bg));
     frame.render_widget(block, area);
+    let label_w = max_width(Tab::ALL.iter().map(|t| t.label()));
     let mut spans: Vec<Span<'_>> = vec![Span::raw(" ")];
     for t in Tab::ALL {
         let selected = *t == active;
@@ -361,18 +430,18 @@ pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: T
             Style::default().fg(theme.dim)
         };
         spans.push(Span::styled(
-            format!(" {} {} ", t.number(), t.label()),
+            format!(" {} {} ", t.number(), pad(t.label(), label_w)),
             style,
         ));
         spans.push(Span::raw(" "));
     }
-    let pad = Rect {
+    let pad_area = Rect {
         x: area.x + 1,
         y: area.y,
         width: area.width.saturating_sub(2),
         height: area.height,
     };
-    frame.render_widget(Paragraph::new(Line::from(spans)), pad);
+    frame.render_widget(Paragraph::new(Line::from(spans)), pad_area);
 }
 
 /// 表单模态：字段列表 + 保存行，居中弹出
@@ -395,6 +464,7 @@ pub(crate) fn form_modal(
     frame.render_widget(Clear, popup);
 
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(rows);
+    let label_w = max_width(form.fields.iter().map(|f| f.label.as_str()));
     for (i, f) in form.fields.iter().enumerate() {
         let selected = i == form.selected;
         let marker = if selected { "▸ " } else { "  " };
@@ -414,8 +484,8 @@ pub(crate) fn form_modal(
             Style::default().fg(theme.fg)
         };
         lines.push(Line::from(vec![
-            Span::styled(format!("{marker}{:<14}", f.label), label_style),
-            Span::styled(value, value_style),
+            Span::styled(format!("{marker}{}", pad(&f.label, label_w)), label_style),
+            Span::styled(format!("  {value}"), value_style),
         ]));
     }
     let save_selected = form.selected == form.fields.len();

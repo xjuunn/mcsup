@@ -86,10 +86,10 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     }
 
     if app.help_open {
-        widgets::help_overlay(frame, area, theme, HELP_ENTRIES);
+        widgets::help_overlay(frame, rows[2], theme, HELP_ENTRIES);
     }
     if app.keymap_open {
-        widgets::keymap_overlay(frame, area, theme, app.mode, keys::all());
+        widgets::keymap_overlay(frame, rows[2], theme, app.mode, keys::all());
     }
     match &app.modal {
         Some(crate::tui::app::Modal::Form { form, .. }) => {
@@ -194,6 +194,7 @@ fn render_pairs(
         );
         return;
     }
+    let primary_w = widgets::max_width(rows.iter().map(|(p, _)| *p));
     let lines: Vec<Line<'_>> = rows
         .iter()
         .enumerate()
@@ -208,7 +209,10 @@ fn render_pairs(
                 Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
             };
             Line::from(vec![
-                Span::styled(format!(" {marker} {primary}"), primary_style),
+                Span::styled(
+                    format!(" {marker} {}", widgets::pad(primary, primary_w)),
+                    primary_style,
+                ),
                 Span::styled(format!("  {detail}"), Style::default().fg(theme.dim)),
             ])
         })
