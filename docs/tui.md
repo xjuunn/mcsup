@@ -317,12 +317,14 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 - 页签栏（顶部，`1-8` / `Tab` 切换）。
 - 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
   （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）。
-- Java：运行时列表（`java.list`）。
+- Java：运行时列表（`java.list`）、扫描（`java.scan`，异步）、注销/卸载
+  （`java.uninstall`，经确认浮层）。
 - Mod：列表（`mods.list`，异步：后台 tokio 任务读取，经消息通道回填 UI）。
 - 备份：选中服务器的快照列表（`backup.list`）；创建 / 删除 / 校验 / 清理 / 原地恢复
   （`backup.create/delete/verify/prune/restore`，异步：`spawn_blocking` 后台执行，
   删除 / 恢复经确认浮层并需输入快照 id）。
-- 插件：已安装插件列表（`plugins.list`）。
+- 插件：已安装插件列表（`plugins.list`）、启用 / 停用 / 启动 / 停止 / 状态
+  （`plugins.enable/disable/start/stop/status`，作用于插件页选中行）。
 - 远端 / 配置：读平台配置（`config.toml` 的 `remotes` 与基础项）。
 - 本地交互：主题（`:theme` / `Space v t`）、排序（`:sort` / `Space v s`）、
   `:echo` / `:clear` / `:reload`、which-key、命令补全、多选、帮助 / 键位浏览器。
@@ -331,7 +333,7 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧 `App::tick` 排空并刷新。
 `run` 用 `tokio::runtime::Handle::current().spawn` 调度，不阻塞 UI。
 
-**待接线（写动作）**：Java install/scan/uninstall、插件启停/安装、mod fix、
+**待接线（写动作）**：Java install、插件安装/更新/回滚、mod fix、
 modpack、远端 connect、服务创建向导、整合包搜索、服务删除。这些多为异步/多步，
 复用同一异步桥 + 表单/确认/向导浮层逐步接入。
 

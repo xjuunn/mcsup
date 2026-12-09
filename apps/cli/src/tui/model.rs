@@ -211,4 +211,17 @@ pub(crate) struct RowItem {
     pub(crate) title: String,
     /// 次文本（说明）
     pub(crate) detail: String,
+    /// 动作目标（如快照 id / Java 路径 / 插件 id），供动作按选中行定位
+    pub(crate) id: Option<String>,
+}
+
+impl RowItem {
+    /// 仅文本的行（无动作目标）
+    pub(crate) fn new(title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            detail: detail.into(),
+            id: None,
+        }
+    }
 }

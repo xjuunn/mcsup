@@ -55,6 +55,33 @@ pub(crate) trait DataSource {
     fn backup_prune(&self, _server: &str) {}
     /// 原地恢复快照（异步、危险）
     fn backup_restore(&self, _server: &str, _snapshot: &str) {}
+
+    /// 扫描本机 Java（异步）
+    fn java_scan(&self) {}
+    /// 注销 / 卸载 Java（`path` 为运行时路径）
+    fn java_uninstall(&self, _path: &str) -> Result<String, String> {
+        Err("当前数据源不支持卸载 Java".to_owned())
+    }
+    /// 启用插件
+    fn plugin_enable(&self, _id: &str) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 停用插件
+    fn plugin_disable(&self, _id: &str) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 启动插件
+    fn plugin_start(&self, _id: &str) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 停止插件
+    fn plugin_stop(&self, _id: &str) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 插件状态
+    fn plugin_status(&self, _id: &str) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
 }
 
 /// 骨架 / 测试用的示例数据源
@@ -86,6 +113,7 @@ impl DataSource for SampleSource {
         vec![RowItem {
             title: tab.label().to_owned(),
             detail: "示例数据".to_owned(),
+            id: Some(tab.label().to_owned()),
         }]
     }
 }

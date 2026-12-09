@@ -5,13 +5,15 @@
 //! 走同步 lifecycle。异步操作（Java 安装、mod fix、插件安装等）后续用后台运行时
 //! 接，先不在本数据源暴露。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use mcsup::bootstrap::Mcsup;
 use mcsup::domain::backup::{Page, RestoreTarget, RetentionInput, SnapshotStatus};
+use mcsup::domain::plugin::PluginId;
+use mcsup::domain::plugin::state::PluginState;
 use mcsup::domain::server::content::ContentKind;
 use mcsup::domain::server::settings::SettingKey;
 use mcsup::domain::server::status::ServerStatus;
@@ -135,6 +137,7 @@ impl DataSource for LiveSource {
                             r.vendor.as_str(),
                             r.path.display()
                         ),
+                        id: Some(r.path.display().to_string()),
                     })
                     .collect(),
                 Err(err) => err_row("读取 Java 失败", &err),
@@ -153,14 +156,12 @@ impl DataSource for LiveSource {
                                 s.total_bytes,
                                 s.label.map_or_else(String::new, |l| format!(" · {l}"))
                             ),
+                            id: Some(s.id.to_string()),
                         })
                         .collect(),
                     Err(err) => err_row("读取备份失败", &err),
                 },
-                None => vec![RowItem {
-                    title: "未选择服务器".to_owned(),
-                    detail: "先在「服务器」页选中一台".to_owned(),
-                }],
+                None => vec![RowItem::new("未选择服务器", "先在「服务器」页选中一台")],
             },
             Tab::Plugins => match self.mc.plugins.list() {
                 Ok(list) => list
@@ -173,6 +174,7 @@ impl DataSource for LiveSource {
                             if r.enabled { "已启用" } else { "已停用" },
                             if r.blocked { " · 已拉黑" } else { "" }
                         ),
+                        id: Some(r.id.to_string()),
                     })
                     .collect(),
                 Err(err) => err_row("读取插件失败", &err),
@@ -184,35 +186,28 @@ impl DataSource for LiveSource {
                     .map(|name| RowItem {
                         title: name.clone(),
                         detail: "已配对远端".to_owned(),
+                        id: Some(name.clone()),
                     })
                     .collect(),
                 Err(err) => err_row("读取配置失败", &err),
             },
             Tab::Config => match crate::config::ConfigFile::locate(None).load() {
                 Ok(cfg) => vec![
-                    RowItem {
-                        title: "数据目录".to_owned(),
-                        detail: cfg
-                            .data_dir
+                    RowItem::new(
+                        "数据目录",
+                        cfg.data_dir
                             .map_or_else(|| "（默认）".to_owned(), |p| p.display().to_string()),
-                    },
-                    RowItem {
-                        title: "下载并发".to_owned(),
-                        detail: cfg
-                            .download_concurrency
+                    ),
+                    RowItem::new(
+                        "下载并发",
+                        cfg.download_concurrency
                             .map_or_else(|| "（默认）".to_owned(), |n| n.to_string()),
-                    },
-                    RowItem {
-                        title: "远端数量".to_owned(),
-                        detail: cfg.remotes.len().to_string(),
-                    },
+                    ),
+                    RowItem::new("远端数量", cfg.remotes.len().to_string()),
                 ],
                 Err(err) => err_row("读取配置失败", &err),
             },
-            Tab::Mods => vec![RowItem {
-                title: "加载 Mod 列表…".to_owned(),
-                detail: "后台读取中".to_owned(),
-            }],
+            Tab::Mods => vec![RowItem::new("加载 Mod 列表…", "后台读取中")],
         }
     }
 
@@ -244,12 +239,10 @@ impl DataSource for LiveSource {
                                 format!(" · 缺依赖 {}", e.report.missing_deps.join("、"))
                             }
                         ),
+                        id: None,
                     })
                     .collect(),
-                Err(err) => vec![RowItem {
-                    title: "读取 Mod 失败".to_owned(),
-                    detail: err.to_string(),
-                }],
+                Err(err) => vec![RowItem::new("读取 Mod 失败", err.to_string())],
             };
             let _ = tx.send(Msg::Rows {
                 tab: Tab::Mods,
@@ -405,6 +398,71 @@ impl DataSource for LiveSource {
             let _ = tx.send(Msg::Toast(msg));
         });
     }
+
+    fn java_scan(&self) {
+        let java = self.mc.java.clone();
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let msg = match java.scan(true, &mut |_| {}) {
+                Ok(out) => format!("已扫描：登记 {} 个 Java", out.registered),
+                Err(err) => format!("扫描失败：{err}"),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+    }
+
+    fn java_uninstall(&self, path: &str) -> Result<String, String> {
+        self.mc
+            .java
+            .uninstall(Path::new(path))
+            .map(|_| format!("已卸载 Java：{path}"))
+            .map_err(|err| err.to_string())
+    }
+
+    fn plugin_enable(&self, id: &str) -> Result<String, String> {
+        let id = PluginId::parse(id).map_err(|err| err.to_string())?;
+        self.mc
+            .plugins
+            .enable(&id)
+            .map(|_| format!("已启用插件 {}", id.as_str()))
+            .map_err(|err| err.to_string())
+    }
+
+    fn plugin_disable(&self, id: &str) -> Result<String, String> {
+        let id = PluginId::parse(id).map_err(|err| err.to_string())?;
+        self.mc
+            .plugins
+            .disable(&id)
+            .map(|_| format!("已停用插件 {}", id.as_str()))
+            .map_err(|err| err.to_string())
+    }
+
+    fn plugin_start(&self, id: &str) -> Result<String, String> {
+        let id = PluginId::parse(id).map_err(|err| err.to_string())?;
+        self.mc
+            .plugins
+            .start(&id)
+            .map(|_| format!("已启动插件 {}", id.as_str()))
+            .map_err(|err| err.to_string())
+    }
+
+    fn plugin_stop(&self, id: &str) -> Result<String, String> {
+        let id = PluginId::parse(id).map_err(|err| err.to_string())?;
+        self.mc
+            .plugins
+            .stop(&id, Duration::from_secs(10))
+            .map(|()| format!("已停止插件 {}", id.as_str()))
+            .map_err(|err| err.to_string())
+    }
+
+    fn plugin_status(&self, id: &str) -> Result<String, String> {
+        let id = PluginId::parse(id).map_err(|err| err.to_string())?;
+        self.mc
+            .plugins
+            .status(&id)
+            .map(|st| format!("{}：{}", id.as_str(), plugin_state_label(st.state)))
+            .map_err(|err| err.to_string())
+    }
 }
 
 fn map_status(status: ServerStatus) -> StatusKind {
@@ -431,10 +489,7 @@ fn fmt_dur(d: Duration) -> String {
 }
 
 fn err_row(title: &str, err: &dyn std::fmt::Display) -> Vec<RowItem> {
-    vec![RowItem {
-        title: title.to_owned(),
-        detail: err.to_string(),
-    }]
+    vec![RowItem::new(title, err.to_string())]
 }
 
 fn snapshot_status(status: SnapshotStatus) -> &'static str {
@@ -442,6 +497,21 @@ fn snapshot_status(status: SnapshotStatus) -> &'static str {
         SnapshotStatus::Complete => "完成",
         SnapshotStatus::InProgress => "写入中",
         SnapshotStatus::Failed => "失败",
+        _ => "未知",
+    }
+}
+
+fn plugin_state_label(state: PluginState) -> &'static str {
+    match state {
+        PluginState::PendingApproval => "待确认能力",
+        PluginState::Disabled => "已停用",
+        PluginState::Starting => "启动中",
+        PluginState::Running => "运行中",
+        PluginState::Degraded => "降级",
+        PluginState::Stopping => "停止中",
+        PluginState::Stopped => "已停止",
+        PluginState::Failed => "失败",
+        PluginState::Updating => "更新中",
         _ => "未知",
     }
 }

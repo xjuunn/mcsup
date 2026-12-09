@@ -39,6 +39,8 @@ pub(crate) enum Pending {
     Restore(String),
     /// 清理旧快照 / 回收对象
     Prune,
+    /// 卸载 Java（路径）
+    JavaUninstall(String),
 }
 
 /// 当前聚焦的区块
@@ -290,84 +292,13 @@ impl App {
 
     /// 执行一个服务命令 id
     ///
-    /// 生命周期动作（启动/停止/重启）走真实 service 并刷新视图；其余命令暂提示
-    /// 「功能接线中」，接线时在这里加分支即可。
+    /// 生命周期动作（启动/停止/重启）走真实 service 并刷新视图；备份 / Java /
+    /// 插件等动作在 [`Self::dispatch_action`] 里分派；其余命令暂提示「功能接线中」。
     fn run_id(&mut self, id: &str) {
-        let name = self.view.current().map(|s| s.name.clone());
-        // 备份动作：创建/校验/清理直接走异步；删除/恢复需输入快照 id 确认
-        match id {
-            "server.backup.create" => {
-                let Some(n) = name else {
-                    self.toast = Some("未选择服务器".to_owned());
-                    return;
-                };
-                self.toast = Some(format!("备份 {n}…"));
-                self.source.backup_create(&n);
-                return;
-            }
-            "server.backup.verify" => {
-                let Some(n) = name else {
-                    self.toast = Some("未选择服务器".to_owned());
-                    return;
-                };
-                let Some(snap) = self.selected_snapshot() else {
-                    self.toast = Some("请先在「备份」页选择快照".to_owned());
-                    return;
-                };
-                self.toast = Some(format!("校验 {snap}…"));
-                self.source.backup_verify(&n, &snap);
-                return;
-            }
-            "server.backup.delete" | "server.backup.restore" => {
-                if name.is_none() {
-                    self.toast = Some("未选择服务器".to_owned());
-                    return;
-                }
-                let Some(snap) = self.selected_snapshot() else {
-                    self.toast = Some("请先在「备份」页选择快照".to_owned());
-                    return;
-                };
-                let delete = id.ends_with("delete");
-                let (dialog, pending) = if delete {
-                    (
-                        Confirm::typed(
-                            format!("删除快照 {snap}"),
-                            "删除不可恢复；输入快照 id 确认",
-                            snap.clone(),
-                        ),
-                        Pending::Delete(snap),
-                    )
-                } else {
-                    (
-                        Confirm::typed(
-                            format!("恢复快照 {snap}"),
-                            "将覆盖当前服务器文件；输入快照 id 确认",
-                            snap.clone(),
-                        ),
-                        Pending::Restore(snap),
-                    )
-                };
-                self.open_confirm(dialog, pending);
-                return;
-            }
-            "server.backup.prune" => {
-                if name.is_none() {
-                    self.toast = Some("未选择服务器".to_owned());
-                    return;
-                }
-                self.open_confirm(
-                    Confirm::new("清理备份", "回收无引用的对象并清理旧快照？"),
-                    Pending::Prune,
-                );
-                return;
-            }
-            "server.backup.list" => {
-                self.refresh_tab();
-                self.toast = Some("已刷新备份".to_owned());
-                return;
-            }
-            _ => {}
+        if self.dispatch_action(id) {
+            return;
         }
+        let name = self.view.current().map(|s| s.name.clone());
         let result = match (id, name.as_deref()) {
             ("server.start", Some(n)) => self.source.start_server(n),
             ("server.stop", Some(n)) => self.source.stop_server(n),
@@ -390,6 +321,118 @@ impl App {
             }
             Err(err) => self.toast = Some(err),
         }
+    }
+
+    /// 分派备份 / Java / 插件动作；命中返回 `true`（已处理并设置提示 / 浮层）
+    fn dispatch_action(&mut self, id: &str) -> bool {
+        let name = self.view.current().map(|s| s.name.clone());
+        match id {
+            "server.backup.create" => {
+                let Some(n) = name else {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return true;
+                };
+                self.toast = Some(format!("备份 {n}…"));
+                self.source.backup_create(&n);
+            }
+            "server.backup.verify" => {
+                let Some(n) = name else {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return true;
+                };
+                let Some(snap) = self.selected_snapshot() else {
+                    self.toast = Some("请先在「备份」页选择快照".to_owned());
+                    return true;
+                };
+                self.toast = Some(format!("校验 {snap}…"));
+                self.source.backup_verify(&n, &snap);
+            }
+            "server.backup.delete" | "server.backup.restore" => {
+                if name.is_none() {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return true;
+                }
+                let Some(snap) = self.selected_snapshot() else {
+                    self.toast = Some("请先在「备份」页选择快照".to_owned());
+                    return true;
+                };
+                let delete = id.ends_with("delete");
+                let (dialog, pending) = if delete {
+                    (
+                        Confirm::typed(
+                            format!("删除快照 {snap}"),
+                            "删除不可恢复；输入快照 id 确认",
+                            snap.clone(),
+                        ),
+                        Pending::Delete(snap),
+                    )
+                } else {
+                    (
+                        Confirm::typed(
+                            format!("恢复快照 {snap}"),
+                            "将覆盖当前服务器文件；输入快照 id 确认",
+                            snap.clone(),
+                        ),
+                        Pending::Restore(snap),
+                    )
+                };
+                self.open_confirm(dialog, pending);
+            }
+            "server.backup.prune" => {
+                if name.is_none() {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return true;
+                }
+                self.open_confirm(
+                    Confirm::new("清理备份", "回收无引用的对象并清理旧快照？"),
+                    Pending::Prune,
+                );
+            }
+            "server.backup.list" => {
+                self.refresh_tab();
+                self.toast = Some("已刷新备份".to_owned());
+            }
+            "java.list" => {
+                self.refresh_tab();
+                self.toast = Some("已刷新 Java".to_owned());
+            }
+            "java.scan" => {
+                self.toast = Some("扫描 Java…".to_owned());
+                self.source.java_scan();
+            }
+            "java.uninstall" => {
+                let Some(path) = self.selected_id(Tab::Java) else {
+                    self.toast = Some("请先在「Java」页选择运行时".to_owned());
+                    return true;
+                };
+                self.open_confirm(
+                    Confirm::new("卸载 Java", format!("注销并删除运行时？\n{path}")),
+                    Pending::JavaUninstall(path),
+                );
+            }
+            "plugin.enable" | "plugin.disable" | "plugin.start" | "plugin.stop"
+            | "plugin.status" => {
+                self.plugin_action(id);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// 对插件页选中插件执行启用 / 停用 / 启动 / 停止 / 状态
+    fn plugin_action(&mut self, id: &str) {
+        let Some(pid) = self.selected_id(Tab::Plugins) else {
+            self.toast = Some("请先在「插件」页选择插件".to_owned());
+            return;
+        };
+        let result = match id {
+            "plugin.enable" => self.source.plugin_enable(&pid),
+            "plugin.disable" => self.source.plugin_disable(&pid),
+            "plugin.start" => self.source.plugin_start(&pid),
+            "plugin.stop" => self.source.plugin_stop(&pid),
+            _ => self.source.plugin_status(&pid),
+        };
+        self.finish_sync(result);
     }
 
     /// 应用一个语义动作
@@ -596,33 +639,61 @@ impl App {
 
     /// 当前备份页选中的快照 id（仅备份页有效）
     fn selected_snapshot(&self) -> Option<String> {
-        if self.tab != Tab::Backups {
+        self.selected_id(Tab::Backups)
+    }
+
+    /// 当前 `tab` 页选中行的动作目标 id
+    fn selected_id(&self, tab: Tab) -> Option<String> {
+        if self.tab != tab {
             return None;
         }
         self.tab_rows
             .get(self.row_selected)
-            .map(|r| r.title.clone())
+            .and_then(|r| r.id.clone())
     }
 
     /// 执行确认后的动作
     fn execute_pending(&mut self, pending: Pending) {
-        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-            self.toast = Some("未选择服务器".to_owned());
-            return;
-        };
         match pending {
             Pending::Delete(snap) => {
+                let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return;
+                };
                 self.toast = Some(format!("删除快照 {snap}…"));
                 self.source.backup_delete(&server, &snap);
             }
             Pending::Restore(snap) => {
+                let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return;
+                };
                 self.toast = Some(format!("恢复快照 {snap}…"));
                 self.source.backup_restore(&server, &snap);
             }
             Pending::Prune => {
+                let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return;
+                };
                 self.toast = Some("清理中…".to_owned());
                 self.source.backup_prune(&server);
             }
+            Pending::JavaUninstall(path) => {
+                let result = self.source.java_uninstall(&path);
+                self.finish_sync(result);
+            }
+        }
+    }
+
+    /// 同步动作结果 → 提示并刷新当前页
+    fn finish_sync(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(msg) => {
+                self.toast = Some(msg);
+                self.refresh_tab();
+            }
+            Err(err) => self.toast = Some(err),
         }
     }
 
@@ -950,5 +1021,33 @@ mod tests {
         a.handle_chord(chord(KeyCode::Enter));
         assert!(a.modal.is_none());
         assert!(a.toast.as_deref().unwrap_or_default().contains("删除快照"));
+    }
+
+    #[test]
+    fn java_uninstall_opens_confirm() {
+        let mut a = app();
+        a.apply(Action::Tab(4)); // Java 页
+        assert_eq!(a.tab, Tab::Java);
+        a.apply(Action::Run("java.uninstall"));
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+    }
+
+    #[test]
+    fn plugin_action_requires_plugin_tab() {
+        let mut a = app();
+        // 停在服务器页
+        a.apply(Action::Run("plugin.enable"));
+        assert!(a.modal.is_none());
+        assert!(a.toast.as_deref().unwrap_or_default().contains("插件"));
+    }
+
+    #[test]
+    fn plugin_action_without_source_toasts() {
+        let mut a = app();
+        a.apply(Action::Tab(6)); // 插件页
+        assert_eq!(a.tab, Tab::Plugins);
+        a.apply(Action::Run("plugin.enable"));
+        assert!(a.modal.is_none());
+        assert!(a.toast.is_some());
     }
 }
