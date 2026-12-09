@@ -257,7 +257,8 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 状态栏 | 左：模式徽标 + 焦点；中：pending 键；右：toast/进度 |
 | 帮助浏览器 | `?`/`:keymap`：分组列出键位与 `:` 命令，可搜索 |
 | 主题 | dark / light / high-contrast / 无色（纯符号） |
-| 危险操作确认 | 删除/强停/恢复/清理 → 模态确认；删除需输入服务器名（沿用 CLI 口径） |
+| 危险操作确认 | 删除/恢复等 → 确认浮层（`Confirm`）；删除/恢复需输入快照 id 确认，`Esc` 取消 |
+| 列表行选择 | 非服务器页（备份/Java/插件/配置）用 `j`/`k` 移动行选中，`▸` 标记当前行 |
 | 可恢复 | 删除进 `.mcsup-trash`、停用进 `mods/disabled`，TUI 标注「可恢复」 |
 | 远端只读提示 | 远端服务器只读操作标 `只读`，写操作提示「在远端执行」 |
 | 鼠标（可选） | 滚轮滚动、点击选中；默认关闭可配 |
@@ -318,7 +319,9 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）。
 - Java：运行时列表（`java.list`）。
 - Mod：列表（`mods.list`，异步：后台 tokio 任务读取，经消息通道回填 UI）。
-- 备份：选中服务器的快照列表（`backup.list`）。
+- 备份：选中服务器的快照列表（`backup.list`）；创建 / 删除 / 校验 / 清理 / 原地恢复
+  （`backup.create/delete/verify/prune/restore`，异步：`spawn_blocking` 后台执行，
+  删除 / 恢复经确认浮层并需输入快照 id）。
 - 插件：已安装插件列表（`plugins.list`）。
 - 远端 / 配置：读平台配置（`config.toml` 的 `remotes` 与基础项）。
 - 本地交互：主题（`:theme` / `Space v t`）、排序（`:sort` / `Space v s`）、
@@ -328,9 +331,9 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧 `App::tick` 排空并刷新。
 `run` 用 `tokio::runtime::Handle::current().spawn` 调度，不阻塞 UI。
 
-**待接线（写动作）**：备份 create/delete、Java install、插件启停/安装、mod fix、
-modpack、远端 connect、服务创建向导、整合包搜索。这些多为异步/多步，复用同一
-异步桥 + 表单/向导浮层逐步接入。
+**待接线（写动作）**：Java install/scan/uninstall、插件启停/安装、mod fix、
+modpack、远端 connect、服务创建向导、整合包搜索、服务删除。这些多为异步/多步，
+复用同一异步桥 + 表单/确认/向导浮层逐步接入。
 
 接法固定：读走 `tui/live.rs` 的 `tab_rows`，动作在 `app::run_id` 加分派；新增
 快捷键仍是往 `keys::BINDINGS` 加一行。

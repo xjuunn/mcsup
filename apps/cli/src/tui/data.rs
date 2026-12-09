@@ -44,6 +44,17 @@ pub(crate) trait DataSource {
     fn restart_server(&self, _name: &str) -> Result<String, String> {
         Err("当前数据源不支持重启".to_owned())
     }
+
+    /// 创建备份（异步：后台执行，结果经消息回填）
+    fn backup_create(&self, _server: &str) {}
+    /// 删除快照（异步）
+    fn backup_delete(&self, _server: &str, _snapshot: &str) {}
+    /// 校验快照（异步）
+    fn backup_verify(&self, _server: &str, _snapshot: &str) {}
+    /// 清理旧快照 / 回收对象（异步）
+    fn backup_prune(&self, _server: &str) {}
+    /// 原地恢复快照（异步、危险）
+    fn backup_restore(&self, _server: &str, _snapshot: &str) {}
 }
 
 /// 骨架 / 测试用的示例数据源

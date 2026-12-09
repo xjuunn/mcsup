@@ -11,12 +11,35 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::command::{self, LocalCmd, Parsed};
 use super::data::DataSource;
-use super::form::{Form, FormOutcome};
+use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ConsoleLine, RowItem, WorkspaceView};
 use super::msg::Msg;
 use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
+
+/// 模态浮层
+pub(crate) enum Modal {
+    /// 多字段表单（服务设置等）
+    Form(Form),
+    /// 危险操作确认
+    Confirm {
+        /// 确认对话框
+        dialog: Confirm,
+        /// 确认后执行的动作
+        pending: Pending,
+    },
+}
+
+/// 确认后要执行的动作（携带确认时已选定的目标）
+pub(crate) enum Pending {
+    /// 删除快照
+    Delete(String),
+    /// 原地恢复快照
+    Restore(String),
+    /// 清理旧快照 / 回收对象
+    Prune,
+}
 
 /// 当前聚焦的区块
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +73,8 @@ pub(crate) struct App {
     pub(crate) tab: Tab,
     /// 当前页签的行数据（非 Servers 页）
     pub(crate) tab_rows: Vec<RowItem>,
+    /// 非 Servers 页的行选中下标
+    pub(crate) row_selected: usize,
     /// 当前模式
     pub(crate) mode: Mode,
     /// leader 已按前缀（Normal/Select）
@@ -71,7 +96,7 @@ pub(crate) struct App {
     /// 状态栏临时提示
     pub(crate) toast: Option<String>,
     /// 当前模态表单（服务设置等）
-    pub(crate) modal: Option<Form>,
+    pub(crate) modal: Option<Modal>,
     /// 请求退出
     pub(crate) should_quit: bool,
     /// 当前主题
@@ -107,6 +132,7 @@ impl App {
             pane: Pane::List,
             tab: Tab::Servers,
             tab_rows: Vec::new(),
+            row_selected: 0,
             mode: Mode::Normal,
             prefix: Vec::new(),
             selection: BTreeSet::new(),
@@ -132,10 +158,17 @@ impl App {
     /// 排空后台消息（每帧调用）
     pub(crate) fn tick(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
-            if let Msg::Rows { tab, rows } = msg
-                && tab == self.tab
-            {
-                self.tab_rows = rows;
+            match msg {
+                Msg::Rows { tab, rows } => {
+                    if tab == self.tab {
+                        self.tab_rows = rows;
+                        self.clamp_row_selected();
+                    }
+                }
+                Msg::Toast(text) => {
+                    self.toast = Some(text);
+                    self.refresh_tab();
+                }
             }
         }
     }
@@ -156,11 +189,23 @@ impl App {
             return;
         }
         // 模态打开时独占按键
-        if let Some(mut form) = self.modal.take() {
-            match form.handle(chord) {
-                FormOutcome::None => self.modal = Some(form),
-                FormOutcome::Cancel => self.toast = Some("已取消".to_owned()),
-                FormOutcome::Submit(pairs) => self.submit_settings(&pairs),
+        if let Some(modal) = self.modal.take() {
+            match modal {
+                Modal::Form(mut form) => match form.handle(chord) {
+                    FormOutcome::None => self.modal = Some(Modal::Form(form)),
+                    FormOutcome::Cancel => self.toast = Some("已取消".to_owned()),
+                    FormOutcome::Submit(pairs) => self.submit_settings(&pairs),
+                },
+                Modal::Confirm {
+                    mut dialog,
+                    pending,
+                } => match dialog.handle(chord) {
+                    ConfirmOutcome::None => {
+                        self.modal = Some(Modal::Confirm { dialog, pending });
+                    }
+                    ConfirmOutcome::Cancel => self.toast = Some("已取消".to_owned()),
+                    ConfirmOutcome::Confirm => self.execute_pending(pending),
+                },
             }
             return;
         }
@@ -249,6 +294,80 @@ impl App {
     /// 「功能接线中」，接线时在这里加分支即可。
     fn run_id(&mut self, id: &str) {
         let name = self.view.current().map(|s| s.name.clone());
+        // 备份动作：创建/校验/清理直接走异步；删除/恢复需输入快照 id 确认
+        match id {
+            "server.backup.create" => {
+                let Some(n) = name else {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return;
+                };
+                self.toast = Some(format!("备份 {n}…"));
+                self.source.backup_create(&n);
+                return;
+            }
+            "server.backup.verify" => {
+                let Some(n) = name else {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return;
+                };
+                let Some(snap) = self.selected_snapshot() else {
+                    self.toast = Some("请先在「备份」页选择快照".to_owned());
+                    return;
+                };
+                self.toast = Some(format!("校验 {snap}…"));
+                self.source.backup_verify(&n, &snap);
+                return;
+            }
+            "server.backup.delete" | "server.backup.restore" => {
+                if name.is_none() {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return;
+                }
+                let Some(snap) = self.selected_snapshot() else {
+                    self.toast = Some("请先在「备份」页选择快照".to_owned());
+                    return;
+                };
+                let delete = id.ends_with("delete");
+                let (dialog, pending) = if delete {
+                    (
+                        Confirm::typed(
+                            format!("删除快照 {snap}"),
+                            "删除不可恢复；输入快照 id 确认",
+                            snap.clone(),
+                        ),
+                        Pending::Delete(snap),
+                    )
+                } else {
+                    (
+                        Confirm::typed(
+                            format!("恢复快照 {snap}"),
+                            "将覆盖当前服务器文件；输入快照 id 确认",
+                            snap.clone(),
+                        ),
+                        Pending::Restore(snap),
+                    )
+                };
+                self.open_confirm(dialog, pending);
+                return;
+            }
+            "server.backup.prune" => {
+                if name.is_none() {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return;
+                }
+                self.open_confirm(
+                    Confirm::new("清理备份", "回收无引用的对象并清理旧快照？"),
+                    Pending::Prune,
+                );
+                return;
+            }
+            "server.backup.list" => {
+                self.refresh_tab();
+                self.toast = Some("已刷新备份".to_owned());
+                return;
+            }
+            _ => {}
+        }
         let result = match (id, name.as_deref()) {
             ("server.start", Some(n)) => self.source.start_server(n),
             ("server.stop", Some(n)) => self.source.stop_server(n),
@@ -352,6 +471,23 @@ impl App {
     }
 
     fn on_move(&mut self, delta: isize, to_top: bool) {
+        // 非 Servers 页：移动行选中
+        if self.tab != Tab::Servers {
+            let n = self.tab_rows.len();
+            if n == 0 {
+                return;
+            }
+            if to_top {
+                self.row_selected = 0;
+            } else if delta == 0 {
+                self.row_selected = n - 1;
+            } else if delta < 0 {
+                self.row_selected = self.row_selected.saturating_sub(u(-delta));
+            } else {
+                self.row_selected = (self.row_selected + u(delta)).min(n - 1);
+            }
+            return;
+        }
         match self.pane {
             Pane::List => {
                 let before = self.view.selected;
@@ -405,6 +541,7 @@ impl App {
         if tab != self.tab {
             self.tab = tab;
             self.prefix.clear();
+            self.row_selected = 0;
             self.refresh_tab();
             if tab == Tab::Mods {
                 let server = self.view.current().map(|s| s.name.clone());
@@ -417,6 +554,14 @@ impl App {
     pub(crate) fn refresh_tab(&mut self) {
         let server = self.view.current().map(|s| s.name.clone());
         self.tab_rows = self.source.tab_rows(self.tab, server.as_deref());
+        self.clamp_row_selected();
+    }
+
+    /// 把行选中限制在有效范围内
+    fn clamp_row_selected(&mut self) {
+        if self.row_selected >= self.tab_rows.len() {
+            self.row_selected = self.tab_rows.len().saturating_sub(1);
+        }
     }
 
     /// 重新读取工作区快照（保留按名字的选中项）
@@ -438,9 +583,46 @@ impl App {
         };
         match self.source.settings_form(&name) {
             Ok(fields) => {
-                self.modal = Some(Form::new(format!("服务设置 · {name}"), fields));
+                self.modal = Some(Modal::Form(Form::new(format!("服务设置 · {name}"), fields)));
             }
             Err(err) => self.toast = Some(err),
+        }
+    }
+
+    /// 打开确认浮层
+    fn open_confirm(&mut self, dialog: Confirm, pending: Pending) {
+        self.modal = Some(Modal::Confirm { dialog, pending });
+    }
+
+    /// 当前备份页选中的快照 id（仅备份页有效）
+    fn selected_snapshot(&self) -> Option<String> {
+        if self.tab != Tab::Backups {
+            return None;
+        }
+        self.tab_rows
+            .get(self.row_selected)
+            .map(|r| r.title.clone())
+    }
+
+    /// 执行确认后的动作
+    fn execute_pending(&mut self, pending: Pending) {
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.toast = Some("未选择服务器".to_owned());
+            return;
+        };
+        match pending {
+            Pending::Delete(snap) => {
+                self.toast = Some(format!("删除快照 {snap}…"));
+                self.source.backup_delete(&server, &snap);
+            }
+            Pending::Restore(snap) => {
+                self.toast = Some(format!("恢复快照 {snap}…"));
+                self.source.backup_restore(&server, &snap);
+            }
+            Pending::Prune => {
+                self.toast = Some("清理中…".to_owned());
+                self.source.backup_prune(&server);
+            }
         }
     }
 
@@ -732,5 +914,41 @@ mod tests {
         assert!(!a.console.is_empty());
         a.execute_local(LocalCmd::Clear);
         assert!(a.console.is_empty());
+    }
+
+    #[test]
+    fn backup_delete_opens_typed_confirm() {
+        let mut a = app();
+        a.apply(Action::Tab(2)); // 备份页
+        assert_eq!(a.tab, Tab::Backups);
+        assert_eq!(a.row_selected, 0);
+        a.apply(Action::Run("server.backup.delete"));
+        match &a.modal {
+            Some(Modal::Confirm { dialog, .. }) => {
+                assert_eq!(dialog.expect.as_deref(), Some("备份"));
+            }
+            _ => panic!("expected confirm modal"),
+        }
+        // Esc 取消
+        a.handle_chord(chord(KeyCode::Esc));
+        assert!(a.modal.is_none());
+    }
+
+    #[test]
+    fn backup_delete_confirm_requires_id_then_executes() {
+        let mut a = app();
+        a.apply(Action::Tab(2));
+        a.apply(Action::Run("server.backup.delete"));
+        // 错误输入 + 回车：不执行
+        a.handle_chord(chord(KeyCode::Char('x')));
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_some(), "确认文本不符时不应关闭");
+        // 改正为正确 id
+        a.handle_chord(chord(KeyCode::Backspace));
+        a.handle_chord(chord(KeyCode::Char('备')));
+        a.handle_chord(chord(KeyCode::Char('份')));
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_none());
+        assert!(a.toast.as_deref().unwrap_or_default().contains("删除快照"));
     }
 }

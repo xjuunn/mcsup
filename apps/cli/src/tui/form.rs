@@ -66,6 +66,89 @@ pub(crate) struct Form {
     pub(crate) editing: bool,
 }
 
+/// 危险操作确认浮层
+///
+/// 普通确认用 `y`/`Enter` 通过、`n`/`Esc` 取消；删除等需要输入确认文本（如
+/// 服务器名）的用 [`Confirm::typed`]，只有输入完全一致才允许确认。
+pub(crate) struct Confirm {
+    /// 标题
+    pub(crate) title: String,
+    /// 说明文字
+    pub(crate) message: String,
+    /// 需要输入的确认文本（`None` = 仅 y/n）
+    pub(crate) expect: Option<String>,
+    /// 已输入文本
+    pub(crate) input: String,
+}
+
+/// 确认结果
+pub(crate) enum ConfirmOutcome {
+    /// 继续等待
+    None,
+    /// 取消
+    Cancel,
+    /// 确认执行
+    Confirm,
+}
+
+impl Confirm {
+    /// 普通确认（y/n）
+    pub(crate) fn new(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            expect: None,
+            input: String::new(),
+        }
+    }
+
+    /// 需要输入确认文本的确认（如删除服务器时输入服务器名）
+    pub(crate) fn typed(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        expect: impl Into<String>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            message: message.into(),
+            expect: Some(expect.into()),
+            input: String::new(),
+        }
+    }
+
+    /// 确认文本是否已满足
+    fn matched(&self) -> bool {
+        self.expect
+            .as_ref()
+            .is_none_or(|want| self.input.trim() == want.trim())
+    }
+
+    /// 处理按键
+    pub(crate) fn handle(&mut self, chord: Chord) -> ConfirmOutcome {
+        match chord.code {
+            KeyCode::Esc => ConfirmOutcome::Cancel,
+            KeyCode::Enter => {
+                if self.matched() {
+                    ConfirmOutcome::Confirm
+                } else {
+                    ConfirmOutcome::None
+                }
+            }
+            KeyCode::Backspace => {
+                self.input.pop();
+                ConfirmOutcome::None
+            }
+            KeyCode::Char('y') if self.expect.is_none() => ConfirmOutcome::Confirm,
+            KeyCode::Char('n') if self.expect.is_none() => ConfirmOutcome::Cancel,
+            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
+                self.input.push(c);
+                ConfirmOutcome::None
+            }
+            _ => ConfirmOutcome::None,
+        }
+    }
+}
+
 /// 处理一个按键后的结果
 pub(crate) enum FormOutcome {
     /// 继续编辑
@@ -246,5 +329,40 @@ mod tests {
     fn esc_cancels() {
         let mut f = sample();
         assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::Cancel));
+    }
+
+    #[test]
+    fn confirm_yes_no() {
+        let mut c = Confirm::new("t", "m");
+        assert!(matches!(
+            c.handle(chord(KeyCode::Char('y'))),
+            ConfirmOutcome::Confirm
+        ));
+        let mut c = Confirm::new("t", "m");
+        assert!(matches!(
+            c.handle(chord(KeyCode::Char('n'))),
+            ConfirmOutcome::Cancel
+        ));
+    }
+
+    #[test]
+    fn confirm_typed_requires_exact_match() {
+        let mut c = Confirm::typed("删除", "输入名字", "survival");
+        for ch in "surviva".chars() {
+            assert!(matches!(
+                c.handle(chord(KeyCode::Char(ch))),
+                ConfirmOutcome::None
+            ));
+        }
+        // 差一个字符，回车不通过
+        assert!(matches!(
+            c.handle(chord(KeyCode::Enter)),
+            ConfirmOutcome::None
+        ));
+        c.handle(chord(KeyCode::Char('l')));
+        assert!(matches!(
+            c.handle(chord(KeyCode::Enter)),
+            ConfirmOutcome::Confirm
+        ));
     }
 }

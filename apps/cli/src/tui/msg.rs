@@ -15,4 +15,6 @@ pub(crate) enum Msg {
         /// 行数据
         rows: Vec<RowItem>,
     },
+    /// 后台动作完成（备份 / 校验等），回填一条提示并刷新当前页
+    Toast(String),
 }

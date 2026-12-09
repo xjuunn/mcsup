@@ -434,3 +434,68 @@ pub(crate) fn form_modal(
     let block = panel(theme, &form.title, true);
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
+
+/// 危险操作确认浮层：标题 + 说明 +（可选）输入确认文本，居中弹出
+pub(crate) fn confirm_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    dialog: &crate::tui::form::Confirm,
+) {
+    let width = area.width.min(56);
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(4);
+    for seg in dialog.message.split('\n') {
+        lines.push(Line::from(Span::styled(
+            seg.to_owned(),
+            Style::default().fg(theme.fg),
+        )));
+    }
+    if let Some(expect) = &dialog.expect {
+        lines.push(Line::from(vec![
+            Span::styled("输入 ", Style::default().fg(theme.dim)),
+            Span::styled(
+                expect.clone(),
+                Style::default()
+                    .fg(theme.accent_alt)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" 确认：", Style::default().fg(theme.dim)),
+            Span::styled(format!("{}▏", dialog.input), Style::default().fg(theme.fg)),
+        ]));
+    } else {
+        lines.push(Line::from(vec![
+            Span::styled(
+                " y ",
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" 确认   ", Style::default().fg(theme.dim)),
+            Span::styled(
+                " n ",
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.crashed)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" 取消", Style::default().fg(theme.dim)),
+        ]));
+    }
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(4)
+        .min(area.height);
+    let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
+    let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
+    let popup = vertical.split(area)[0];
+    let popup = horizontal.split(popup)[0];
+    frame.render_widget(Clear, popup);
+    let block = panel(theme, &dialog.title, true).border_style(Style::default().fg(theme.crashed));
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        popup,
+    );
+}

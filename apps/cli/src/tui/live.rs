@@ -11,12 +11,12 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use mcsup::bootstrap::Mcsup;
-use mcsup::domain::backup::{Page, SnapshotStatus};
+use mcsup::domain::backup::{Page, RestoreTarget, RetentionInput, SnapshotStatus};
 use mcsup::domain::server::content::ContentKind;
 use mcsup::domain::server::settings::SettingKey;
 use mcsup::domain::server::status::ServerStatus;
-use mcsup::port::StopSpec;
-use mcsup::service::{ListOptions, ServerSettingsService, StartOptions};
+use mcsup::port::{CancellationToken, StopSpec};
+use mcsup::service::{CreateOptions, ListOptions, ServerSettingsService, StartOptions};
 use tokio::runtime::Handle;
 
 use super::data::DataSource;
@@ -320,6 +320,90 @@ impl DataSource for LiveSource {
     fn restart_server(&self, name: &str) -> Result<String, String> {
         self.stop_server(name)?;
         self.start_server(name)
+    }
+
+    fn backup_create(&self, server: &str) {
+        let svc = self.mc.backup.clone();
+        let server = server.to_owned();
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let options = CreateOptions {
+                label: None,
+                scope: None,
+                no_reuse: false,
+                flush_wait_ms: None,
+            };
+            let cancel = CancellationToken::new();
+            let msg = match svc.create(&server, &options, &cancel) {
+                Ok(out) => format!(
+                    "备份完成 {}（{} 文件 · {} 字节）",
+                    out.snapshot.id, out.snapshot.files, out.snapshot.total_bytes
+                ),
+                Err(err) => format!("备份失败：{err}"),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+    }
+
+    fn backup_delete(&self, server: &str, snapshot: &str) {
+        let svc = self.mc.backup.clone();
+        let server = server.to_owned();
+        let snapshot = snapshot.to_owned();
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let msg = match svc.delete(&server, &snapshot) {
+                Ok(out) => format!("已删除快照 {}", out.snapshot.id),
+                Err(err) => format!("删除失败：{err}"),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+    }
+
+    fn backup_verify(&self, server: &str, snapshot: &str) {
+        let svc = self.mc.backup.clone();
+        let server = server.to_owned();
+        let snapshot = snapshot.to_owned();
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let msg = match svc.verify(&server, &snapshot, &mut |_, _| {}) {
+                Ok(out) if out.is_healthy() => format!("校验通过 {}", out.snapshot.id),
+                Ok(out) => format!("校验发现 {} 个损坏对象", out.broken.len()),
+                Err(err) => format!("校验失败：{err}"),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+    }
+
+    fn backup_prune(&self, server: &str) {
+        let svc = self.mc.backup.clone();
+        let server = server.to_owned();
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let msg = match svc.prune(&server, RetentionInput::default(), false) {
+                Ok(out) => format!(
+                    "已清理：删除 {} 快照 · 回收 {} 字节",
+                    out.removed.len(),
+                    out.bytes_reclaimed
+                ),
+                Err(err) => format!("清理失败：{err}"),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+    }
+
+    fn backup_restore(&self, server: &str, snapshot: &str) {
+        let svc = self.mc.backup.clone();
+        let server = server.to_owned();
+        let snapshot = snapshot.to_owned();
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let cancel = CancellationToken::new();
+            let msg = match svc.restore(&server, &snapshot, &RestoreTarget::InPlace, &cancel) {
+                Ok(out) => format!("已恢复 {} 文件到 {}", out.files, out.destination.display()),
+                Err(err) => format!("恢复失败：{err}"),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
     }
 }
 

@@ -91,8 +91,14 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     if app.keymap_open {
         widgets::keymap_overlay(frame, area, theme, app.mode, keys::all());
     }
-    if let Some(form) = &app.modal {
-        widgets::form_modal(frame, area, theme, form);
+    match &app.modal {
+        Some(crate::tui::app::Modal::Form(form)) => {
+            widgets::form_modal(frame, area, theme, form);
+        }
+        Some(crate::tui::app::Modal::Confirm { dialog, .. }) => {
+            widgets::confirm_modal(frame, area, theme, dialog);
+        }
+        None => {}
     }
 }
 
@@ -100,14 +106,21 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
 fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
     match app.tab {
         Tab::Servers => render_servers(frame, area, app, theme),
-        Tab::Help => render_pairs(frame, area, theme, "帮助", HELP_ENTRIES),
+        Tab::Help => render_pairs(frame, area, theme, "帮助", HELP_ENTRIES, None),
         _ => {
             let rows: Vec<(&str, &str)> = app
                 .tab_rows
                 .iter()
                 .map(|r| (r.title.as_str(), r.detail.as_str()))
                 .collect();
-            render_pairs(frame, area, theme, app.tab.label(), &rows);
+            render_pairs(
+                frame,
+                area,
+                theme,
+                app.tab.label(),
+                &rows,
+                Some(app.row_selected),
+            );
         }
     }
 }
@@ -162,6 +175,7 @@ fn render_pairs(
     theme: Theme,
     title: &str,
     rows: &[(&str, &str)],
+    selected: Option<usize>,
 ) {
     let block = widgets::panel(theme, title, true);
     let inner = block.inner(area);
@@ -182,12 +196,19 @@ fn render_pairs(
     }
     let lines: Vec<Line<'_>> = rows
         .iter()
-        .map(|(primary, detail)| {
+        .enumerate()
+        .map(|(i, (primary, detail))| {
+            let is_sel = selected == Some(i);
+            let marker = if is_sel { "▸" } else { " " };
+            let primary_style = if is_sel {
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
+            };
             Line::from(vec![
-                Span::styled(
-                    format!(" {primary}"),
-                    Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-                ),
+                Span::styled(format!(" {marker} {primary}"), primary_style),
                 Span::styled(format!("  {detail}"), Style::default().fg(theme.dim)),
             ])
         })
