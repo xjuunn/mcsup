@@ -18,8 +18,10 @@ mod app;
 mod command;
 mod data;
 mod keys;
+mod live;
 mod model;
 mod run;
+mod tab;
 mod theme;
 mod ui;
 mod widgets;
@@ -35,5 +37,8 @@ mod snapshot_tests;
 ///
 /// 终端初始化或运行失败时返回错误
 pub(crate) fn start(inline: bool) -> anyhow::Result<()> {
-    run::run(inline)
+    let mc = crate::bootstrap::open_mcsup_with_remotes()?;
+    let exe = std::env::current_exe()?;
+    let source: Box<dyn data::DataSource> = Box::new(live::LiveSource::new(mc, exe));
+    run::run(inline, source)
 }

@@ -150,9 +150,11 @@ pub(crate) enum Action {
     EnterSelect,
     /// 回退一级
     Back,
-    /// 下一 / 上一面板
-    NextPane,
-    PrevPane,
+    /// 下一 / 上一页签
+    NextTab,
+    PrevTab,
+    /// 直达第 N 个页签（1 起）
+    Tab(usize),
     /// 直达第 N 个面板
     Pane(usize),
     /// 导航
@@ -214,15 +216,25 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(Normal, [k(':')], Action::EnterCommand, "命令模式"),
     bind!(Normal, [k('/')], Action::EnterSearch, "搜索"),
     bind!(Normal, [named(KeyCode::Esc)], Action::Back, "返回"),
-    bind!(Normal, [named(KeyCode::Tab)], Action::NextPane, "下一面板"),
+    bind!(Normal, [named(KeyCode::Tab)], Action::NextTab, "下一页签"),
     bind!(
         Normal,
         [named(KeyCode::BackTab)],
-        Action::PrevPane,
-        "上一面板"
+        Action::PrevTab,
+        "上一页签"
     ),
-    bind!(Normal, [k('1')], Action::Pane(0), "面板 1"),
-    bind!(Normal, [k('2')], Action::Pane(1), "面板 2"),
+    bind!(Normal, [k(']')], Action::NextTab, "下一页签"),
+    bind!(Normal, [k('[')], Action::PrevTab, "上一页签"),
+    bind!(Normal, [k('1')], Action::Tab(1), "页签：服务器"),
+    bind!(Normal, [k('2')], Action::Tab(2), "页签：备份"),
+    bind!(Normal, [k('3')], Action::Tab(3), "页签：Mod"),
+    bind!(Normal, [k('4')], Action::Tab(4), "页签：Java"),
+    bind!(Normal, [k('5')], Action::Tab(5), "页签：远端"),
+    bind!(Normal, [k('6')], Action::Tab(6), "页签：插件"),
+    bind!(Normal, [k('7')], Action::Tab(7), "页签：配置"),
+    bind!(Normal, [k('8')], Action::Tab(8), "页签：帮助"),
+    bind!(Normal, [k('h')], Action::Pane(0), "聚焦列表"),
+    bind!(Normal, [k('l')], Action::OpenConsole, "聚焦控制台"),
     // 导航
     bind!(Normal, [k('j')], Action::MoveDown, "下移"),
     bind!(Normal, [k('k')], Action::MoveUp, "上移"),

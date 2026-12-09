@@ -79,6 +79,7 @@ pub(crate) struct WorkspaceView {
 
 impl WorkspaceView {
     /// 骨架阶段样例数据：覆盖所有状态，便于查看配色与布局
+    #[cfg(test)]
     pub(crate) fn sample() -> Self {
         let servers = vec![
             ServerView {
@@ -176,6 +177,7 @@ impl WorkspaceView {
 }
 
 /// 样例控制台历史（骨架阶段）
+#[cfg(test)]
 pub(crate) fn sample_console(server: &str) -> Vec<ConsoleLine> {
     let raw = [
         "INFO Starting minecraft server version 1.20.1",
@@ -200,4 +202,13 @@ pub(crate) fn sample_console(server: &str) -> Vec<ConsoleLine> {
             text: format!("[{server}] {line}"),
         })
         .collect()
+}
+
+/// 通用列表行（非 Servers 页使用：备份 / Java / 插件 / 配置 …）
+#[derive(Debug, Clone)]
+pub(crate) struct RowItem {
+    /// 主文本
+    pub(crate) title: String,
+    /// 次文本（说明）
+    pub(crate) detail: String,
 }

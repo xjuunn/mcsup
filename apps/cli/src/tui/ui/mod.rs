@@ -1,92 +1,88 @@
-//! TUI 屏幕布局：把标题栏 / 状态栏 / 列表 / 控制台 / 浮层拼起来
+//! TUI 屏幕布局：标题栏 / 页签栏 / 主体 / 状态栏 / 浮层
 //!
-//! 只读 [`App`]，不修改状态。布局按终端宽度自适应：宽屏左右两栏（列表 + 控制台），
-//! 窄屏上下堆叠。所有区块都用同一套 [`super::widgets`] 组件，保证风格一致。
+//! 只读 [`App`]。Servers 页是列表 + 控制台；其它页渲染各自的行数据。布局按宽度
+//! 自适应，组件统一取自 [`super::widgets`]。
 
 mod console;
 mod list;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
 
 use crate::tui::app::{App, Pane};
 use crate::tui::command;
 use crate::tui::keys::{self, Mode};
+use crate::tui::tab::Tab;
 use crate::tui::theme::Theme;
 use crate::tui::widgets;
 
 /// 底部状态栏里的全局快捷键提示
 const FOOTER_HINTS: &[(&str, &str)] = &[
     ("Space", "菜单"),
-    ("j/k", "移动"),
+    ("1-8", "页签"),
     (":", "命令"),
     ("?", "帮助"),
     ("q", "退出"),
 ];
 
-/// 帮助浮层里的键位概览
+/// 帮助页 / 浮层里的键位概览
 pub(crate) const HELP_ENTRIES: &[(&str, &str)] = &[
+    ("1-8 / Tab", "切换页签"),
     ("j / k  ↑↓", "上移 / 下移"),
     ("g g / G", "到顶 / 到底"),
-    ("Ctrl+d/u", "下半页 / 上半页"),
-    ("Tab / 1 2", "切换面板"),
+    ("h / l", "聚焦列表 / 控制台"),
+    ("Enter", "打开 / 聚焦"),
     ("Space", "leader 菜单（which-key）"),
     ("Space s/x/R", "启动 / 停止 / 重启"),
-    ("Space m/j/r/...", "Mod / Java / 远端 子菜单"),
     ("v", "多选模式"),
-    ("Enter", "打开 / 聚焦"),
     (":", "命令模式"),
     ("/", "搜索"),
-    ("?", "打开 / 关闭本帮助"),
+    ("?", "帮助"),
     ("q / Ctrl+C", "退出"),
 ];
 
 /// 绘制整屏
-pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, theme: Theme) {
+pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
+    let theme = app.theme;
     let area = frame.area();
     frame.render_widget(ratatui::widgets::Block::default().style(theme.text()), area);
 
     let rows = Layout::vertical([
         Constraint::Length(1), // 标题栏
+        Constraint::Length(1), // 页签栏
         Constraint::Min(3),    // 主体
         Constraint::Length(1), // 状态 / 命令栏
     ])
     .split(area);
 
     widgets::header(frame, rows[0], theme, &app.view.name);
-    render_body(frame, rows[1], app, theme);
+    widgets::tab_bar(frame, rows[1], theme, app.tab);
+    render_body(frame, rows[2], app, theme);
 
-    // 底部一行：命令/搜索模式显示输入栏，其余显示状态栏
     match app.mode {
-        Mode::Command => {
-            widgets::command_bar(frame, rows[2], theme, ':', &app.command_line);
-        }
-        Mode::Search => {
-            widgets::command_bar(frame, rows[2], theme, '/', &app.search);
-        }
-        _ => {
-            widgets::status_bar(
-                frame,
-                rows[2],
-                theme,
-                app.mode,
-                FOOTER_HINTS,
-                app.toast.as_deref(),
-            );
-        }
+        Mode::Command => widgets::command_bar(frame, rows[3], theme, ':', &app.command_line),
+        Mode::Search => widgets::command_bar(frame, rows[3], theme, '/', &app.search),
+        _ => widgets::status_bar(
+            frame,
+            rows[3],
+            theme,
+            app.mode,
+            FOOTER_HINTS,
+            app.toast.as_deref(),
+        ),
     }
 
-    // which-key：前缀激活时贴在主体底部
     let wk = app.which_key();
     if !wk.is_empty() {
         let prefix = keys::keys_label(&app.prefix);
-        widgets::which_key(frame, rows[1], theme, &prefix, &wk);
+        widgets::which_key(frame, rows[2], theme, &prefix, &wk);
     }
-
-    // 命令模式补全候选
     if app.mode == Mode::Command && !app.command_line.trim().is_empty() {
         let items = command::complete(&app.command_line);
-        widgets::completions(frame, rows[1], theme, &items);
+        widgets::completions(frame, rows[2], theme, &items);
     }
 
     if app.help_open {
@@ -97,8 +93,24 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, theme: Theme) {
     }
 }
 
-/// 主体区：宽屏左右分栏，窄屏上下堆叠
+/// 主体区
 fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
+    match app.tab {
+        Tab::Servers => render_servers(frame, area, app, theme),
+        Tab::Help => render_pairs(frame, area, theme, "帮助", HELP_ENTRIES),
+        _ => {
+            let rows: Vec<(&str, &str)> = app
+                .tab_rows
+                .iter()
+                .map(|r| (r.title.as_str(), r.detail.as_str()))
+                .collect();
+            render_pairs(frame, area, theme, app.tab.label(), &rows);
+        }
+    }
+}
+
+/// Servers 页：宽屏左右分栏（列表 + 控制台），窄屏上下堆叠
+fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
     let wide = area.width >= 80;
     let (list_area, console_area) = if wide {
         let cols = Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)])
@@ -110,7 +122,6 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
         (rows[0], rows[1])
     };
 
-    // 列表
     if app.view.servers.is_empty() {
         list::render_empty(frame, list_area, theme, app.pane == Pane::List);
     } else {
@@ -124,7 +135,6 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
         );
     }
 
-    // 控制台标题带上来源与内存
     let title = app.view.current().map_or_else(
         || "控制台".to_owned(),
         |s| format!("控制台 · {} · {} · {}", s.name, s.origin, s.memory),
@@ -140,4 +150,44 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
         app.mode == Mode::Insert,
         app.pane == Pane::Console,
     );
+}
+
+/// 通用「主文本 + 说明」列表页（备份 / Java / 插件 / 配置 / 帮助）
+fn render_pairs(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    title: &str,
+    rows: &[(&str, &str)],
+) {
+    let block = widgets::panel(theme, title, true);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 {
+        return;
+    }
+    if rows.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "（空）",
+                Style::default().fg(theme.dim),
+            )))
+            .centered(),
+            inner,
+        );
+        return;
+    }
+    let lines: Vec<Line<'_>> = rows
+        .iter()
+        .map(|(primary, detail)| {
+            Line::from(vec![
+                Span::styled(
+                    format!(" {primary}"),
+                    Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("  {detail}"), Style::default().fg(theme.dim)),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
 }

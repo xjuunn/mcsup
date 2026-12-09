@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wr
 
 use super::keys::{self, Binding, Chord, Mode};
 use super::theme::{StatusKind, Theme};
+use crate::tui::tab::Tab;
 
 /// 状态徽标：圆点 + 文案，按状态着色
 pub(crate) fn status_badge(theme: Theme, kind: StatusKind) -> Span<'static> {
@@ -342,4 +343,34 @@ pub(crate) fn completions(
         .collect();
     let block = panel(theme, "补全", true);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// 顶部页签栏：数字 + 标题，当前页签高亮
+pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: Tab) {
+    let block = Block::default().style(Style::default().bg(theme.header_bg));
+    frame.render_widget(block, area);
+    let mut spans: Vec<Span<'_>> = vec![Span::raw(" ")];
+    for t in Tab::ALL {
+        let selected = *t == active;
+        let style = if selected {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.dim)
+        };
+        spans.push(Span::styled(
+            format!(" {} {} ", t.number(), t.label()),
+            style,
+        ));
+        spans.push(Span::raw(" "));
+    }
+    let pad = Rect {
+        x: area.x + 1,
+        y: area.y,
+        width: area.width.saturating_sub(2),
+        height: area.height,
+    };
+    frame.render_widget(Paragraph::new(Line::from(spans)), pad);
 }

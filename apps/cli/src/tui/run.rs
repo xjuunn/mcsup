@@ -15,9 +15,8 @@ use ratatui::crossterm::terminal::{
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::app::App;
-use super::data::SampleSource;
+use super::data::DataSource;
 use super::keys::Chord;
-use super::theme::Theme;
 use super::ui;
 
 /// 每帧轮询按键的间隔：决定界面刷新粒度（后续接实时数据时也按它做轻量刷新）
@@ -31,7 +30,7 @@ const TICK: std::time::Duration = std::time::Duration::from_millis(120);
 /// # Errors
 ///
 /// 终端初始化、绘制或读取按键 / 尺寸失败时返回错误
-pub(crate) fn run(inline: bool) -> anyhow::Result<()> {
+pub(crate) fn run(inline: bool, source: Box<dyn DataSource>) -> anyhow::Result<()> {
     // release 下 `panic = "abort"`，`Drop` 不执行：恐慌退出前必须由钩子恢复终端，
     // 否则会把用户留在 raw mode / 备用屏里。钩子链在既有钩子之前，先恢复再转交。
     let previous = std::panic::take_hook();
@@ -41,7 +40,7 @@ pub(crate) fn run(inline: bool) -> anyhow::Result<()> {
     }));
 
     let mut terminal = setup(inline)?;
-    let result = event_loop(&mut terminal);
+    let result = event_loop(&mut terminal, source);
     restore(inline);
     result
 }
@@ -78,12 +77,14 @@ fn terminal_rows() -> u16 {
 }
 
 /// 主循环
-fn event_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> anyhow::Result<()> {
-    let theme = Theme::dark();
-    let mut app = App::new(Box::new(SampleSource::new()));
+fn event_loop(
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    source: Box<dyn DataSource>,
+) -> anyhow::Result<()> {
+    let mut app = App::new(source);
 
     loop {
-        terminal.draw(|frame| ui::draw(frame, &app, theme))?;
+        terminal.draw(|frame| ui::draw(frame, &app))?;
         if app.should_quit {
             break;
         }

@@ -10,16 +10,13 @@ use ratatui::layout::Rect;
 
 use crate::tui::app::App;
 use crate::tui::data::SampleSource;
-use crate::tui::theme::Theme;
 use crate::tui::ui;
 
 fn render(width: u16, height: u16) -> Vec<String> {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("terminal");
     let app = App::new(Box::new(SampleSource::new()));
-    terminal
-        .draw(|frame| ui::draw(frame, &app, Theme::dark()))
-        .expect("draw");
+    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
     let buffer = terminal.backend().buffer().clone();
     let area = Rect::new(0, 0, buffer.area.width, buffer.area.height);
     let mut lines = Vec::new();
@@ -74,9 +71,7 @@ fn help_overlay_renders_when_open() {
     let mut terminal = Terminal::new(backend).expect("terminal");
     let mut app = App::new(Box::new(SampleSource::new()));
     app.apply(crate::tui::keys::Action::ToggleHelp);
-    terminal
-        .draw(|frame| ui::draw(frame, &app, Theme::dark()))
-        .expect("draw");
+    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
     let buffer = terminal.backend().buffer().clone();
     let mut text = String::new();
     for y in 0..buffer.area.height {

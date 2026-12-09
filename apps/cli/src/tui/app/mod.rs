@@ -11,7 +11,8 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use super::command::{self, LocalCmd, Parsed};
 use super::data::DataSource;
 use super::keys::{self, Action, Chord, Mode, Resolve};
-use super::model::{ConsoleLine, WorkspaceView};
+use super::model::{ConsoleLine, RowItem, WorkspaceView};
+use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
 
 /// 当前聚焦的区块
@@ -42,6 +43,10 @@ pub(crate) struct App {
     pub(crate) console: Vec<ConsoleLine>,
     /// 聚焦区块
     pub(crate) pane: Pane,
+    /// 当前页签
+    pub(crate) tab: Tab,
+    /// 当前页签的行数据（非 Servers 页）
+    pub(crate) tab_rows: Vec<RowItem>,
     /// 当前模式
     pub(crate) mode: Mode,
     /// leader 已按前缀（Normal/Select）
@@ -82,10 +87,12 @@ impl App {
             .current()
             .map(|s| source.console(&s.name))
             .unwrap_or_default();
-        Self {
+        let mut app = Self {
             view,
             console,
             pane: Pane::List,
+            tab: Tab::Servers,
+            tab_rows: Vec::new(),
             mode: Mode::Normal,
             prefix: Vec::new(),
             selection: BTreeSet::new(),
@@ -101,7 +108,9 @@ impl App {
             theme_name: "dark",
             sort_key: "name",
             source,
-        }
+        };
+        app.refresh_tab();
+        app
     }
 
     /// which-key 可续键（前缀激活时）；否则空
@@ -198,10 +207,34 @@ impl App {
         }
     }
 
-    /// 执行一个服务命令 id（骨架阶段只提示；接线时改这里调用 service）
+    /// 执行一个服务命令 id
+    ///
+    /// 生命周期动作（启动/停止/重启）走真实 service 并刷新视图；其余命令暂提示
+    /// 「功能接线中」，接线时在这里加分支即可。
     fn run_id(&mut self, id: &str) {
-        let desc = command::desc_of(id).unwrap_or(id);
-        self.toast = Some(format!("{desc}：功能接线中"));
+        let name = self.view.current().map(|s| s.name.clone());
+        let result = match (id, name.as_deref()) {
+            ("server.start", Some(n)) => self.source.start_server(n),
+            ("server.stop", Some(n)) => self.source.stop_server(n),
+            ("server.restart", Some(n)) => self.source.restart_server(n),
+            ("server.start" | "server.stop" | "server.restart", None) => {
+                Err("未选择服务器".to_owned())
+            }
+            _ => {
+                let desc = command::desc_of(id).unwrap_or(id);
+                self.toast = Some(format!("{desc}：功能接线中"));
+                return;
+            }
+        };
+        match result {
+            Ok(msg) => {
+                self.toast = Some(msg);
+                self.reload_workspace();
+                self.reload_console();
+                self.refresh_tab();
+            }
+            Err(err) => self.toast = Some(err),
+        }
     }
 
     /// 应用一个语义动作
@@ -225,8 +258,13 @@ impl App {
                 self.selection.insert(self.view.selected);
             }
             Action::Back => self.on_back(),
-            Action::NextPane => self.cycle_pane(true),
-            Action::PrevPane => self.cycle_pane(false),
+            Action::NextTab => self.set_tab(self.tab.step(true)),
+            Action::PrevTab => self.set_tab(self.tab.step(false)),
+            Action::Tab(n) => {
+                if let Some(tab) = Tab::from_number(n) {
+                    self.set_tab(tab);
+                }
+            }
             Action::Pane(n) => self.pane = if n == 0 { Pane::List } else { Pane::Console },
             Action::MoveUp => self.on_move(-1, false),
             Action::MoveDown => self.on_move(1, false),
@@ -274,13 +312,6 @@ impl App {
         } else if self.pane == Pane::Console {
             self.pane = Pane::List;
         }
-    }
-
-    fn cycle_pane(&mut self, forward: bool) {
-        self.pane = match (self.pane, forward) {
-            (Pane::List, true) | (Pane::Console, false) => Pane::Console,
-            _ => Pane::List,
-        };
     }
 
     fn on_move(&mut self, delta: isize, to_top: bool) {
@@ -332,6 +363,32 @@ impl App {
         }
     }
 
+    /// 切换页签并刷新其数据
+    fn set_tab(&mut self, tab: Tab) {
+        if tab != self.tab {
+            self.tab = tab;
+            self.prefix.clear();
+            self.refresh_tab();
+        }
+    }
+
+    /// 刷新当前页签的行数据
+    pub(crate) fn refresh_tab(&mut self) {
+        let server = self.view.current().map(|s| s.name.clone());
+        self.tab_rows = self.source.tab_rows(self.tab, server.as_deref());
+    }
+
+    /// 重新读取工作区快照（保留按名字的选中项）
+    pub(crate) fn reload_workspace(&mut self) {
+        let selected = self.view.current().map(|s| s.name.clone());
+        self.view = self.source.workspace();
+        if let Some(name) = selected
+            && let Some(pos) = self.view.servers.iter().position(|s| s.name == name)
+        {
+            self.view.selected = pos;
+        }
+    }
+
     /// 刷新控制台历史（切换服务器 / 接真实数据时调用）
     pub(crate) fn reload_console(&mut self) {
         self.console_scroll = 0;
@@ -362,7 +419,9 @@ impl App {
                 self.toast = Some("已清空控制台显示".to_owned());
             }
             LocalCmd::Reload => {
+                self.reload_workspace();
                 self.reload_console();
+                self.refresh_tab();
                 self.toast = Some("已刷新".to_owned());
             }
             LocalCmd::Sort(arg) => {
@@ -489,12 +548,7 @@ mod tests {
         assert!(!a.which_key().is_empty(), "which-key 应有候选");
         a.handle_chord(chord(KeyCode::Char('s')));
         assert!(a.prefix.is_empty());
-        assert!(
-            a.toast
-                .as_deref()
-                .unwrap_or_default()
-                .contains("功能接线中")
-        );
+        assert!(a.toast.is_some());
     }
 
     #[test]
@@ -516,12 +570,7 @@ mod tests {
         }
         a.handle_chord(chord(KeyCode::Enter));
         assert_eq!(a.mode, Mode::Normal);
-        assert!(
-            a.toast
-                .as_deref()
-                .unwrap_or_default()
-                .contains("功能接线中")
-        );
+        assert!(a.toast.is_some());
     }
 
     #[test]

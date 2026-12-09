@@ -33,6 +33,21 @@
 | Leader pending | `Space` / `g` | 等待下一键，超时 1.5s 或 `Esc` 取消 | 选完执行 |
 | Overlay | `?` / 危险操作 | 模态：帮助、which-key、确认 | `Esc` / `y`·`n` |
 
+## 页签
+
+顶部页签栏，每个页签一个领域，快捷键 `1`–`8` 直达或 `Tab`/`Shift+Tab`/`[` `]` 循环：
+
+| # | 页签 | 内容 |
+| --- | --- | --- |
+| 1 | 服务器 | 服务器列表 + 控制台（列表/控制台分栏，`h`/`l` 切焦点） |
+| 2 | 备份 | 选中服务器的快照列表 |
+| 3 | Mod | 选中服务器的 Mod 列表 |
+| 4 | Java | 已注册 Java 运行时 |
+| 5 | 远端 | 已配对远端 |
+| 6 | 插件 | 已安装插件 |
+| 7 | 配置 | 平台配置 |
+| 8 | 帮助 | 键位概览 |
+
 ## 全局键位
 
 | 键 | 作用 |
@@ -41,8 +56,9 @@
 | `Space` | leader（which-key） |
 | `?` | 帮助浮层 |
 | `Esc` | 回退一级：浮层→Insert→Select→Normal；清 pending 前缀 |
-| `Tab` / `Shift+Tab` | 下一 / 上一面板 |
-| `1`…`9` | 直达第 N 个面板 |
+| `Tab` / `Shift+Tab` / `[` `]` | 下一 / 上一页签 |
+| `1`…`8` | 直达第 N 个页签 |
+| `h` / `l` | 聚焦列表 / 控制台（Servers 页） |
 | `/` | 搜索当前面板；`n`/`N` 下一个/上一个命中 |
 | `q` | 关闭当前浮层/面板；顶层再按退出 |
 | `Ctrl+C` | 强制退出（Insert 里先清空输入） |
@@ -278,13 +294,18 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 
 ## 实现状态
 
-当前为**界面骨架 + 本地交互已实现**：
+**已接线（真实 service，`tui/live.rs`）**：
 
-- 已实现：模式（Normal/Insert/Select/Command/Search）、`Space` leader + which-key、
-  `:` 命令框架与补全、Select 多选、**主题切换**（`dark` / `light` /
-  `high-contrast`，`:theme` 或 `Space v t`）、**列表排序**（`:sort` 或
-  `Space v s`，按 name/status/origin）、本地命令 `:echo` / `:clear` / `:reload` /
-  `:theme` / `:sort`、帮助与键位浏览器。
-- 未接线：服务命令（启停/备份/日志/mod/远端/插件等）只回「功能接线中」提示。
-  接真实数据时替换 `data::DataSource`，并把 `app::run_id` 的占位分支换成 service
-  调用；`keys::BINDINGS` 与 `command::COMMANDS` 不用改。
+- 页签栏（顶部，`1-8` / `Tab` 切换）。
+- 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
+  （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）。
+- Java：运行时列表（`java.list`）。
+- 本地交互：主题（`:theme` / `Space v t`）、排序（`:sort` / `Space v s`）、
+  `:echo` / `:clear` / `:reload`、which-key、命令补全、多选、帮助 / 键位浏览器。
+
+**待接线**：备份 / Mod / 远端 / 插件 / 配置页（异步 service，如 `mods.list`、
+`plugin.*`、`backup.create` 进度、`java.install`、`modpack`）。这些需要后台
+运行时 + 通道把结果回填到 UI；下一步实现。当前这些页显示「暂未接线」占位。
+
+接法固定：读走 `tui/live.rs` 的 `tab_rows`，动作在 `app::run_id` 加分派；新增
+快捷键仍是往 `keys::BINDINGS` 加一行。

@@ -1,31 +1,51 @@
 //! 数据来源抽象：把「界面要的数据从哪来」与「界面怎么画」分开
 //!
-//! 骨架阶段用 [`SampleSource`] 提供示例数据，界面无需真实后端即可完整运行。
-//! 接真实数据时实现同一个 [`DataSource`]（内部调用 `ServerLifecycleService`
-//! 的 `describe` / `statuses_for` / `log_watch`），`App` 与所有组件不动——这是
-//! 「先做界面、后接功能」的接缝。
+//! [`LiveSource`](super::live::LiveSource) 接真实 service；[`SampleSource`] 供
+//! 测试与无后端场景。界面只依赖本 trait，换数据源不动组件。
 
-use super::model::{ConsoleLine, WorkspaceView};
+use super::model::{ConsoleLine, RowItem, WorkspaceView};
+use super::tab::Tab;
 
 /// 界面数据来源
+///
+/// 读方法同步（TUI 事件循环是阻塞的）；动作方法返回面向用户的成功 / 失败文案。
 pub(crate) trait DataSource {
-    /// 一份工作区快照（服务器列表 + 初始选中项）
+    /// 当前工作区快照（服务器列表 + 选中项）
     fn workspace(&self) -> WorkspaceView;
 
     /// 某台服务器的控制台历史
     fn console(&self, server: &str) -> Vec<ConsoleLine>;
+
+    /// 某个页签的行数据（Servers 页另走 workspace/console）
+    fn tab_rows(&self, tab: Tab, server: Option<&str>) -> Vec<RowItem>;
+
+    /// 启动（默认：该数据源不支持）
+    fn start_server(&self, _name: &str) -> Result<String, String> {
+        Err("当前数据源不支持启动".to_owned())
+    }
+    /// 停止
+    fn stop_server(&self, _name: &str) -> Result<String, String> {
+        Err("当前数据源不支持停止".to_owned())
+    }
+    /// 重启
+    fn restart_server(&self, _name: &str) -> Result<String, String> {
+        Err("当前数据源不支持重启".to_owned())
+    }
 }
 
-/// 骨架阶段的示例数据源
+/// 骨架 / 测试用的示例数据源
+#[cfg(test)]
 pub(crate) struct SampleSource;
 
+#[cfg(test)]
 impl SampleSource {
-    /// 构造示例数据源
+    /// 构造
     pub(crate) fn new() -> Self {
         Self
     }
 }
 
+#[cfg(test)]
 impl DataSource for SampleSource {
     fn workspace(&self) -> WorkspaceView {
         WorkspaceView::sample()
@@ -33,5 +53,15 @@ impl DataSource for SampleSource {
 
     fn console(&self, server: &str) -> Vec<ConsoleLine> {
         super::model::sample_console(server)
+    }
+
+    fn tab_rows(&self, tab: Tab, _server: Option<&str>) -> Vec<RowItem> {
+        if tab == Tab::Servers {
+            return Vec::new();
+        }
+        vec![RowItem {
+            title: tab.label().to_owned(),
+            detail: "示例数据".to_owned(),
+        }]
     }
 }
