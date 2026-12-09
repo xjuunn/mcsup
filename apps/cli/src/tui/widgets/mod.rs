@@ -374,3 +374,63 @@ pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: T
     };
     frame.render_widget(Paragraph::new(Line::from(spans)), pad);
 }
+
+/// 表单模态：字段列表 + 保存行，居中弹出
+pub(crate) fn form_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    form: &crate::tui::form::Form,
+) {
+    let width = area.width.min(64);
+    let rows = form.fields.len() + 1;
+    let height = u16::try_from(rows)
+        .unwrap_or(u16::MAX)
+        .saturating_add(4)
+        .min(area.height);
+    let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
+    let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
+    let popup = vertical.split(area)[0];
+    let popup = horizontal.split(popup)[0];
+    frame.render_widget(Clear, popup);
+
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(rows);
+    for (i, f) in form.fields.iter().enumerate() {
+        let selected = i == form.selected;
+        let marker = if selected { "▸ " } else { "  " };
+        let value = if selected && form.editing {
+            format!("{}▏", f.value)
+        } else {
+            f.value.clone()
+        };
+        let label_style = if selected {
+            theme.accent_style()
+        } else {
+            Style::default().fg(theme.dim)
+        };
+        let value_style = if selected {
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{marker}{:<14}", f.label), label_style),
+            Span::styled(value, value_style),
+        ]));
+    }
+    let save_selected = form.selected == form.fields.len();
+    lines.push(Line::from(Span::styled(
+        if save_selected {
+            "▸ 保存"
+        } else {
+            "  保存"
+        },
+        if save_selected {
+            theme.accent_style()
+        } else {
+            Style::default().fg(theme.dim)
+        },
+    )));
+    let block = panel(theme, &form.title, true);
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+}

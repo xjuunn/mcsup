@@ -3,6 +3,7 @@
 //! [`LiveSource`](super::live::LiveSource) 接真实 service；[`SampleSource`] 供
 //! 测试与无后端场景。界面只依赖本 trait，换数据源不动组件。
 
+use super::form::Field;
 use super::model::{ConsoleLine, RowItem, WorkspaceView};
 use super::tab::Tab;
 
@@ -21,6 +22,15 @@ pub(crate) trait DataSource {
 
     /// 请求异步加载某服务器的 Mod 列表（默认：数据源不提供异步读）
     fn request_mods(&self, _server: Option<&str>) {}
+
+    /// 读取服务设置表单（默认：数据源不支持）
+    fn settings_form(&self, _name: &str) -> Result<Vec<Field>, String> {
+        Err("当前数据源不支持设置".to_owned())
+    }
+    /// 应用设置（默认：数据源不支持）
+    fn apply_settings(&self, _name: &str, _pairs: &[(String, String)]) -> Result<String, String> {
+        Err("当前数据源不支持设置".to_owned())
+    }
 
     /// 启动（默认：该数据源不支持）
     fn start_server(&self, _name: &str) -> Result<String, String> {

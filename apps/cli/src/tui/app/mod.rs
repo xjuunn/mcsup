@@ -11,6 +11,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::command::{self, LocalCmd, Parsed};
 use super::data::DataSource;
+use super::form::{Form, FormOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ConsoleLine, RowItem, WorkspaceView};
 use super::msg::Msg;
@@ -69,6 +70,8 @@ pub(crate) struct App {
     pub(crate) keymap_open: bool,
     /// 状态栏临时提示
     pub(crate) toast: Option<String>,
+    /// 当前模态表单（服务设置等）
+    pub(crate) modal: Option<Form>,
     /// 请求退出
     pub(crate) should_quit: bool,
     /// 当前主题
@@ -114,6 +117,7 @@ impl App {
             help_open: false,
             keymap_open: false,
             toast: None,
+            modal: None,
             should_quit: false,
             theme: Theme::dark(),
             theme_name: "dark",
@@ -149,6 +153,15 @@ impl App {
         // 全局：Ctrl+C 永远退出
         if chord.code == KeyCode::Char('c') && chord.mods.contains(KeyModifiers::CONTROL) {
             self.should_quit = true;
+            return;
+        }
+        // 模态打开时独占按键
+        if let Some(mut form) = self.modal.take() {
+            match form.handle(chord) {
+                FormOutcome::None => self.modal = Some(form),
+                FormOutcome::Cancel => self.toast = Some("已取消".to_owned()),
+                FormOutcome::Submit(pairs) => self.submit_settings(&pairs),
+            }
             return;
         }
         match self.mode {
@@ -268,6 +281,7 @@ impl App {
             Action::ToggleKeymap => self.keymap_open = !self.keymap_open,
             Action::CycleTheme => self.cycle_theme(),
             Action::CycleSort => self.sort_next(),
+            Action::ServerSettings => self.open_settings(),
             Action::EnterCommand => {
                 self.mode = Mode::Command;
                 self.command_line.clear();
@@ -413,6 +427,35 @@ impl App {
             && let Some(pos) = self.view.servers.iter().position(|s| s.name == name)
         {
             self.view.selected = pos;
+        }
+    }
+
+    /// 打开选中服务器的设置表单
+    fn open_settings(&mut self) {
+        let Some(name) = self.view.current().map(|s| s.name.clone()) else {
+            self.toast = Some("未选择服务器".to_owned());
+            return;
+        };
+        match self.source.settings_form(&name) {
+            Ok(fields) => {
+                self.modal = Some(Form::new(format!("服务设置 · {name}"), fields));
+            }
+            Err(err) => self.toast = Some(err),
+        }
+    }
+
+    /// 提交设置表单
+    fn submit_settings(&mut self, pairs: &[(String, String)]) {
+        let Some(name) = self.view.current().map(|s| s.name.clone()) else {
+            return;
+        };
+        match self.source.apply_settings(&name, pairs) {
+            Ok(msg) => {
+                self.toast = Some(msg);
+                self.reload_workspace();
+                self.refresh_tab();
+            }
+            Err(err) => self.toast = Some(err),
         }
     }
 
@@ -665,6 +708,15 @@ mod tests {
         assert_eq!(a.view.servers[0].status, StatusKind::Running);
         // 选中项按名字保留（初始选中 survival）
         assert_eq!(a.view.servers[a.view.selected].name, "survival");
+    }
+
+    #[test]
+    fn server_settings_without_source_toasts() {
+        let mut a = app();
+        a.apply(Action::ServerSettings);
+        // SampleSource 不支持设置，应给出提示而非 panic
+        assert!(a.modal.is_none());
+        assert!(a.toast.is_some());
     }
 
     #[test]

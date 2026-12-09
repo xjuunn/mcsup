@@ -17,6 +17,7 @@
 mod app;
 mod command;
 mod data;
+mod form;
 mod keys;
 mod live;
 mod model;

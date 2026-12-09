@@ -91,6 +91,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     if app.keymap_open {
         widgets::keymap_overlay(frame, area, theme, app.mode, keys::all());
     }
+    if let Some(form) = &app.modal {
+        widgets::form_modal(frame, area, theme, form);
+    }
 }
 
 /// 主体区

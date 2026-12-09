@@ -142,6 +142,8 @@ pub(crate) enum Action {
     CycleTheme,
     /// 切换排序（循环 name/status/origin）
     CycleSort,
+    /// 打开服务设置表单
+    ServerSettings,
     /// 进入命令模式
     EnterCommand,
     /// 进入搜索
@@ -285,6 +287,7 @@ pub(crate) static BINDINGS: &[Binding] = &[
         Action::Run("server.props"),
         "编辑属性"
     ),
+    bind!(Normal, [SPACE, k('S')], Action::ServerSettings, "服务设置"),
     bind!(
         Normal,
         [SPACE, k('d')],

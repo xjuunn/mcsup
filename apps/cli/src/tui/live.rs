@@ -13,12 +13,14 @@ use std::time::Duration;
 use mcsup::bootstrap::Mcsup;
 use mcsup::domain::backup::{Page, SnapshotStatus};
 use mcsup::domain::server::content::ContentKind;
+use mcsup::domain::server::settings::SettingKey;
 use mcsup::domain::server::status::ServerStatus;
 use mcsup::port::StopSpec;
-use mcsup::service::{ListOptions, StartOptions};
+use mcsup::service::{ListOptions, ServerSettingsService, StartOptions};
 use tokio::runtime::Handle;
 
 use super::data::DataSource;
+use super::form::Field;
 use super::model::{ConsoleLine, LogLevel, RowItem, ServerView, WorkspaceView};
 use super::msg::Msg;
 use super::tab::Tab;
@@ -254,6 +256,45 @@ impl DataSource for LiveSource {
                 rows,
             });
         });
+    }
+
+    fn settings_form(&self, name: &str) -> Result<Vec<Field>, String> {
+        let srv = self.mc.registry.get(name).map_err(|err| err.to_string())?;
+        let s = &srv.meta.settings;
+        Ok(vec![
+            Field::text(
+                "java-version",
+                "Java 大版本",
+                s.java_major.map_or_else(String::new, |m| m.to_string()),
+            ),
+            Field::text(
+                "ram",
+                "内存上限(MiB)",
+                s.ram_mib.map_or_else(String::new, |n| n.to_string()),
+            ),
+            Field::choice(
+                "autostart",
+                "开机自启",
+                s.autostart.to_string(),
+                vec!["true".to_owned(), "false".to_owned()],
+            ),
+        ])
+    }
+
+    fn apply_settings(&self, name: &str, pairs: &[(String, String)]) -> Result<String, String> {
+        let svc = ServerSettingsService::new(Arc::clone(&self.mc.registry), self.mc.java.clone());
+        let mut changed = 0usize;
+        for (key, value) in pairs {
+            let value = value.trim();
+            if value.is_empty() {
+                continue;
+            }
+            let key = SettingKey::parse(key).map_err(|err| err.to_string())?;
+            svc.set(name, key, value, &mut || {}, &mut |_| {})
+                .map_err(|err| err.to_string())?;
+            changed += 1;
+        }
+        Ok(format!("已保存 {changed} 项设置"))
     }
 
     fn start_server(&self, name: &str) -> Result<String, String> {
