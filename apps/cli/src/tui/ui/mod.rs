@@ -10,51 +10,90 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 
 use crate::tui::app::{App, Pane};
+use crate::tui::command;
+use crate::tui::keys::{self, Mode};
 use crate::tui::theme::Theme;
 use crate::tui::widgets;
 
-/// 底部状态栏里展示的全局快捷键提示
+/// 底部状态栏里的全局快捷键提示
 const FOOTER_HINTS: &[(&str, &str)] = &[
-    ("↑↓", "选择"),
-    ("Enter", "进入/发送"),
-    ("Tab", "切换面板"),
+    ("Space", "菜单"),
+    ("j/k", "移动"),
+    (":", "命令"),
     ("?", "帮助"),
     ("q", "退出"),
 ];
 
-/// 帮助浮层里的完整键位表（与 keymap 一致）
+/// 帮助浮层里的键位概览
 pub(crate) const HELP_ENTRIES: &[(&str, &str)] = &[
-    ("↑ / ↓  j / k", "在列表或控制台中移动"),
-    ("Home / End", "跳到顶部 / 底部"),
-    ("Enter", "列表进入控制台；控制台聚焦/发送命令"),
-    ("Tab", "在服务器列表与控制台之间切换"),
-    ("Esc", "返回上一级（输入 → 浏览 → 列表）"),
-    ("s / x / r", "启动 / 停止 / 重启（功能开发中）"),
+    ("j / k  ↑↓", "上移 / 下移"),
+    ("g g / G", "到顶 / 到底"),
+    ("Ctrl+d/u", "下半页 / 上半页"),
+    ("Tab / 1 2", "切换面板"),
+    ("Space", "leader 菜单（which-key）"),
+    ("Space s/x/R", "启动 / 停止 / 重启"),
+    ("Space m/j/r/...", "Mod / Java / 远端 子菜单"),
+    ("v", "多选模式"),
+    ("Enter", "打开 / 聚焦"),
+    (":", "命令模式"),
+    ("/", "搜索"),
     ("?", "打开 / 关闭本帮助"),
-    ("q / Ctrl+C", "退出 mcsup tui"),
+    ("q / Ctrl+C", "退出"),
 ];
 
 /// 绘制整屏
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, theme: Theme) {
     let area = frame.area();
-    // 铺底色：整屏先刷一遍背景，避免组件间空隙露出终端默认色
     frame.render_widget(ratatui::widgets::Block::default().style(theme.text()), area);
 
     let rows = Layout::vertical([
         Constraint::Length(1), // 标题栏
         Constraint::Min(3),    // 主体
-        Constraint::Length(1), // 状态栏
+        Constraint::Length(1), // 状态 / 命令栏
     ])
     .split(area);
 
     widgets::header(frame, rows[0], theme, &app.view.name);
-
     render_body(frame, rows[1], app, theme);
 
-    widgets::footer(frame, rows[2], theme, FOOTER_HINTS, app.toast.as_deref());
+    // 底部一行：命令/搜索模式显示输入栏，其余显示状态栏
+    match app.mode {
+        Mode::Command => {
+            widgets::command_bar(frame, rows[2], theme, ':', &app.command_line);
+        }
+        Mode::Search => {
+            widgets::command_bar(frame, rows[2], theme, '/', &app.search);
+        }
+        _ => {
+            widgets::status_bar(
+                frame,
+                rows[2],
+                theme,
+                app.mode,
+                FOOTER_HINTS,
+                app.toast.as_deref(),
+            );
+        }
+    }
+
+    // which-key：前缀激活时贴在主体底部
+    let wk = app.which_key();
+    if !wk.is_empty() {
+        let prefix = keys::keys_label(&app.prefix);
+        widgets::which_key(frame, rows[1], theme, &prefix, &wk);
+    }
+
+    // 命令模式补全候选
+    if app.mode == Mode::Command && !app.command_line.trim().is_empty() {
+        let items = command::complete(&app.command_line);
+        widgets::completions(frame, rows[1], theme, &items);
+    }
 
     if app.help_open {
         widgets::help_overlay(frame, area, theme, HELP_ENTRIES);
+    }
+    if app.keymap_open {
+        widgets::keymap_overlay(frame, area, theme, app.mode, keys::all());
     }
 }
 
@@ -75,10 +114,17 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
     if app.view.servers.is_empty() {
         list::render_empty(frame, list_area, theme, app.pane == Pane::List);
     } else {
-        list::render(frame, list_area, theme, &app.view, app.pane == Pane::List);
+        list::render(
+            frame,
+            list_area,
+            theme,
+            &app.view,
+            &app.selection,
+            app.pane == Pane::List,
+        );
     }
 
-    // 控制台标题带上来源与内存，让详情信息在聚焦控制台时也能一眼看到
+    // 控制台标题带上来源与内存
     let title = app.view.current().map_or_else(
         || "控制台".to_owned(),
         |s| format!("控制台 · {} · {} · {}", s.name, s.origin, s.memory),
@@ -91,7 +137,7 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
         &app.console,
         app.console_scroll,
         &app.input,
-        app.input_active,
+        app.mode == Mode::Insert,
         app.pane == Pane::Console,
     );
 }

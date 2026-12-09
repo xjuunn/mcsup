@@ -3,6 +3,8 @@
 //! 按可用宽度自适应列：窄屏只显示「状态点 + 名称」，宽屏才显示版本/变体/在线/
 //! 时长等列。选中行整行高亮，状态用彩色圆点。表格不画竖线，靠留白分组。
 
+use std::collections::BTreeSet;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Modifier, Style};
@@ -19,6 +21,7 @@ pub(crate) fn render(
     area: Rect,
     theme: Theme,
     view: &WorkspaceView,
+    selection: &BTreeSet<usize>,
     focused: bool,
 ) {
     let block = crate::tui::widgets::panel(theme, "服务器", focused);
@@ -67,13 +70,21 @@ pub(crate) fn render(
         .enumerate()
         .map(|(i, s)| {
             let selected = i == view.selected;
+            let multi = selection.contains(&i);
             let mut cells = vec![Cell::from(status_badge(theme, s.status))];
-            let name_style = if selected {
-                theme.selected()
+            let (name_text, name_style) = if selected {
+                (s.name.clone(), theme.selected())
+            } else if multi {
+                (
+                    format!("▪ {}", s.name),
+                    Style::default()
+                        .fg(theme.accent_alt)
+                        .add_modifier(Modifier::BOLD),
+                )
             } else {
-                Style::default().fg(theme.fg)
+                (s.name.clone(), Style::default().fg(theme.fg))
             };
-            cells.push(Cell::from(Span::styled(s.name.clone(), name_style)));
+            cells.push(Cell::from(Span::styled(name_text, name_style)));
             let dim = if selected {
                 Style::default().fg(theme.bg).bg(theme.accent)
             } else {

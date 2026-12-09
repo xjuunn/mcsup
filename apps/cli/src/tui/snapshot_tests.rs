@@ -73,7 +73,7 @@ fn help_overlay_renders_when_open() {
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).expect("terminal");
     let mut app = App::new(Box::new(SampleSource::new()));
-    app.apply(crate::tui::action::Action::ToggleHelp);
+    app.apply(crate::tui::keys::Action::ToggleHelp);
     terminal
         .draw(|frame| ui::draw(frame, &app, Theme::dark()))
         .expect("draw");

@@ -676,7 +676,8 @@ CLI 必须非常薄：`Parse → Validate → Call Service → Display → Exit 
 theme（设计令牌）/ model（视图模型）/ data（数据来源抽象，当前为样例）/
 action（语义动作 + 键盘映射）/ app（状态机）/ widgets / ui（布局）/ run（事件
 循环）分层，先做界面、后接数据。接入真实数据时替换 `data::DataSource` 实现即可，
-组件与布局不动。
+组件与布局不动。完整设计（模式、键位、`:` 命令、leader 菜单、快捷键架构）见
+`docs/tui.md`。
 
 # MCP
 

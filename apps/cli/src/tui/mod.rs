@@ -14,9 +14,10 @@
 //! - [`widgets`] / [`ui`]：可复用组件与页面布局；
 //! - [`run`]：唯一接触终端的事件循环。
 
-mod action;
 mod app;
+mod command;
 mod data;
+mod keys;
 mod model;
 mod run;
 mod theme;

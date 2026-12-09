@@ -1,0 +1,750 @@
+//! 键位注册表：模式、归一化按键、语义动作、绑定表、解析与 which-key
+//!
+//! 设计目标（见 `docs/tui.md` 的「快捷键架构」）：**键位是一张数据表**。分发
+//! （[`resolve`]）、which-key（[`continuations`]）、帮助页都从同一份 [`BINDINGS`]
+//! 派生。新增快捷键只需往表里加一行；事件循环、UI、which-key 不用改，因此少出错。
+//!
+//! 序列绑定天然支持 leader 与 `g` 前缀：`keys` 是多键切片，`resolve` 按前缀匹配，
+//! 还有更长匹配就返回 [`Resolve::Pending`]，正好驱动 which-key。
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+/// 交互模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// 导航 / 操作
+    Normal,
+    /// 控制台 / 搜索输入
+    Insert,
+    /// 服务器多选
+    Select,
+    /// `:` 命令行
+    Command,
+    /// `/` 过滤
+    Search,
+}
+
+impl Mode {
+    /// 状态栏徽标文案
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Normal => "NORMAL",
+            Self::Insert => "INSERT",
+            Self::Select => "SELECT",
+            Self::Command => "COMMAND",
+            Self::Search => "SEARCH",
+        }
+    }
+}
+
+/// 归一化按键：`(KeyCode, KeyModifiers)`，抹平平台差异
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Chord {
+    /// 按键
+    pub(crate) code: KeyCode,
+    /// 修饰键
+    pub(crate) mods: KeyModifiers,
+}
+
+impl Chord {
+    /// 从终端事件归一化
+    ///
+    /// 字母的大小写已经体现在 `KeyCode::Char` 里，因此去掉 `SHIFT` 修饰，避免
+    /// `Shift+r`（`Char('R')+SHIFT`）与 `Char('R')` 两种形态匹配不上。
+    pub(crate) fn from_event(event: KeyEvent) -> Self {
+        let mut mods = event.modifiers;
+        if matches!(event.code, KeyCode::Char(_)) {
+            mods.remove(KeyModifiers::SHIFT);
+        }
+        Self {
+            code: event.code,
+            mods,
+        }
+    }
+
+    /// 面向用户的按键文案（帮助 / which-key）
+    pub(crate) fn label(self) -> String {
+        let mut s = String::new();
+        if self.mods.contains(KeyModifiers::CONTROL) {
+            s.push_str("Ctrl+");
+        }
+        if self.mods.contains(KeyModifiers::ALT) {
+            s.push_str("Alt+");
+        }
+        match self.code {
+            KeyCode::Char(' ') => s.push_str("Space"),
+            KeyCode::Char(c) => s.push(c),
+            KeyCode::Esc => s.push_str("Esc"),
+            KeyCode::Enter => s.push_str("Enter"),
+            KeyCode::Tab => s.push_str("Tab"),
+            KeyCode::BackTab => s.push_str("Shift+Tab"),
+            KeyCode::Up => s.push('↑'),
+            KeyCode::Down => s.push('↓'),
+            KeyCode::Left => s.push('←'),
+            KeyCode::Right => s.push('→'),
+            KeyCode::Home => s.push_str("Home"),
+            KeyCode::End => s.push_str("End"),
+            KeyCode::PageUp => s.push_str("PgUp"),
+            KeyCode::PageDown => s.push_str("PgDn"),
+            KeyCode::Backspace => s.push_str("Bksp"),
+            KeyCode::Delete => s.push_str("Del"),
+            other => {
+                use std::fmt::Write as _;
+                let _ = write!(s, "{other:?}");
+            }
+        }
+        s
+    }
+}
+
+/// 按键序列文案（`Space s`）
+pub(crate) fn keys_label(keys: &[Chord]) -> String {
+    keys.iter().map(|c| c.label()).collect::<Vec<_>>().join(" ")
+}
+
+/// 普通字符
+pub(crate) const fn k(c: char) -> Chord {
+    Chord {
+        code: KeyCode::Char(c),
+        mods: KeyModifiers::NONE,
+    }
+}
+
+/// Ctrl + 字符
+pub(crate) const fn ctrl(c: char) -> Chord {
+    Chord {
+        code: KeyCode::Char(c),
+        mods: KeyModifiers::CONTROL,
+    }
+}
+
+/// 命名键（Esc / Enter / Tab …）
+pub(crate) const fn named(code: KeyCode) -> Chord {
+    Chord {
+        code,
+        mods: KeyModifiers::NONE,
+    }
+}
+
+/// Space（leader）
+pub(crate) const SPACE: Chord = k(' ');
+
+/// 语义动作：UI 动作 + 尚未接线的服务命令
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    /// 退出
+    Quit,
+    /// 帮助浮层
+    ToggleHelp,
+    /// 键位浏览器
+    ToggleKeymap,
+    /// 进入命令模式
+    EnterCommand,
+    /// 进入搜索
+    EnterSearch,
+    /// 进入多选
+    EnterSelect,
+    /// 回退一级
+    Back,
+    /// 下一 / 上一面板
+    NextPane,
+    PrevPane,
+    /// 直达第 N 个面板
+    Pane(usize),
+    /// 导航
+    MoveUp,
+    MoveDown,
+    MoveTop,
+    MoveBottom,
+    HalfPageUp,
+    HalfPageDown,
+    /// 确认 / 打开
+    Confirm,
+    /// 多选操作
+    SelectToggle,
+    SelectAll,
+    SelectCollapse,
+    /// 打开控制台 / 聚焦输入
+    OpenConsole,
+    FocusInput,
+    /// 复制 / 粘贴
+    YankName,
+    PasteName,
+    /// 服务命令（骨架阶段只提示接线中）
+    Run(&'static str),
+    /// 一次性提示
+    Hint(&'static str),
+}
+
+/// 一条绑定：`mode` 下依次按 `keys` 触发 `action`
+pub(crate) struct Binding {
+    /// 生效模式
+    pub(crate) mode: Mode,
+    /// 按键序列（可多键）
+    pub(crate) keys: &'static [Chord],
+    /// 语义动作
+    pub(crate) action: Action,
+    /// 说明（which-key / 帮助）
+    pub(crate) desc: &'static str,
+}
+
+macro_rules! bind {
+    ($mode:ident, [$($key:expr),+ $(,)?], $action:expr, $desc:expr) => {
+        Binding {
+            mode: Mode::$mode,
+            keys: &[$($key),+],
+            action: $action,
+            desc: $desc,
+        }
+    };
+}
+
+/// 全部绑定（唯一事实源）
+///
+/// 顺序不影响匹配（`resolve` 按前缀扫描）；把常用的放前面便于阅读。
+pub(crate) static BINDINGS: &[Binding] = &[
+    // ---- 全局 / Normal ----
+    bind!(Normal, [k('q')], Action::Quit, "退出"),
+    bind!(Normal, [ctrl('c')], Action::Quit, "强制退出"),
+    bind!(Normal, [k('?')], Action::ToggleHelp, "帮助"),
+    bind!(Normal, [k(':')], Action::EnterCommand, "命令模式"),
+    bind!(Normal, [k('/')], Action::EnterSearch, "搜索"),
+    bind!(Normal, [named(KeyCode::Esc)], Action::Back, "返回"),
+    bind!(Normal, [named(KeyCode::Tab)], Action::NextPane, "下一面板"),
+    bind!(
+        Normal,
+        [named(KeyCode::BackTab)],
+        Action::PrevPane,
+        "上一面板"
+    ),
+    bind!(Normal, [k('1')], Action::Pane(0), "面板 1"),
+    bind!(Normal, [k('2')], Action::Pane(1), "面板 2"),
+    // 导航
+    bind!(Normal, [k('j')], Action::MoveDown, "下移"),
+    bind!(Normal, [k('k')], Action::MoveUp, "上移"),
+    bind!(Normal, [named(KeyCode::Down)], Action::MoveDown, "下移"),
+    bind!(Normal, [named(KeyCode::Up)], Action::MoveUp, "上移"),
+    bind!(Normal, [ctrl('d')], Action::HalfPageDown, "下半页"),
+    bind!(Normal, [ctrl('u')], Action::HalfPageUp, "上半页"),
+    bind!(Normal, [k('g'), k('g')], Action::MoveTop, "到顶"),
+    bind!(Normal, [k('G')], Action::MoveBottom, "到底"),
+    bind!(Normal, [named(KeyCode::Enter)], Action::Confirm, "打开"),
+    bind!(Normal, [k('o')], Action::OpenConsole, "打开控制台"),
+    bind!(Normal, [k('i')], Action::FocusInput, "聚焦输入"),
+    bind!(Normal, [k('v')], Action::EnterSelect, "多选"),
+    bind!(Normal, [k('y')], Action::YankName, "复制名称"),
+    bind!(Normal, [k('p')], Action::PasteName, "粘贴"),
+    // Select
+    bind!(Select, [k('j')], Action::MoveDown, "扩展下移"),
+    bind!(Select, [k('k')], Action::MoveUp, "扩展上移"),
+    bind!(Select, [k('x')], Action::SelectToggle, "切换选中"),
+    bind!(Select, [k('%')], Action::SelectAll, "全选"),
+    bind!(Select, [k(';')], Action::SelectCollapse, "收起"),
+    bind!(Select, [named(KeyCode::Esc)], Action::Back, "清空选择"),
+    // ---- Space leader：高频动作平铺 ----
+    bind!(Normal, [SPACE, k('s')], Action::Run("server.start"), "启动"),
+    bind!(Normal, [SPACE, k('x')], Action::Run("server.stop"), "停止"),
+    bind!(
+        Normal,
+        [SPACE, k('R')],
+        Action::Run("server.restart"),
+        "重启"
+    ),
+    bind!(Normal, [SPACE, k('c')], Action::OpenConsole, "打开控制台"),
+    bind!(
+        Normal,
+        [SPACE, k('l')],
+        Action::Run("server.logs"),
+        "查看日志"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('b')],
+        Action::Run("server.backup.create"),
+        "备份"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('e')],
+        Action::Run("server.props"),
+        "编辑属性"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('d')],
+        Action::Run("server.remove"),
+        "删除"
+    ),
+    bind!(Normal, [SPACE, k('f')], Action::EnterSearch, "过滤/查找"),
+    bind!(Normal, [SPACE, k('?')], Action::ToggleKeymap, "键位帮助"),
+    bind!(Normal, [SPACE, k('q')], Action::Quit, "退出"),
+    bind!(Normal, [SPACE, SPACE], Action::EnterCommand, "命令面板"),
+    // ---- Space 子菜单 ----
+    // 备份
+    bind!(
+        Normal,
+        [SPACE, k('B'), k('c')],
+        Action::Run("server.backup.create"),
+        "备份：创建"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('B'), k('l')],
+        Action::Run("server.backup.list"),
+        "备份：列表"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('B'), k('r')],
+        Action::Run("server.backup.restore"),
+        "备份：恢复"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('B'), k('d')],
+        Action::Run("server.backup.delete"),
+        "备份：删除"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('B'), k('v')],
+        Action::Run("server.backup.verify"),
+        "备份：校验"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('B'), k('p')],
+        Action::Run("server.backup.prune"),
+        "备份：清理"
+    ),
+    // Mod
+    bind!(
+        Normal,
+        [SPACE, k('m'), k('l')],
+        Action::Run("server.mod.list"),
+        "Mod：列表"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('m'), k('a')],
+        Action::Run("server.mod.add"),
+        "Mod：添加"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('m'), k('r')],
+        Action::Run("server.mod.remove"),
+        "Mod：移除"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('m'), k('D')],
+        Action::Run("server.mod.disable"),
+        "Mod：停用"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('m'), k('u')],
+        Action::Run("server.mod.update"),
+        "Mod：更新"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('m'), k('o')],
+        Action::Run("server.mod.outdated"),
+        "Mod：过时"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('m'), k('f')],
+        Action::Run("server.mod.fix"),
+        "Mod：修复"
+    ),
+    // Java
+    bind!(
+        Normal,
+        [SPACE, k('j'), k('l')],
+        Action::Run("java.list"),
+        "Java：列表"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('j'), k('s')],
+        Action::Run("java.scan"),
+        "Java：扫描"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('j'), k('i')],
+        Action::Run("java.install"),
+        "Java：安装"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('j'), k('u')],
+        Action::Run("java.uninstall"),
+        "Java：卸载"
+    ),
+    // Remote
+    bind!(
+        Normal,
+        [SPACE, k('r'), k('l')],
+        Action::Run("remote.list"),
+        "远端：列表"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('r'), k('c')],
+        Action::Run("remote.connect"),
+        "远端：连接"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('r'), k('s')],
+        Action::Run("remote.status"),
+        "远端：状态"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('r'), k('p')],
+        Action::Run("remote.ping"),
+        "远端：ping"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('r'), k('d')],
+        Action::Run("remote.disconnect"),
+        "远端：断开"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('r'), k('v')],
+        Action::Run("remote.revoke"),
+        "远端：撤销"
+    ),
+    // Workspace
+    bind!(
+        Normal,
+        [SPACE, k('w'), k('i')],
+        Action::Run("workspace.init"),
+        "工作区：初始化"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('w'), k('l')],
+        Action::Run("workspace.list"),
+        "工作区：列表"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('w'), k('u')],
+        Action::Run("workspace.use"),
+        "工作区：切换"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('w'), k('r')],
+        Action::Run("workspace.remove"),
+        "工作区：删除"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('w'), k('d')],
+        Action::Run("workspace.doctor"),
+        "工作区：体检"
+    ),
+    // Plugin（代表性子集，其余按同法扩展）
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('l')],
+        Action::Run("plugin.list"),
+        "插件：列表"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('i')],
+        Action::Run("plugin.install"),
+        "插件：安装"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('e')],
+        Action::Run("plugin.enable"),
+        "插件：启用"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('D')],
+        Action::Run("plugin.disable"),
+        "插件：停用"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('s')],
+        Action::Run("plugin.start"),
+        "插件：启动"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('x')],
+        Action::Run("plugin.stop"),
+        "插件：停止"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('t')],
+        Action::Run("plugin.status"),
+        "插件：状态"
+    ),
+    // Goto（`g` 前缀同款，两段）
+    bind!(
+        Normal,
+        [SPACE, k('g'), k('s')],
+        Action::Pane(0),
+        "跳转：服务器"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('g'), k('d')],
+        Action::Pane(1),
+        "跳转：详情/控制台"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('g'), k('b')],
+        Action::Run("server.backup.list"),
+        "跳转：备份"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('g'), k('j')],
+        Action::Run("java.list"),
+        "跳转：Java"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('g'), k('p')],
+        Action::Run("plugin.list"),
+        "跳转：插件"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('g'), k('r')],
+        Action::Run("remote.list"),
+        "跳转：远端"
+    ),
+    // View
+    bind!(
+        Normal,
+        [SPACE, k('v'), k('t')],
+        Action::Hint("切换主题：功能接线中"),
+        "视图：主题"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('v'), k('s')],
+        Action::Hint("排序：功能接线中"),
+        "视图：排序"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('v'), k('c')],
+        Action::Hint("列开关：功能接线中"),
+        "视图：列"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('v'), k('z')],
+        Action::Hint("最大化面板：功能接线中"),
+        "视图：最大化"
+    ),
+    // Config
+    bind!(
+        Normal,
+        [SPACE, k('C'), k('s')],
+        Action::Run("config.show"),
+        "配置：查看"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('C'), k('e')],
+        Action::Run("config.set"),
+        "配置：设置"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('C'), k('u')],
+        Action::Run("config.unset"),
+        "配置：重置"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('C'), k('E')],
+        Action::Run("config.edit"),
+        "配置：编辑"
+    ),
+    // 跳转前缀 `g`
+    bind!(Normal, [k('g'), k('s')], Action::Pane(0), "跳转：服务器"),
+    bind!(
+        Normal,
+        [k('g'), k('b')],
+        Action::Run("server.backup.list"),
+        "跳转：备份"
+    ),
+    bind!(
+        Normal,
+        [k('g'), k('j')],
+        Action::Run("java.list"),
+        "跳转：Java"
+    ),
+    bind!(
+        Normal,
+        [k('g'), k('r')],
+        Action::Run("remote.list"),
+        "跳转：远端"
+    ),
+];
+
+/// 子菜单前缀 → 组名（供 which-key 标注，leaf 绑定只给具体动作说明）
+static MENUS: &[(Mode, &[Chord], &str)] = &[
+    (Mode::Normal, &[SPACE], "Space"),
+    (Mode::Normal, &[SPACE, k('B')], "备份"),
+    (Mode::Normal, &[SPACE, k('m')], "Mod"),
+    (Mode::Normal, &[SPACE, k('j')], "Java"),
+    (Mode::Normal, &[SPACE, k('r')], "远端"),
+    (Mode::Normal, &[SPACE, k('w')], "工作区"),
+    (Mode::Normal, &[SPACE, k('P')], "插件"),
+    (Mode::Normal, &[SPACE, k('g')], "跳转"),
+    (Mode::Normal, &[SPACE, k('v')], "视图"),
+    (Mode::Normal, &[SPACE, k('C')], "配置"),
+    (Mode::Normal, &[k('g')], "跳转"),
+];
+
+/// 解析结果
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resolve {
+    /// 命中完整序列
+    Execute(Action),
+    /// 命中前缀，还有更长的序列（继续等键 / which-key）
+    Pending,
+    /// 没有匹配
+    None,
+}
+
+/// 在 `mode` 下，给定已按的前缀与这次按键，解析出动作或继续等待
+pub(crate) fn resolve(mode: Mode, prefix: &[Chord], chord: Chord) -> Resolve {
+    let mut seq: Vec<Chord> = prefix.to_vec();
+    seq.push(chord);
+    let mut pending = false;
+    for b in BINDINGS.iter().filter(|b| b.mode == mode) {
+        if b.keys.len() < seq.len() {
+            continue;
+        }
+        if b.keys[..seq.len()] == seq[..] {
+            if b.keys.len() == seq.len() {
+                return Resolve::Execute(b.action);
+            }
+            pending = true;
+        }
+    }
+    if pending {
+        Resolve::Pending
+    } else {
+        Resolve::None
+    }
+}
+
+/// 某个前缀下的可续键与说明（which-key）
+pub(crate) fn continuations(mode: Mode, prefix: &[Chord]) -> Vec<(Chord, &'static str)> {
+    let mut out: Vec<(Chord, &'static str)> = Vec::new();
+    for b in BINDINGS.iter().filter(|b| b.mode == mode) {
+        if b.keys.len() <= prefix.len() || b.keys[..prefix.len()] != *prefix {
+            continue;
+        }
+        let next = b.keys[prefix.len()];
+        if out.iter().any(|(c, _)| *c == next) {
+            continue;
+        }
+        let mut child: Vec<Chord> = prefix.to_vec();
+        child.push(next);
+        let label = menu_label(mode, &child).unwrap_or(b.desc);
+        out.push((next, label));
+    }
+    out
+}
+
+/// 某前缀若是子菜单，返回组名
+fn menu_label(mode: Mode, prefix: &[Chord]) -> Option<&'static str> {
+    MENUS
+        .iter()
+        .find(|(m, keys, _)| *m == mode && *keys == prefix)
+        .map(|(_, _, label)| *label)
+}
+
+/// 全部绑定（供帮助页按模式列出）
+pub(crate) fn all() -> &'static [Binding] {
+    BINDINGS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(ch: char) -> Chord {
+        k(ch)
+    }
+
+    #[test]
+    fn single_key_resolves() {
+        assert_eq!(
+            resolve(Mode::Normal, &[], c('q')),
+            Resolve::Execute(Action::Quit)
+        );
+        assert_eq!(
+            resolve(Mode::Normal, &[], c(':')),
+            Resolve::Execute(Action::EnterCommand)
+        );
+    }
+
+    #[test]
+    fn leader_sequence_pends_then_executes() {
+        // Space 是前缀
+        assert_eq!(resolve(Mode::Normal, &[], SPACE), Resolve::Pending);
+        // Space s 命中启动
+        assert_eq!(
+            resolve(Mode::Normal, &[SPACE], c('s')),
+            Resolve::Execute(Action::Run("server.start"))
+        );
+        // Space m 仍是前缀
+        assert_eq!(resolve(Mode::Normal, &[SPACE], c('m')), Resolve::Pending);
+        // Space m l 命中
+        assert_eq!(
+            resolve(Mode::Normal, &[SPACE, c('m')], c('l')),
+            Resolve::Execute(Action::Run("server.mod.list"))
+        );
+    }
+
+    #[test]
+    fn unknown_chord_returns_none() {
+        assert_eq!(resolve(Mode::Normal, &[], c('Z')), Resolve::None);
+    }
+
+    #[test]
+    fn which_key_lists_continuations() {
+        let items = continuations(Mode::Normal, &[SPACE]);
+        assert!(items.iter().any(|(k, d)| *k == c('s') && *d == "启动"));
+        assert!(items.iter().any(|(k, d)| *k == c('m') && *d == "Mod"));
+        assert!(items.iter().any(|(k, d)| *k == c('B') && *d == "备份"));
+    }
+
+    #[test]
+    fn shift_letters_normalize() {
+        // Shift+R 的 KeyEvent 是 Char('R')+SHIFT，归一化后应与 Char('R') 匹配
+        let ev = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
+        let chord = Chord::from_event(ev);
+        assert_eq!(
+            resolve(Mode::Normal, &[SPACE], chord),
+            Resolve::Execute(Action::Run("server.restart"))
+        );
+    }
+}

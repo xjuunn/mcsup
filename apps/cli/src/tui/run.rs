@@ -1,7 +1,7 @@
 //! TUI 入口与事件循环：唯一接触终端的地方
 //!
 //! 进入 raw mode + 备用屏 → 循环「画一帧 → 读一个按键」→ 退出时恢复终端。
-//! 渲染只读 `App`，按键先经 [`super::action::resolve`] 折算成动作再交给 `App`；
+//! 渲染只读 `App`，按键先归一化为 [`super::keys::Chord`] 再交给 `App`；
 //! 本模块不含任何业务判定，换掉 `DataSource` 即可接真实数据。
 
 use std::io::{self, Stdout};
@@ -14,9 +14,9 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use super::action;
 use super::app::App;
 use super::data::SampleSource;
+use super::keys::Chord;
 use super::theme::Theme;
 use super::ui;
 
@@ -94,10 +94,7 @@ fn event_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> anyhow::Resu
             // 只处理按下，Windows 会产生 Release 事件；Resize / 鼠标等忽略，
             // 下一帧自动重排
             if key.kind != event::KeyEventKind::Release {
-                let ctx = app.key_context();
-                if let Some(action) = action::resolve(key, ctx) {
-                    app.apply(action);
-                }
+                app.handle_chord(Chord::from_event(key));
             }
         }
     }

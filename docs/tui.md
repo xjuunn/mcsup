@@ -1,0 +1,284 @@
+# TUI 设计（`mcsup tui`）
+
+本文件是 TUI 的**权威设计**：模式、键位、`:` 命令、leader 菜单、交互约定与
+快捷键架构。代码落点在 `apps/cli/src/tui/`。
+
+> **变更同步（硬性）**：任何对 TUI 键位、模式、`:` 命令、leader 菜单、组件或
+> 交互的调整，必须同步更新本文件；反之，改本文件后实现必须跟上。键位以
+> `tui/keys.rs` 的绑定表为准，本文件与之保持一致，二者不一致视为缺陷。
+
+## 设计原则（参考 Helix）
+
+| Helix 概念 | mcsup 落地 |
+| --- | --- |
+| 模式化（Normal / Insert / Select） | Normal 导航操作、Insert 输入、Select 多选服务器、Command `:` |
+| 选择先行 | 先选中服务器（可多选），`Space` 动作作用于选区 |
+| 不依赖 Ctrl | 主键位不用 Ctrl；`Ctrl+d/u` 半页、`Ctrl+o/i` 跳转历史作为可选加速 |
+| `Space` leader + which-key | 按前缀弹候选，逐层收窄，状态栏实时预览 |
+| `g` 两段 goto、`G` 到底 | `g g` 顶、`G` 底；`g` 前缀统一跳转 |
+| 计数前缀 | `3 j` 下移 3 行 |
+| `:` 命令模式 + 补全 | 全量 CLI 命令 + TUI 本地命令，逐段模糊补全 |
+| 多选区 | Select 模式选多台服务器，批量操作 |
+| jumplist / 搜索 | `Ctrl-o`/`Ctrl-i`；`/` 搜索 + `n`/`N` |
+
+## 模式
+
+| 模式 | 进入 | 行为 | 退出 |
+| --- | --- | --- | --- |
+| Normal | 默认 | 导航、选择、leader、命令、搜索 | `Esc` 到顶层 / `q` |
+| Insert | 控制台 `i`/`Enter`；`:set` 值编辑 | 字符进输入缓冲，`Enter` 提交 | `Esc` |
+| Select | `v` | 服务器列表多选，动作作用于全部选中 | `Esc` 清空 |
+| Command | `:` | 命令行，逐段补全 | `Esc` / 执行后 |
+| Search | `/` | 过滤当前面板 | `Enter` 确认，`Esc` 取消 |
+| Leader pending | `Space` / `g` | 等待下一键，超时 1.5s 或 `Esc` 取消 | 选完执行 |
+| Overlay | `?` / 危险操作 | 模态：帮助、which-key、确认 | `Esc` / `y`·`n` |
+
+## 全局键位
+
+| 键 | 作用 |
+| --- | --- |
+| `:` | 命令模式 |
+| `Space` | leader（which-key） |
+| `?` | 帮助浮层 |
+| `Esc` | 回退一级：浮层→Insert→Select→Normal；清 pending 前缀 |
+| `Tab` / `Shift+Tab` | 下一 / 上一面板 |
+| `1`…`9` | 直达第 N 个面板 |
+| `/` | 搜索当前面板；`n`/`N` 下一个/上一个命中 |
+| `q` | 关闭当前浮层/面板；顶层再按退出 |
+| `Ctrl+C` | 强制退出（Insert 里先清空输入） |
+| `Ctrl+o` / `Ctrl+i` | 跳转历史后退 / 前进（可选） |
+| 计数 `1-9` | 前缀修饰下一个动作 |
+
+## Normal 模式
+
+| 键 | 作用 |
+| --- | --- |
+| `h j k l` / `←↓↑→` | 左/下/上/右（j/k 列表移动，h/l 切面板） |
+| `Ctrl+d` / `Ctrl+u` | 下/上翻半页 |
+| `g g` / `G` | 到顶 / 到底 |
+| `{` / `}` | 上一组 / 下一组 |
+| `v` | 进入 Select |
+| `%` | 全选当前列表 |
+| `y` | 复制服务器名；`Y` 复制路径；`p` 粘贴到控制台输入 |
+| `m` | 收藏当前服务器；`'` 跳到收藏 |
+| `Enter` | 打开选中项 |
+| `o` | 为选中服务器打开控制台面板 |
+| `i` | 聚焦控制台输入（Insert） |
+| `g s` / `g b` / `g p` / `g j` / `g r` | 跳到 服务器/备份/插件/Java/远端 选择器 |
+| `Space` | leader |
+
+## Select 模式（多选）
+
+| 键 | 作用 |
+| --- | --- |
+| `j` / `k` | 移动并扩展选择 |
+| `x` | 切换当前项选中 |
+| `%` | 全选 |
+| `;` / `,` | 收起为单项 |
+| `Space …` | 对全部选中批量执行 |
+| `Esc` | 清空回 Normal |
+
+## `Space` leader 菜单（which-key）
+
+顶层 `Space`（高频动作平铺，其余进子菜单）：
+
+| 键 | 动作 | 键 | 动作 |
+| --- | --- | --- | --- |
+| `s` | 启动选中 | `b` | 备份（create） |
+| `x` | 停止选中 | `e` | 编辑 `server.properties` |
+| `R` | 重启选中 | `d` | 删除（输入名确认） |
+| `c` | 打开控制台 | `Space` | 命令面板（最近命令） |
+| `l` | 查看日志 | `?` | 键位帮助 |
+| `f` | 过滤/查找选择器 | `q` | 退出 |
+
+子菜单（`Space` + 组键 → 二级键）：
+
+| 组 | 前缀 | 二级动作 |
+| --- | --- | --- |
+| Backup | `Space B` | `c` create · `l` list · `r` restore · `d` delete · `v` verify · `p` prune |
+| Mod | `Space m` | `l` list · `a` add · `r` remove · `D` disable · `u` update · `o` outdated · `f` fix |
+| Java | `Space j` | `l` list · `s` scan · `i` install · `u` uninstall |
+| Remote | `Space r` | `l` list · `c` connect · `C` reconnect · `s` status · `p` ping · `d` disconnect · `v` revoke |
+| Workspace | `Space w` | `i` init · `l` list · `u` use · `r` remove · `d` doctor |
+| Plugin | `Space P` | `l` list · `i` install · `u` update · `e` enable · `D` disable · `s` start · `x` stop · `R` restart · `t` status · `c` call · `g` grant · `v` revoke · `L` logs · `k` rollback |
+| Goto | `Space g` | `s` 服务器 · `b` 备份 · `p` 插件 · `j` Java · `r` 远端 · `d` 详情 |
+| View | `Space v` | `t` 主题 · `s` 排序 · `c` 列开关 · `z` 最大化面板 · `h` 隐藏侧栏 |
+| Config | `Space C` | `s` show · `e` set · `u` unset · `E` edit |
+| Theme | `Space t` | 主题选择器（dark / light / high-contrast …） |
+
+which-key：按 `Space` 立即在底部列出可续键；再按组键列出二级；`Esc`/超时取消。
+
+## `:` 命令模式
+
+逐段模糊补全（命令→子命令→参数），作用于当前选中，可加范围前缀
+（`:1,3server start`、`:%server stop`，`%` = 全部选中）。命令名与 CLI 一致。
+
+### 服务器 `:server …`
+
+| 命令 | 说明 |
+| --- | --- |
+| `:server list` | 刷新列表 |
+| `:server create [name] [--variant v] [--version ver] [--modpack id]` | 新建 |
+| `:server install [name]` | 安装/更换核心 |
+| `:server start [name]` | 启动 |
+| `:server stop [name] [--grace s] [--force]` | 停止 |
+| `:server restart [name]` | 重启 |
+| `:server status [name]` | 状态 |
+| `:server console [name]` | 打开控制台面板 |
+| `:server send <cmd>` | 注入命令 |
+| `:server logs [name] [--tail n]` | 日志 |
+| `:server props [name]` | 查看 server.properties |
+| `:server set <key> <value>` | 设置属性（java-version/ram/…） |
+| `:server remove [name] [--purge]` | 删除（危险，确认） |
+| `:server link [name] --dir <path>` | 链接外部目录 |
+| `:server version [name]` | 版本信息 |
+
+### 备份 `:server backup …`
+
+| 命令 | 说明 |
+| --- | --- |
+| `:server backup create [name] [--label s] [--scope a,b] [--no-reuse]` | 创建 |
+| `:server backup list [name]` | 列表 |
+| `:server backup restore [name] <snapshot>` | 恢复（危险） |
+| `:server backup delete [name] <snapshot>` | 删除（危险） |
+| `:server backup verify [name] <snapshot>` | 校验 |
+| `:server backup prune [name] [--keep n]` | 清理（危险） |
+
+### Mod `:server mod …`
+
+| 命令 | 说明 |
+| --- | --- |
+| `:server mod list [name]` | 列出 |
+| `:server mod add <project>` | 添加 |
+| `:server mod remove <file>` | 移除 |
+| `:server mod disable <file…>` | 停用 |
+| `:server mod update [name]` | 更新 |
+| `:server mod outdated` | 可更新项 |
+| `:server mod fix [name] [--from-log] [--yes]` | 修复 |
+
+### 其它组
+
+| 命令组 | 命令 |
+| --- | --- |
+| Java | `:java list` · `scan` · `install <major>` · `uninstall <major>` |
+| Remote | `:remote list` · `connect <host>` · `reconnect <name>` · `status [name]` · `ping <name>` · `disconnect <name>` · `revoke <name>` · `serve [--listen addr]` |
+| Workspace | `:workspace init` · `list` · `use <name>` · `remove <name> [--purge]` · `doctor` |
+| Plugin | `:plugin list` · `install <ref>` · `update <id>` · `setup <id>` · `remove <id>` · `enable/disable/start/stop/restart <id>` · `status [id]` · `ops <id>` · `call <id> <op>` · `config <id>` · `grant/revoke <id> <cap>` · `block/unblock/quarantine/release <id>` · `logs <id>` · `verify <id>` · `rollback <id>` · `revocations` · `doctor` |
+| 平台 | `:doctor` · `:config show\|set\|unset\|edit` · `:version` · `:update` · `:tui` |
+
+### TUI 本地命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `:q` / `:quit` / `:qa` | 退出 |
+| `:w` / `:reload` | 刷新当前面板 / 重新扫描注册表与远端缓存 |
+| `:help [topic]` | 帮助；`:help server` 看该组 |
+| `:keymap` | 键位浏览器 |
+| `:theme <name>` | 切换主题 |
+| `:sort <key>` | 列表排序（name/status/origin/uptime） |
+| `:filter <expr>` | 过滤（`status:running origin:local`） |
+| `:select <range>` | 选中范围（`1,3`、`%`、`status:crashed`） |
+| `:echo <msg>` | 状态栏提示 |
+| `:clear` | 清空控制台显示（不动日志文件） |
+| `:log-level <lvl>` | 调整日志级别 |
+| `:export <path>` | 导出当前视图为文本 |
+| `:history` | 命令历史选择器 |
+
+### 参数补全来源
+
+| 参数类型 | 候选 |
+| --- | --- |
+| 服务器名 | 注册表 + 远端缓存 |
+| snapshot | 选中服务器的备份列表 |
+| Java major | 已注册运行时 + 已发布 LTS |
+| remote 名 | 配置 `[remotes.*]` |
+| plugin id | 已安装插件 |
+| 属性 key | `java-version/ram/autostart/backup-scope` |
+| 枚举 | `variant`、`scope`、`theme`、`log-level` |
+| 文件 | 当前服务器目录下的 jar / 配置 |
+
+## Insert 模式（控制台输入 / 搜索）
+
+| 键 | 作用 |
+| --- | --- |
+| 任意字符 | 进入输入缓冲 |
+| `Backspace` / `Delete` | 删除 |
+| `←` / `→` / `Home` / `End` | 行内移动 |
+| `↑` / `↓` | 命令历史 |
+| `Enter` | 发送 / 提交 |
+| `Tab` | 补全 |
+| `Esc` | 回 Normal（不发送） |
+
+## 其它设计
+
+| 设计 | 说明 |
+| --- | --- |
+| 计数前缀 | `3j`；`2Space s` 对前 2 台生效 |
+| 寄存器 | `y` 复制名、`Y` 复制路径、`p` 粘贴进输入；`"` 前缀选寄存器（预留） |
+| 收藏/标记 | `m` 收藏服务器，`'` 跳转；收藏置顶 |
+| 跳转历史 | `Ctrl-o`/`Ctrl-i` 在面板/服务器/快照间前后跳 |
+| 搜索 | `/` 过滤；`n`/`N` 循环；高亮 |
+| 多选 | Select 批量操作 |
+| which-key | 前缀键后底部列出可续键 |
+| 命令历史 | `:` 里 `↑`/`↓` 或 `:history` |
+| 状态栏 | 左：模式徽标 + 焦点；中：pending 键；右：toast/进度 |
+| 帮助浏览器 | `?`/`:keymap`：分组列出键位与 `:` 命令，可搜索 |
+| 主题 | dark / light / high-contrast / 无色（纯符号） |
+| 危险操作确认 | 删除/强停/恢复/清理 → 模态确认；删除需输入服务器名（沿用 CLI 口径） |
+| 可恢复 | 删除进 `.mcsup-trash`、停用进 `mods/disabled`，TUI 标注「可恢复」 |
+| 远端只读提示 | 远端服务器只读操作标 `只读`，写操作提示「在远端执行」 |
+| 鼠标（可选） | 滚轮滚动、点击选中；默认关闭可配 |
+| 取消/幂等 | 长操作可 `Esc` 取消；重复启动幂等 |
+
+## 快捷键架构（可扩展、少出错）
+
+核心思想：**键位是一张数据表，分发、which-key、帮助、文档都从同一份表派生**，
+不再在 `match` 里手写分支。
+
+模块（`apps/cli/src/tui/`）：
+
+| 模块 | 职责 |
+| --- | --- |
+| `keys.rs` | `Mode`、`Chord`（归一化按键）、`Action`（语义命令）、静态 `BINDINGS` 表、`resolve`、`continuations` |
+| `command.rs` | `:` 命令注册表（名字/说明/补全），解析成 `Action` |
+| `app/` | 状态机：`mode`、pending 前缀、选区、命令缓冲；把 `Action` 变成状态变更 |
+| `widgets/` | `which_key`、`command_bar`、`confirm`、`header`/`footer`/`panel`/`badge` |
+| `ui/` | 布局与面板，只读 `App` |
+| `run.rs` | 事件循环：`KeyEvent → Chord → resolve → Action → App` |
+
+关键点：
+
+- **`Chord`**：把 `crossterm::KeyEvent` 归一化成 `(KeyCode, KeyModifiers)`，忽略
+  平台差异（Release/Repeat、Shift 大小写）。所有匹配只认 `Chord`。
+- **序列绑定**：`Binding { mode, keys: &[Chord], action, desc }`。`keys` 可以是
+  多键（`Space s`、`g g`、`Space m l`），天然支持 leader 与 `g` 前缀，无需为
+  每层写专门代码。
+- **`resolve(mode, prefix, chord)`**：在所有绑定里找「以 `prefix+chord` 开头」的
+  项。恰好命中一个完整序列 → `Execute(action)`；还有更长的 → `Pending(新前缀)`
+  （同时驱动 which-key）；没有 → `None` 并清空前缀。
+- **which-key**：`continuations(mode, prefix)` 从同一张表取「下一键 + 说明」，
+  子菜单用 `MENUS` 表标注组名。帮助页也从 `BINDINGS` 生成。
+- **新增快捷键 = 往 `BINDINGS` 加一行**（+ 若需要，在 `App::apply` 处理该
+  `Action`）。无需改事件循环、无需改 UI、无需手写 which-key。
+- **`:` 命令**：`command.rs` 维护 `(名字, 说明, Action)` 表；`parse` 取第一个词
+  匹配并补全。新增命令同样是一行，补全自动生效。
+- **测试**：`keys.rs` 的 `resolve`/`continuations` 与 `command.rs` 的 `parse`
+  是纯函数，单测覆盖；渲染用 `TestBackend` 快照。
+
+### 示例（新增一个「锁定服务器」动作）
+
+```rust
+// keys.rs 的 BINDINGS 表里加一行
+Binding { mode: Mode::Normal, keys: &[SPACE, k('K')],
+          action: Action::LockSelected, desc: "锁定服务器" },
+// app::apply 里加一个分支处理 Action::LockSelected
+```
+
+which-key、帮助页、本文档的键位表随之只需补一行说明——分发与提示不写第二遍。
+
+## 实现状态
+
+当前为**界面骨架**：模式、leader/which-key、`:` 命令框架、Select 多选已就位，
+后端动作（启停/备份/日志等）尚未接线，触发时给出「功能接线中」提示。接真实
+数据时替换 `data::DataSource`，并把 `command.rs` / `app::apply` 里的占位分支
+换成 service 调用。
