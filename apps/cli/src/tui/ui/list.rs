@@ -1,0 +1,125 @@
+//! 服务器列表面板
+//!
+//! 按可用宽度自适应列：窄屏只显示「状态点 + 名称」，宽屏才显示版本/变体/在线/
+//! 时长等列。选中行整行高亮，状态用彩色圆点。表格不画竖线，靠留白分组。
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Cell, Paragraph, Row, Table};
+
+use super::super::model::WorkspaceView;
+use super::super::theme::Theme;
+use crate::tui::widgets::status_badge;
+
+/// 渲染列表；`focused` 决定边框是否高亮
+pub(crate) fn render(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    view: &WorkspaceView,
+    focused: bool,
+) {
+    let block = crate::tui::widgets::panel(theme, "服务器", focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    // 宽度自适应：< 46 列只放状态点 + 名称，避免挤成一团
+    let wide = inner.width >= 46;
+    let very_wide = inner.width >= 64;
+
+    let mut header_cells = vec![Cell::from("")];
+    header_cells.push(Cell::from(Span::styled(
+        "名称",
+        Style::default()
+            .fg(theme.faint)
+            .add_modifier(Modifier::BOLD),
+    )));
+    if very_wide {
+        header_cells.push(Cell::from(Span::styled(
+            "版本",
+            Style::default().fg(theme.faint),
+        )));
+        header_cells.push(Cell::from(Span::styled(
+            "变体",
+            Style::default().fg(theme.faint),
+        )));
+    }
+    if wide {
+        header_cells.push(Cell::from(Span::styled(
+            "在线",
+            Style::default().fg(theme.faint),
+        )));
+        header_cells.push(Cell::from(Span::styled(
+            "时长",
+            Style::default().fg(theme.faint),
+        )));
+    }
+    let header = Row::new(header_cells).height(1);
+
+    let rows: Vec<Row<'_>> = view
+        .servers
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let selected = i == view.selected;
+            let mut cells = vec![Cell::from(status_badge(theme, s.status))];
+            let name_style = if selected {
+                theme.selected()
+            } else {
+                Style::default().fg(theme.fg)
+            };
+            cells.push(Cell::from(Span::styled(s.name.clone(), name_style)));
+            let dim = if selected {
+                Style::default().fg(theme.bg).bg(theme.accent)
+            } else {
+                Style::default().fg(theme.dim)
+            };
+            if very_wide {
+                cells.push(Cell::from(Span::styled(s.version.clone(), dim)));
+                cells.push(Cell::from(Span::styled(s.variant.clone(), dim)));
+            }
+            if wide {
+                cells.push(Cell::from(Span::styled(s.players.clone(), dim)));
+                cells.push(Cell::from(Span::styled(s.uptime.clone(), dim)));
+            }
+            Row::new(cells).style(if selected {
+                Style::default().bg(theme.accent)
+            } else {
+                Style::default()
+            })
+        })
+        .collect();
+
+    let mut widths = vec![Constraint::Length(9), Constraint::Min(10)];
+    if very_wide {
+        widths.push(Constraint::Length(8));
+        widths.push(Constraint::Length(10));
+    }
+    if wide {
+        widths.push(Constraint::Length(8));
+        widths.push(Constraint::Length(8));
+    }
+
+    let table = Table::new(rows, widths).header(header).column_spacing(1);
+    frame.render_widget(table, inner);
+}
+
+/// 空列表时的占位
+pub(crate) fn render_empty(frame: &mut Frame<'_>, area: Rect, theme: Theme, focused: bool) {
+    let block = crate::tui::widgets::panel(theme, "服务器", focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "暂无服务器",
+            Style::default().fg(theme.dim),
+        )))
+        .centered(),
+        inner,
+    );
+}

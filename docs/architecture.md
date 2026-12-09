@@ -672,8 +672,11 @@ CLI 必须非常薄：`Parse → Validate → Call Service → Display → Exit 
 
 [目标] TUI 是 CLI 入口的一部分（与 CLI 同一个 app），基于 ratatui / crossterm，
 只负责 Input / Rendering / Interaction。业务统一进入 Service，禁止复制 CLI 的
-业务逻辑。当前尚未实现：`apps/cli` 只有交互选择器（`input.rs` 用 crossterm 的
-raw mode 读键位），没有任何全屏 TUI 模块。
+业务逻辑。当前已落地**界面骨架**（`apps/cli/src/tui/`）：`mcsup tui` 打开，
+theme（设计令牌）/ model（视图模型）/ data（数据来源抽象，当前为样例）/
+action（语义动作 + 键盘映射）/ app（状态机）/ widgets / ui（布局）/ run（事件
+循环）分层，先做界面、后接数据。接入真实数据时替换 `data::DataSource` 实现即可，
+组件与布局不动。
 
 # MCP
 

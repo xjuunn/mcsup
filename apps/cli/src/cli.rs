@@ -116,6 +116,12 @@ pub(crate) enum Command {
     #[command(about = crate::meta::version())]
     #[command(visible_alias = "ver")]
     Version,
+    #[command(about = crate::meta::tui())]
+    Tui {
+        /// 内联显示（占用当前终端，退出后保留滚动历史）；默认全屏备用屏
+        #[arg(long, help = crate::meta::tui_inline_arg())]
+        inline: bool,
+    },
     /// 平台插件：安装、启停、调用、授权与日志
     #[command(about = crate::meta::plugin())]
     #[command(visible_alias = "pl")]

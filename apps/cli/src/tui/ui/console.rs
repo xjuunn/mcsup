@@ -1,0 +1,117 @@
+//! 控制台面板：日志流 + 命令输入框
+//!
+//! 上部滚动日志（自动贴底，滚轮/上下键查看更早），底部一行输入框。日志按级别
+//! 着色；输入框聚焦时高亮边框并显示光标。当前是浏览态还是输入态由 `App` 给出。
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph};
+
+use super::super::model::{ConsoleLine, LogLevel};
+use super::super::theme::Theme;
+
+/// 渲染控制台；`input_active` 决定输入框是否聚焦
+#[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包成结构体反而更绕
+pub(crate) fn render(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    title: &str,
+    lines: &[ConsoleLine],
+    scroll_from_bottom: usize,
+    input: &str,
+    input_active: bool,
+    focused: bool,
+) {
+    let block = crate::tui::widgets::panel(theme, title, focused);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    // 底部固定一行给输入框，中间留给日志
+    let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+    let log_area = chunks[0];
+    let input_area = chunks[1];
+
+    render_logs(frame, log_area, theme, lines, scroll_from_bottom);
+    render_input(frame, input_area, theme, input, input_active);
+}
+
+fn render_logs(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    lines: &[ConsoleLine],
+    scroll_from_bottom: usize,
+) {
+    let height = area.height as usize;
+    let total = lines.len();
+    // 可视窗口：从末尾往前推 scroll_from_bottom，窗口高 height
+    let end = total.saturating_sub(scroll_from_bottom);
+    let start = end.saturating_sub(height);
+    let window = &lines[start.min(total)..end.min(total)];
+
+    let rendered: Vec<Line<'_>> = window
+        .iter()
+        .map(|l| {
+            let color = match l.level {
+                LogLevel::Error => theme.crashed,
+                LogLevel::Warn => theme.starting,
+                LogLevel::Info => theme.fg,
+                LogLevel::Other => theme.dim,
+            };
+            Line::from(vec![
+                Span::styled(format!("{} ", l.time), Style::default().fg(theme.faint)),
+                Span::styled(l.text.clone(), Style::default().fg(color)),
+            ])
+        })
+        .collect();
+
+    let para = Paragraph::new(rendered);
+    frame.render_widget(para, area);
+}
+
+fn render_input(frame: &mut Frame<'_>, area: Rect, theme: Theme, input: &str, active: bool) {
+    let (prompt_color, text_style, border_style) = if active {
+        (
+            theme.accent,
+            Style::default().fg(theme.fg),
+            Style::default().fg(theme.accent),
+        )
+    } else {
+        (
+            theme.dim,
+            Style::default().fg(theme.dim),
+            Style::default().fg(theme.border),
+        )
+    };
+
+    let mut spans = vec![Span::styled(
+        " › ",
+        Style::default()
+            .fg(prompt_color)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if input.is_empty() && !active {
+        spans.push(Span::styled(
+            "按 Enter 输入命令…",
+            Style::default().fg(theme.faint),
+        ));
+    } else {
+        spans.push(Span::styled(input.to_owned(), text_style));
+        if active {
+            spans.push(Span::styled("▏", Style::default().fg(theme.accent)));
+        }
+    }
+
+    let para = Paragraph::new(Line::from(spans)).block(
+        Block::default()
+            .borders(Borders::TOP)
+            .border_style(border_style),
+    );
+    frame.render_widget(para, area);
+}

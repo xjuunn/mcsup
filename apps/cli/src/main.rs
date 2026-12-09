@@ -17,6 +17,7 @@ mod prompts;
 mod qr;
 mod remote_cache;
 mod ssh;
+mod tui;
 mod verbosity;
 
 use crate::config::ConfigFile;

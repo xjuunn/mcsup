@@ -743,6 +743,7 @@ SSH 起远端 agent + 本地 `ssh -L` 隧道，每条命令临时建立），
 | `config` | `mcsup config show \| set <key> <value> \| unset <key> \| edit` | 查看/修改/重置/编辑平台配置；`edit` 打开 `$VISUAL` / `$EDITOR`，非交互下退 2 |
 | `update` | `mcsup update` | 升级 mcsup 自身。**尚未实现**：入口直接返回「尚未实现」（退出码 1）。自升级需要 release 产物地址与校验策略，先排期再实现；`--version <v>` 的取值语义（跟随该版本）在实现时一并定义 |
 | `completions` | `mcsup completions <zsh\|bash\|fish>` | 生成 shell 补全脚本 |
+| `tui` | `mcsup tui [--inline]` | 打开终端界面（TUI）：服务器列表 + 控制台。当前为**界面骨架**（样例数据），快捷键 `↑↓` 选择、`Enter` 进入/发送、`Tab` 切换面板、`?` 帮助、`q` 退出。默认全屏备用屏；`--inline` 占用当前终端高度并保留滚动历史。需要交互终端，非 TTY 报用法错误 |
 | `version` | `mcsup version` | 版本、构建与协议信息（`mcsup --version` 只打一行 `mcsup <ver>`，两者互不影响） |
 | `help` | `mcsup help [<group>]` | 分组帮助 |
 

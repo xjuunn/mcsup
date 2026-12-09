@@ -45,6 +45,7 @@ pub(crate) async fn run(cli: Cli, cfg: &ConfigFile, lang: Lang) -> Result<()> {
             idle_timeout,
         } => plugin::run_host(data_dir, idle_timeout, lang),
         Command::Config { action } => config::run(action, printer),
+        Command::Tui { inline } => crate::tui::start(inline),
         Command::Update => err("update"),
         // 隐藏入口：读命令在后台拉起的缓存刷新进程，输出一律丢弃
         Command::RemoteRefresh { name } => {

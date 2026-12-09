@@ -1,0 +1,105 @@
+//! TUI 入口与事件循环：唯一接触终端的地方
+//!
+//! 进入 raw mode + 备用屏 → 循环「画一帧 → 读一个按键」→ 退出时恢复终端。
+//! 渲染只读 `App`，按键先经 [`super::action::resolve`] 折算成动作再交给 `App`；
+//! 本模块不含任何业务判定，换掉 `DataSource` 即可接真实数据。
+
+use std::io::{self, Stdout};
+
+use ratatui::backend::CrosstermBackend;
+use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use ratatui::{Terminal, TerminalOptions, Viewport};
+
+use super::action;
+use super::app::App;
+use super::data::SampleSource;
+use super::theme::Theme;
+use super::ui;
+
+/// 每帧轮询按键的间隔：决定界面刷新粒度（后续接实时数据时也按它做轻量刷新）
+const TICK: std::time::Duration = std::time::Duration::from_millis(120);
+
+/// 运行 TUI，直到用户退出
+///
+/// `inline` 为真时用内联视口（占用当前终端高度，退出后保留滚动历史）；否则用
+/// 备用屏（全屏，退出后恢复原画面）。
+///
+/// # Errors
+///
+/// 终端初始化、绘制或读取按键 / 尺寸失败时返回错误
+pub(crate) fn run(inline: bool) -> anyhow::Result<()> {
+    // release 下 `panic = "abort"`，`Drop` 不执行：恐慌退出前必须由钩子恢复终端，
+    // 否则会把用户留在 raw mode / 备用屏里。钩子链在既有钩子之前，先恢复再转交。
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore(inline);
+        previous(info);
+    }));
+
+    let mut terminal = setup(inline)?;
+    let result = event_loop(&mut terminal);
+    restore(inline);
+    result
+}
+
+/// 初始化终端，返回可绘制句柄
+fn setup(inline: bool) -> anyhow::Result<Terminal<CrosstermBackend<Stdout>>> {
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    // 内联视口不改备用屏；全屏进备用屏
+    if !inline {
+        execute!(stdout, EnterAlternateScreen)?;
+    }
+    let viewport = if inline {
+        Viewport::Inline(terminal_rows())
+    } else {
+        Viewport::Fullscreen
+    };
+    let backend = CrosstermBackend::new(stdout);
+    let terminal = Terminal::with_options(backend, TerminalOptions { viewport })?;
+    Ok(terminal)
+}
+
+/// 恢复终端：退出备用屏、关闭 raw mode（尽力而为，忽略错误）
+fn restore(inline: bool) {
+    let _ = disable_raw_mode();
+    if !inline {
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+    }
+}
+
+/// 内联视口高度：取终端行数，留一行给 shell 提示符，至少 10 行
+fn terminal_rows() -> u16 {
+    crossterm::terminal::size().map_or(24, |(_, rows)| rows.saturating_sub(1).max(10))
+}
+
+/// 主循环
+fn event_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>) -> anyhow::Result<()> {
+    let theme = Theme::dark();
+    let mut app = App::new(Box::new(SampleSource::new()));
+
+    loop {
+        terminal.draw(|frame| ui::draw(frame, &app, theme))?;
+        if app.should_quit {
+            break;
+        }
+        // 轮询：有按键就折算成动作；超时则下一帧重画（为后续实时刷新留出口）
+        if event::poll(TICK)?
+            && let Event::Key(key) = event::read()?
+        {
+            // 只处理按下，Windows 会产生 Release 事件；Resize / 鼠标等忽略，
+            // 下一帧自动重排
+            if key.kind != event::KeyEventKind::Release {
+                let ctx = app.key_context();
+                if let Some(action) = action::resolve(key, ctx) {
+                    app.apply(action);
+                }
+            }
+        }
+    }
+    Ok(())
+}

@@ -319,6 +319,22 @@ pub(crate) fn version() -> &'static str {
 }
 
 #[must_use]
+pub(crate) fn tui() -> &'static str {
+    t(
+        "打开终端界面（TUI）：浏览服务器列表与控制台",
+        "open the terminal interface (TUI): browse servers and console",
+    )
+}
+
+#[must_use]
+pub(crate) fn tui_inline_arg() -> &'static str {
+    t(
+        "内联显示（占用当前终端高度，退出后保留滚动历史）；默认全屏备用屏",
+        "render inline (occupy the current terminal, keep scrollback); default is the alternate full screen",
+    )
+}
+
+#[must_use]
 pub(crate) fn supervise() -> &'static str {
     t(
         "supervisor 进程入口（server start 自动拉起，不面向用户）",
