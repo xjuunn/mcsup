@@ -92,7 +92,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         widgets::keymap_overlay(frame, area, theme, app.mode, keys::all());
     }
     match &app.modal {
-        Some(crate::tui::app::Modal::Form(form)) => {
+        Some(crate::tui::app::Modal::Form { form, .. }) => {
             widgets::form_modal(frame, area, theme, form);
         }
         Some(crate::tui::app::Modal::Confirm { dialog, .. }) => {

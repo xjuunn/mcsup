@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use mcsup::bootstrap::Mcsup;
 use mcsup::domain::backup::{Page, RestoreTarget, RetentionInput, SnapshotStatus};
+use mcsup::domain::java::{JavaMajor, JavaPackageType};
 use mcsup::domain::plugin::PluginId;
 use mcsup::domain::plugin::state::PluginState;
 use mcsup::domain::server::content::ContentKind;
@@ -406,6 +407,31 @@ impl DataSource for LiveSource {
             let msg = match java.scan(true, &mut |_| {}) {
                 Ok(out) => format!("已扫描：登记 {} 个 Java", out.registered),
                 Err(err) => format!("扫描失败：{err}"),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+    }
+
+    fn java_install(&self, major: &str, package: &str) {
+        let major = match JavaMajor::parse_str(major) {
+            Ok(m) => m,
+            Err(err) => {
+                let _ = self.tx.send(Msg::Toast(format!("Java 版本非法：{err}")));
+                return;
+            }
+        };
+        let package = if package.eq_ignore_ascii_case("jre") {
+            JavaPackageType::Jre
+        } else {
+            JavaPackageType::Jdk
+        };
+        let java = self.mc.java.clone();
+        let tx = self.tx.clone();
+        self.handle.spawn(async move {
+            let cancel = CancellationToken::new();
+            let msg = match java.install(major, package, None, None, &cancel).await {
+                Ok(_) => format!("已安装 Java {major}"),
+                Err(err) => format!("安装失败：{err}"),
             };
             let _ = tx.send(Msg::Toast(msg));
         });

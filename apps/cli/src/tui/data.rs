@@ -58,6 +58,8 @@ pub(crate) trait DataSource {
 
     /// 扫描本机 Java（异步）
     fn java_scan(&self) {}
+    /// 安装 Java（异步；`major` 为十进制文本，`package` 为 `jdk`/`jre`）
+    fn java_install(&self, _major: &str, _package: &str) {}
     /// 注销 / 卸载 Java（`path` 为运行时路径）
     fn java_uninstall(&self, _path: &str) -> Result<String, String> {
         Err("当前数据源不支持卸载 Java".to_owned())

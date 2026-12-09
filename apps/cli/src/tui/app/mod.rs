@@ -20,8 +20,13 @@ use super::theme::{StatusKind, Theme};
 
 /// 模态浮层
 pub(crate) enum Modal {
-    /// 多字段表单（服务设置等）
-    Form(Form),
+    /// 多字段表单（服务设置 / Java 安装等）
+    Form {
+        /// 表单
+        form: Form,
+        /// 提交后的用途
+        purpose: FormPurpose,
+    },
     /// 危险操作确认
     Confirm {
         /// 确认对话框
@@ -29,6 +34,14 @@ pub(crate) enum Modal {
         /// 确认后执行的动作
         pending: Pending,
     },
+}
+
+/// 表单提交后的用途
+pub(crate) enum FormPurpose {
+    /// 服务设置
+    Settings,
+    /// Java 安装（major / package）
+    JavaInstall,
 }
 
 /// 确认后要执行的动作（携带确认时已选定的目标）
@@ -193,10 +206,13 @@ impl App {
         // 模态打开时独占按键
         if let Some(modal) = self.modal.take() {
             match modal {
-                Modal::Form(mut form) => match form.handle(chord) {
-                    FormOutcome::None => self.modal = Some(Modal::Form(form)),
+                Modal::Form { mut form, purpose } => match form.handle(chord) {
+                    FormOutcome::None => self.modal = Some(Modal::Form { form, purpose }),
                     FormOutcome::Cancel => self.toast = Some("已取消".to_owned()),
-                    FormOutcome::Submit(pairs) => self.submit_settings(&pairs),
+                    FormOutcome::Submit(pairs) => match purpose {
+                        FormPurpose::Settings => self.submit_settings(&pairs),
+                        FormPurpose::JavaInstall => self.submit_java_install(&pairs),
+                    },
                 },
                 Modal::Confirm {
                     mut dialog,
@@ -399,6 +415,9 @@ impl App {
             "java.scan" => {
                 self.toast = Some("扫描 Java…".to_owned());
                 self.source.java_scan();
+            }
+            "java.install" => {
+                self.open_java_install();
             }
             "java.uninstall" => {
                 let Some(path) = self.selected_id(Tab::Java) else {
@@ -626,7 +645,10 @@ impl App {
         };
         match self.source.settings_form(&name) {
             Ok(fields) => {
-                self.modal = Some(Modal::Form(Form::new(format!("服务设置 · {name}"), fields)));
+                self.modal = Some(Modal::Form {
+                    form: Form::new(format!("服务设置 · {name}"), fields),
+                    purpose: FormPurpose::Settings,
+                });
             }
             Err(err) => self.toast = Some(err),
         }
@@ -635,6 +657,24 @@ impl App {
     /// 打开确认浮层
     fn open_confirm(&mut self, dialog: Confirm, pending: Pending) {
         self.modal = Some(Modal::Confirm { dialog, pending });
+    }
+
+    /// 打开 Java 安装表单
+    fn open_java_install(&mut self) {
+        use super::form::Field;
+        let fields = vec![
+            Field::text("major", "Java 大版本", "21"),
+            Field::choice(
+                "package",
+                "包类型",
+                "jdk",
+                vec!["jdk".to_owned(), "jre".to_owned()],
+            ),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new("安装 Java", fields),
+            purpose: FormPurpose::JavaInstall,
+        });
     }
 
     /// 当前备份页选中的快照 id（仅备份页有效）
@@ -710,6 +750,21 @@ impl App {
             }
             Err(err) => self.toast = Some(err),
         }
+    }
+
+    /// 提交 Java 安装表单
+    fn submit_java_install(&mut self, pairs: &[(String, String)]) {
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let major = get("major");
+        let package = get("package");
+        self.toast = Some(format!("安装 Java {major}（{package}）…"));
+        self.source.java_install(&major, &package);
     }
 
     /// 刷新控制台历史（切换服务器 / 接真实数据时调用）
@@ -1048,6 +1103,27 @@ mod tests {
         assert_eq!(a.tab, Tab::Plugins);
         a.apply(Action::Run("plugin.enable"));
         assert!(a.modal.is_none());
+        assert!(a.toast.is_some());
+    }
+
+    #[test]
+    fn java_install_opens_form_and_submits() {
+        let mut a = app();
+        a.apply(Action::Run("java.install"));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Form {
+                purpose: FormPurpose::JavaInstall,
+                ..
+            })
+        ));
+        // 跳到「保存」行（2 字段 + 保存）并提交
+        for _ in 0..2 {
+            a.handle_chord(chord(KeyCode::Down));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_none());
+        // SampleSource 的 java_install 是空实现，但提示已设置
         assert!(a.toast.is_some());
     }
 }
