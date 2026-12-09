@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use mcsup::bootstrap::Mcsup;
+use mcsup::domain::backup::{Page, SnapshotStatus};
 use mcsup::domain::server::status::ServerStatus;
 use mcsup::port::StopSpec;
 use mcsup::service::StartOptions;
@@ -104,8 +105,9 @@ impl DataSource for LiveSource {
             .collect()
     }
 
-    fn tab_rows(&self, tab: Tab, _server: Option<&str>) -> Vec<RowItem> {
+    fn tab_rows(&self, tab: Tab, server: Option<&str>) -> Vec<RowItem> {
         match tab {
+            Tab::Servers => Vec::new(),
             Tab::Java => match self.mc.java.list() {
                 Ok(list) => list
                     .into_iter()
@@ -119,12 +121,78 @@ impl DataSource for LiveSource {
                         ),
                     })
                     .collect(),
-                Err(err) => vec![RowItem {
-                    title: "读取 Java 失败".to_owned(),
-                    detail: err.to_string(),
+                Err(err) => err_row("读取 Java 失败", &err),
+            },
+            Tab::Backups => match server {
+                Some(name) => match self.mc.backup.list(name, Page::new(1, 50)) {
+                    Ok(page) => page
+                        .items
+                        .into_iter()
+                        .map(|s| RowItem {
+                            title: s.id.to_string(),
+                            detail: format!(
+                                "{} · {} 文件 · {} 字节{}",
+                                snapshot_status(s.status),
+                                s.files,
+                                s.total_bytes,
+                                s.label.map_or_else(String::new, |l| format!(" · {l}"))
+                            ),
+                        })
+                        .collect(),
+                    Err(err) => err_row("读取备份失败", &err),
+                },
+                None => vec![RowItem {
+                    title: "未选择服务器".to_owned(),
+                    detail: "先在「服务器」页选中一台".to_owned(),
                 }],
             },
-            Tab::Servers => Vec::new(),
+            Tab::Plugins => match self.mc.plugins.list() {
+                Ok(list) => list
+                    .into_iter()
+                    .map(|r| RowItem {
+                        title: r.id.to_string(),
+                        detail: format!(
+                            "v{} · {}{}",
+                            r.version,
+                            if r.enabled { "已启用" } else { "已停用" },
+                            if r.blocked { " · 已拉黑" } else { "" }
+                        ),
+                    })
+                    .collect(),
+                Err(err) => err_row("读取插件失败", &err),
+            },
+            Tab::Remotes => match crate::config::ConfigFile::locate(None).load() {
+                Ok(cfg) => cfg
+                    .remotes
+                    .keys()
+                    .map(|name| RowItem {
+                        title: name.clone(),
+                        detail: "已配对远端".to_owned(),
+                    })
+                    .collect(),
+                Err(err) => err_row("读取配置失败", &err),
+            },
+            Tab::Config => match crate::config::ConfigFile::locate(None).load() {
+                Ok(cfg) => vec![
+                    RowItem {
+                        title: "数据目录".to_owned(),
+                        detail: cfg
+                            .data_dir
+                            .map_or_else(|| "（默认）".to_owned(), |p| p.display().to_string()),
+                    },
+                    RowItem {
+                        title: "下载并发".to_owned(),
+                        detail: cfg
+                            .download_concurrency
+                            .map_or_else(|| "（默认）".to_owned(), |n| n.to_string()),
+                    },
+                    RowItem {
+                        title: "远端数量".to_owned(),
+                        detail: cfg.remotes.len().to_string(),
+                    },
+                ],
+                Err(err) => err_row("读取配置失败", &err),
+            },
             other => vec![RowItem {
                 title: format!("{}（暂未接线）", other.label()),
                 detail: "该页数据将在后续接入".to_owned(),
@@ -178,5 +246,21 @@ fn fmt_dur(d: Duration) -> String {
         format!("{}m", s / 60)
     } else {
         format!("{s}s")
+    }
+}
+
+fn err_row(title: &str, err: &dyn std::fmt::Display) -> Vec<RowItem> {
+    vec![RowItem {
+        title: title.to_owned(),
+        detail: err.to_string(),
+    }]
+}
+
+fn snapshot_status(status: SnapshotStatus) -> &'static str {
+    match status {
+        SnapshotStatus::Complete => "完成",
+        SnapshotStatus::InProgress => "写入中",
+        SnapshotStatus::Failed => "失败",
+        _ => "未知",
     }
 }

@@ -300,12 +300,17 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 - 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
   （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）。
 - Java：运行时列表（`java.list`）。
+- 备份：选中服务器的快照列表（`backup.list`）。
+- 插件：已安装插件列表（`plugins.list`）。
+- 远端 / 配置：读平台配置（`config.toml` 的 `remotes` 与基础项）。
 - 本地交互：主题（`:theme` / `Space v t`）、排序（`:sort` / `Space v s`）、
   `:echo` / `:clear` / `:reload`、which-key、命令补全、多选、帮助 / 键位浏览器。
 
-**待接线**：备份 / Mod / 远端 / 插件 / 配置页（异步 service，如 `mods.list`、
-`plugin.*`、`backup.create` 进度、`java.install`、`modpack`）。这些需要后台
-运行时 + 通道把结果回填到 UI；下一步实现。当前这些页显示「暂未接线」占位。
+**待接线**：
+
+- Mod 页（`mods.list` 是异步，需要后台运行时 + 通道回填）。
+- 写动作：备份 create/delete、Java install、插件启停/安装、mod fix、modpack、
+  远端 connect——异步或耗时，需后台运行时把结果/进度回填到 UI。
 
 接法固定：读走 `tui/live.rs` 的 `tab_rows`，动作在 `app::run_id` 加分派；新增
 快捷键仍是往 `keys::BINDINGS` 加一行。
