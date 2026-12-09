@@ -8,10 +8,11 @@ use std::collections::BTreeSet;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use super::command::{self, Parsed};
+use super::command::{self, LocalCmd, Parsed};
 use super::data::DataSource;
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ConsoleLine, WorkspaceView};
+use super::theme::{StatusKind, Theme};
 
 /// 当前聚焦的区块
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +64,12 @@ pub(crate) struct App {
     pub(crate) toast: Option<String>,
     /// 请求退出
     pub(crate) should_quit: bool,
+    /// 当前主题
+    pub(crate) theme: Theme,
+    /// 当前主题名（循环 / 显示用）
+    pub(crate) theme_name: &'static str,
+    /// 当前排序键
+    sort_key: &'static str,
     /// 数据来源
     source: Box<dyn DataSource>,
 }
@@ -90,6 +97,9 @@ impl App {
             keymap_open: false,
             toast: None,
             should_quit: false,
+            theme: Theme::dark(),
+            theme_name: "dark",
+            sort_key: "name",
             source,
         }
     }
@@ -182,6 +192,7 @@ impl App {
     fn execute_parsed(&mut self, parsed: Parsed) {
         match parsed {
             Parsed::Action(action) => self.apply(action),
+            Parsed::Local(cmd) => self.execute_local(cmd),
             Parsed::Run(id) => self.run_id(&id),
             Parsed::Unknown(word) => self.toast = Some(format!("未知命令：{word}")),
         }
@@ -199,6 +210,8 @@ impl App {
             Action::Quit => self.should_quit = true,
             Action::ToggleHelp => self.help_open = !self.help_open,
             Action::ToggleKeymap => self.keymap_open = !self.keymap_open,
+            Action::CycleTheme => self.cycle_theme(),
+            Action::CycleSort => self.sort_next(),
             Action::EnterCommand => {
                 self.mode = Mode::Command;
                 self.command_line.clear();
@@ -328,6 +341,114 @@ impl App {
             .map(|s| self.source.console(&s.name))
             .unwrap_or_default();
     }
+
+    /// 执行 TUI 本地命令
+    fn execute_local(&mut self, cmd: LocalCmd) {
+        match cmd {
+            LocalCmd::Theme(arg) => {
+                if arg.is_empty() {
+                    self.toast = Some(format!("当前主题：{}", self.theme_name));
+                } else if arg == "next" {
+                    self.cycle_theme();
+                } else if self.set_theme(&arg) {
+                    self.toast = Some(format!("主题：{}", self.theme_name));
+                } else {
+                    self.toast = Some(format!("未知主题：{arg}"));
+                }
+            }
+            LocalCmd::Echo(msg) => self.toast = Some(msg),
+            LocalCmd::Clear => {
+                self.console.clear();
+                self.toast = Some("已清空控制台显示".to_owned());
+            }
+            LocalCmd::Reload => {
+                self.reload_console();
+                self.toast = Some("已刷新".to_owned());
+            }
+            LocalCmd::Sort(arg) => {
+                if arg.is_empty() {
+                    self.sort_next();
+                } else if self.sort_by_key(&arg) {
+                    self.toast = Some(format!("排序：{arg}"));
+                } else {
+                    self.toast = Some(format!("未知排序键：{arg}"));
+                }
+            }
+        }
+    }
+
+    /// 排序键循环
+    const SORT_KEYS: &'static [&'static str] = &["name", "status", "origin"];
+
+    fn cycle_theme(&mut self) {
+        let next = Theme::next_name(self.theme_name);
+        self.theme_name = next;
+        self.theme = Theme::by_name(next).unwrap_or_default();
+        self.toast = Some(format!("主题：{next}"));
+    }
+
+    fn set_theme(&mut self, arg: &str) -> bool {
+        let name: &'static str = match arg {
+            "hc" | "contrast" => "high-contrast",
+            other => match Theme::NAMES.iter().copied().find(|n| *n == other) {
+                Some(n) => n,
+                None => return false,
+            },
+        };
+        match Theme::by_name(name) {
+            Some(t) => {
+                self.theme = t;
+                self.theme_name = name;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn sort_next(&mut self) {
+        let idx = Self::SORT_KEYS
+            .iter()
+            .position(|k| *k == self.sort_key)
+            .unwrap_or(0);
+        let next = Self::SORT_KEYS[(idx + 1) % Self::SORT_KEYS.len()];
+        self.sort_by_key(next);
+        self.toast = Some(format!("排序：{next}"));
+    }
+
+    fn sort_by_key(&mut self, key: &str) -> bool {
+        let selected = self.view.current().map(|s| s.name.clone());
+        match key {
+            "name" => self.view.servers.sort_by(|a, b| a.name.cmp(&b.name)),
+            "origin" => self
+                .view
+                .servers
+                .sort_by(|a, b| a.origin.cmp(&b.origin).then_with(|| a.name.cmp(&b.name))),
+            "status" => self.view.servers.sort_by_key(|s| status_rank(s.status)),
+            _ => return false,
+        }
+        self.sort_key = Self::SORT_KEYS
+            .iter()
+            .copied()
+            .find(|k| *k == key)
+            .unwrap_or("name");
+        if let Some(name) = selected
+            && let Some(pos) = self.view.servers.iter().position(|s| s.name == name)
+        {
+            self.view.selected = pos;
+        }
+        true
+    }
+}
+
+/// 排序用的状态序（运行优先）
+fn status_rank(kind: StatusKind) -> u8 {
+    match kind {
+        StatusKind::Running => 0,
+        StatusKind::Starting => 1,
+        StatusKind::Stopping => 2,
+        StatusKind::Stopped => 3,
+        StatusKind::Crashed => 4,
+    }
 }
 
 /// `isize` 绝对值转 `usize`（move 步长恒为正）
@@ -438,5 +559,50 @@ mod tests {
         assert_eq!(a.pane, Pane::Console);
         a.handle_chord(chord(KeyCode::Esc));
         assert_eq!(a.pane, Pane::List);
+    }
+
+    #[test]
+    fn theme_cycles_through_all() {
+        let mut a = app();
+        assert_eq!(a.theme_name, "dark");
+        a.apply(Action::CycleTheme);
+        assert_eq!(a.theme_name, "light");
+        a.apply(Action::CycleTheme);
+        assert_eq!(a.theme_name, "high-contrast");
+        a.apply(Action::CycleTheme);
+        assert_eq!(a.theme_name, "dark");
+    }
+
+    #[test]
+    fn set_theme_by_name_and_unknown_keeps() {
+        let mut a = app();
+        a.execute_local(LocalCmd::Theme("light".into()));
+        assert_eq!(a.theme_name, "light");
+        a.execute_local(LocalCmd::Theme("nope".into()));
+        assert_eq!(a.theme_name, "light");
+    }
+
+    #[test]
+    fn sort_by_status_puts_running_first() {
+        let mut a = app();
+        a.execute_local(LocalCmd::Sort("status".into()));
+        assert_eq!(a.view.servers[0].status, StatusKind::Running);
+        // 选中项按名字保留（初始选中 survival）
+        assert_eq!(a.view.servers[a.view.selected].name, "survival");
+    }
+
+    #[test]
+    fn echo_sets_toast() {
+        let mut a = app();
+        a.execute_local(LocalCmd::Echo("hi".into()));
+        assert_eq!(a.toast.as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn clear_empties_console_display() {
+        let mut a = app();
+        assert!(!a.console.is_empty());
+        a.execute_local(LocalCmd::Clear);
+        assert!(a.console.is_empty());
     }
 }

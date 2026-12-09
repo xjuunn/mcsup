@@ -138,6 +138,10 @@ pub(crate) enum Action {
     ToggleHelp,
     /// 键位浏览器
     ToggleKeymap,
+    /// 切换主题（循环）
+    CycleTheme,
+    /// 切换排序（循环 name/status/origin）
+    CycleSort,
     /// 进入命令模式
     EnterCommand,
     /// 进入搜索
@@ -537,14 +541,14 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(
         Normal,
         [SPACE, k('v'), k('t')],
-        Action::Hint("切换主题：功能接线中"),
-        "视图：主题"
+        Action::CycleTheme,
+        "视图：切换主题"
     ),
     bind!(
         Normal,
         [SPACE, k('v'), k('s')],
-        Action::Hint("排序：功能接线中"),
-        "视图：排序"
+        Action::CycleSort,
+        "视图：切换排序"
     ),
     bind!(
         Normal,

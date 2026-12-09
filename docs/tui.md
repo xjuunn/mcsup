@@ -278,7 +278,13 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 
 ## 实现状态
 
-当前为**界面骨架**：模式、leader/which-key、`:` 命令框架、Select 多选已就位，
-后端动作（启停/备份/日志等）尚未接线，触发时给出「功能接线中」提示。接真实
-数据时替换 `data::DataSource`，并把 `command.rs` / `app::apply` 里的占位分支
-换成 service 调用。
+当前为**界面骨架 + 本地交互已实现**：
+
+- 已实现：模式（Normal/Insert/Select/Command/Search）、`Space` leader + which-key、
+  `:` 命令框架与补全、Select 多选、**主题切换**（`dark` / `light` /
+  `high-contrast`，`:theme` 或 `Space v t`）、**列表排序**（`:sort` 或
+  `Space v s`，按 name/status/origin）、本地命令 `:echo` / `:clear` / `:reload` /
+  `:theme` / `:sort`、帮助与键位浏览器。
+- 未接线：服务命令（启停/备份/日志/mod/远端/插件等）只回「功能接线中」提示。
+  接真实数据时替换 `data::DataSource`，并把 `app::run_id` 的占位分支换成 service
+  调用；`keys::BINDINGS` 与 `command::COMMANDS` 不用改。

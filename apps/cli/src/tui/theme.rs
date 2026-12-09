@@ -130,3 +130,70 @@ impl Theme {
             .add_modifier(Modifier::BOLD)
     }
 }
+
+impl Theme {
+    /// 浅色主题
+    pub(crate) const fn light() -> Self {
+        Self {
+            bg: Color::Rgb(248, 249, 252),
+            fg: Color::Rgb(32, 36, 44),
+            dim: Color::Rgb(92, 100, 116),
+            faint: Color::Rgb(150, 156, 168),
+            accent: Color::Rgb(13, 132, 124),
+            accent_alt: Color::Rgb(122, 68, 214),
+            border: Color::Rgb(200, 205, 214),
+            header_bg: Color::Rgb(236, 239, 245),
+            footer_bg: Color::Rgb(236, 239, 245),
+            running: Color::Rgb(34, 139, 74),
+            starting: Color::Rgb(176, 124, 0),
+            stopping: Color::Rgb(40, 96, 180),
+            stopped: Color::Rgb(110, 116, 128),
+            crashed: Color::Rgb(190, 48, 48),
+        }
+    }
+
+    /// 高对比主题（纯黑底、亮色强调，弱光/低视力友好）
+    pub(crate) const fn high_contrast() -> Self {
+        Self {
+            bg: Color::Rgb(0, 0, 0),
+            fg: Color::Rgb(255, 255, 255),
+            dim: Color::Rgb(190, 190, 190),
+            faint: Color::Rgb(130, 130, 130),
+            accent: Color::Rgb(0, 255, 200),
+            accent_alt: Color::Rgb(255, 128, 255),
+            border: Color::Rgb(200, 200, 200),
+            header_bg: Color::Rgb(20, 20, 20),
+            footer_bg: Color::Rgb(20, 20, 20),
+            running: Color::Rgb(0, 255, 100),
+            starting: Color::Rgb(255, 220, 0),
+            stopping: Color::Rgb(120, 180, 255),
+            stopped: Color::Rgb(200, 200, 200),
+            crashed: Color::Rgb(255, 80, 80),
+        }
+    }
+
+    /// 全部主题名（`:theme` 补全 / 循环用）
+    pub(crate) const NAMES: &'static [&'static str] = &["dark", "light", "high-contrast"];
+
+    /// 按名取主题
+    pub(crate) fn by_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "dark" => Some(Self::dark()),
+            "light" => Some(Self::light()),
+            "high-contrast" | "contrast" | "hc" => Some(Self::high_contrast()),
+            _ => None,
+        }
+    }
+
+    /// 循环到下一个主题，返回其名字
+    pub(crate) fn next_name(current: &str) -> &'static str {
+        let idx = Self::NAMES.iter().position(|n| *n == current).unwrap_or(0);
+        Self::NAMES[(idx + 1) % Self::NAMES.len()]
+    }
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::dark()
+    }
+}

@@ -107,9 +107,26 @@ pub(crate) fn desc_of(id: &str) -> Option<&'static str> {
 }
 
 /// `:` 解析结果
+/// TUI 本地命令（不涉及后端，直接在界面内生效）
+pub(crate) enum LocalCmd {
+    /// 主题：空 = 显示当前，`next` = 循环，其余 = 按名切换
+    Theme(String),
+    /// 状态栏回显
+    Echo(String),
+    /// 清空控制台显示
+    Clear,
+    /// 刷新当前面板
+    Reload,
+    /// 排序：空 = 循环，其余 = 按 key
+    Sort(String),
+}
+
+/// `:` 解析结果
 pub(crate) enum Parsed {
     /// TUI 本地动作
     Action(Action),
+    /// TUI 本地命令（带参数）
+    Local(LocalCmd),
     /// 服务命令（运行 id，如 `server.start`）
     Run(String),
     /// 未识别
@@ -131,6 +148,21 @@ pub(crate) fn parse(line: &str) -> Parsed {
         "keymap" => return Parsed::Action(Action::ToggleKeymap),
         _ => {}
     }
+    if let Some(rest) = arg_after(line, "theme") {
+        return Parsed::Local(LocalCmd::Theme(rest.to_owned()));
+    }
+    if let Some(rest) = arg_after(line, "echo") {
+        return Parsed::Local(LocalCmd::Echo(rest.to_owned()));
+    }
+    if let Some(rest) = arg_after(line, "sort") {
+        return Parsed::Local(LocalCmd::Sort(rest.to_owned()));
+    }
+    if line == "clear" {
+        return Parsed::Local(LocalCmd::Clear);
+    }
+    if line == "w" || line == "reload" {
+        return Parsed::Local(LocalCmd::Reload);
+    }
     let mut best: Option<&'static str> = None;
     for c in COMMANDS {
         let matches = line == c.name
@@ -142,6 +174,17 @@ pub(crate) fn parse(line: &str) -> Parsed {
     match best {
         Some(name) => Parsed::Run(id_of(name)),
         None => Parsed::Unknown(line.to_owned()),
+    }
+}
+
+/// 取命令后的参数：`line == kw` 或 `line` 以 `kw ` 开头时返回其后的文本
+fn arg_after<'a>(line: &'a str, kw: &str) -> Option<&'a str> {
+    if line == kw {
+        Some("")
+    } else {
+        line.strip_prefix(kw)
+            .filter(|rest| rest.starts_with(' '))
+            .map(str::trim)
     }
 }
 
