@@ -7,6 +7,16 @@ use super::form::Field;
 use super::model::{ConsoleLine, RowItem, WorkspaceView};
 use super::tab::Tab;
 
+/// 启动结果：区分「需要同意 EULA」以便界面弹窗确认
+pub(crate) enum StartResult {
+    /// 已启动（面向用户的提示）
+    Ok(String),
+    /// 需要同意 Mojang EULA 才能启动
+    EulaRequired,
+    /// 其他失败
+    Err(String),
+}
+
 /// 界面数据来源
 ///
 /// 读方法同步（TUI 事件循环是阻塞的）；动作方法返回面向用户的成功 / 失败文案。
@@ -32,9 +42,9 @@ pub(crate) trait DataSource {
         Err("当前数据源不支持设置".to_owned())
     }
 
-    /// 启动（默认：该数据源不支持）
-    fn start_server(&self, _name: &str) -> Result<String, String> {
-        Err("当前数据源不支持启动".to_owned())
+    /// 启动（`accept_eula` 为真时同意 EULA；默认：该数据源不支持）
+    fn start_server(&self, _name: &str, _accept_eula: bool) -> StartResult {
+        StartResult::Err("当前数据源不支持启动".to_owned())
     }
     /// 停止
     fn stop_server(&self, _name: &str) -> Result<String, String> {
@@ -49,6 +59,8 @@ pub(crate) trait DataSource {
     fn variant_choices(&self) -> Vec<String> {
         Vec::new()
     }
+    /// 拉取某变体的版本列表（异步：结果经消息回填）
+    fn request_versions(&self, _variant: &str) {}
     /// 新建服务器（异步：登记 + 下载核心，结果经消息回填）
     fn server_create(&self, _name: &str, _version: &str, _variant: &str) {}
 

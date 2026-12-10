@@ -569,3 +569,50 @@ pub(crate) fn confirm_modal(
         popup,
     );
 }
+
+/// 列表选择浮层：上下移动 + 回车选中，超出可视区时滚动
+pub(crate) fn picker_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    picker: &crate::tui::form::Picker,
+) {
+    let width = area.width.min(56);
+    let max_rows = area.height.saturating_sub(4).max(1) as usize;
+    let rows = picker.items.len().min(max_rows);
+    let height = u16::try_from(rows)
+        .unwrap_or(u16::MAX)
+        .saturating_add(4)
+        .min(area.height);
+    let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
+    let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
+    let popup = vertical.split(area)[0];
+    let popup = horizontal.split(popup)[0];
+    frame.render_widget(Clear, popup);
+
+    // 滚动窗口：让选中项始终可见
+    let offset = if picker.selected >= max_rows {
+        picker.selected + 1 - max_rows
+    } else {
+        0
+    };
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(rows);
+    for i in offset..offset + rows {
+        let item = &picker.items[i];
+        let selected = i == picker.selected;
+        let (marker, style) = if selected {
+            (
+                "▸ ",
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            )
+        } else {
+            ("  ", Style::default().fg(theme.fg))
+        };
+        lines.push(Line::from(Span::styled(format!("{marker}{item}"), style)));
+    }
+    let block = panel(theme, &picker.title, true);
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+}

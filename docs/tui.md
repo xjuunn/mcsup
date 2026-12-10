@@ -138,9 +138,14 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 提交（在保存行按 `Enter`） | `Enter` |
 | 取消 | `Esc` |
 
-首接表单：服务设置（`Space S`）—— Java 大版本、内存、自启，提交后经
-`ServerSettingsService` 落盘并回显提示；新建服务器（`Space N` / `:server create`）
-—— 名称、MC 版本（可填 `latest`）、变体，提交后后台登记并下载核心，完成后回填提示并刷新列表。
+浮层组件统一封装在 `form.rs`，供后续复用：`Form`（多字段表单）、`Confirm`
+（危险操作 / EULA 确认）、`Picker`（列表上下选择，超长滚动）。
+
+- 服务设置（`Space S`）：Java 大版本、内存、自启，提交后经 `ServerSettingsService` 落盘。
+- 新建服务器（`Space N` / `:server create`）：与 CLI 同序 —— 先 `Picker` 选变体 →
+  异步拉取版本后 `Picker` 选版本 → `Form` 输入名称，提交后后台登记并下载核心，
+  完成后回填提示并刷新列表。
+- EULA：启动遇 `EulaRequired` 时弹 `Confirm`「接受 Mojang EULA」，`y` 接受并重试启动。
 
 ## `:` 命令模式
 
@@ -320,7 +325,8 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 - 页签栏（顶部，`1-8` / `Tab` 切换）。
 - 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
   （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）、
-  新建（`registry.create` + `lifecycle.install_jar_checked`，表单选名称/版本/变体，异步）。
+  新建（`registry.create` + `lifecycle.install_jar_checked`，变体/版本选择器 + 名称表单，异步）、
+  启动 EULA 确认（`EulaRequired` → 接受并重试）。
 - Java：运行时列表（`java.list`）、扫描（`java.scan`，异步）、安装
   （`java.install`，表单选大版本/包类型，异步）、注销/卸载（`java.uninstall`，经确认浮层）。
 - Mod：列表（`mods.list`，异步：后台 tokio 任务读取，经消息通道回填 UI）。

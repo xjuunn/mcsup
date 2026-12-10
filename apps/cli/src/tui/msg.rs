@@ -19,4 +19,13 @@ pub(crate) enum Msg {
     Toast(String),
     /// 新建 / 安装服务器完成：回填提示并重新读取服务器列表
     Created(String),
+    /// 建服：某变体的版本列表就绪（`error` 非空表示拉取失败）
+    Versions {
+        /// 对应变体
+        variant: String,
+        /// 版本 id 列表
+        versions: Vec<String>,
+        /// 失败原因
+        error: Option<String>,
+    },
 }

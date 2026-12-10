@@ -98,6 +98,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         Some(crate::tui::app::Modal::Confirm { dialog, .. }) => {
             widgets::confirm_modal(frame, area, theme, dialog);
         }
+        Some(crate::tui::app::Modal::Picker { picker, .. }) => {
+            widgets::picker_modal(frame, area, theme, picker);
+        }
         None => {}
     }
 }

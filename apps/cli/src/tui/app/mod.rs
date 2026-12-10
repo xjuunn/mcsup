@@ -10,8 +10,8 @@ use std::sync::mpsc::Receiver;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::command::{self, LocalCmd, Parsed};
-use super::data::DataSource;
-use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome};
+use super::data::{DataSource, StartResult};
+use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ConsoleLine, RowItem, WorkspaceView};
 use super::msg::Msg;
@@ -34,6 +34,22 @@ pub(crate) enum Modal {
         /// 确认后执行的动作
         pending: Pending,
     },
+    /// 列表选择（建服选变体 / 版本等）
+    Picker {
+        /// 选择器
+        picker: Picker,
+        /// 选中后推进的步骤
+        purpose: PickerPurpose,
+    },
+}
+
+/// 选择器选中后的用途
+#[derive(Clone, Copy)]
+pub(crate) enum PickerPurpose {
+    /// 建服：选变体（选中后拉取版本列表）
+    CreateVariant,
+    /// 建服：选版本（选中后进入名称输入）
+    CreateVersion,
 }
 
 /// 表单提交后的用途
@@ -56,6 +72,8 @@ pub(crate) enum Pending {
     Prune,
     /// 卸载 Java（路径）
     JavaUninstall(String),
+    /// 接受 EULA 后重新启动
+    AcceptEula(String),
 }
 
 /// 当前聚焦的区块
@@ -122,6 +140,10 @@ pub(crate) struct App {
     pub(crate) theme_name: &'static str,
     /// 当前排序键
     sort_key: &'static str,
+    /// 建服向导已选变体（等待版本列表 / 进入名称输入）
+    create_variant: Option<String>,
+    /// 建服向导已选版本
+    create_version: Option<String>,
     /// 后台任务回填消息
     rx: Receiver<Msg>,
     /// 数据来源
@@ -165,6 +187,8 @@ impl App {
             theme: Theme::dark(),
             theme_name: "dark",
             sort_key: "name",
+            create_variant: None,
+            create_version: None,
             rx,
             source,
         };
@@ -192,6 +216,11 @@ impl App {
                     self.reload_console();
                     self.refresh_tab();
                 }
+                Msg::Versions {
+                    variant,
+                    versions,
+                    error,
+                } => self.on_versions(&variant, versions, error),
             }
         }
     }
@@ -232,6 +261,16 @@ impl App {
                     }
                     ConfirmOutcome::Cancel => self.toast = Some("已取消".to_owned()),
                     ConfirmOutcome::Confirm => self.execute_pending(pending),
+                },
+                Modal::Picker {
+                    mut picker,
+                    purpose,
+                } => match picker.handle(chord) {
+                    PickerOutcome::None => {
+                        self.modal = Some(Modal::Picker { picker, purpose });
+                    }
+                    PickerOutcome::Cancel => self.toast = Some("已取消".to_owned()),
+                    PickerOutcome::Choose(choice) => self.on_pick(purpose, choice),
                 },
             }
             return;
@@ -324,13 +363,19 @@ impl App {
             return;
         }
         let name = self.view.current().map(|s| s.name.clone());
+        // 启动单独处理：EULA 未同意时弹窗确认
+        if id == "server.start" {
+            let Some(n) = name else {
+                self.toast = Some("未选择服务器".to_owned());
+                return;
+            };
+            self.handle_start(n, false);
+            return;
+        }
         let result = match (id, name.as_deref()) {
-            ("server.start", Some(n)) => self.source.start_server(n),
             ("server.stop", Some(n)) => self.source.stop_server(n),
             ("server.restart", Some(n)) => self.source.restart_server(n),
-            ("server.start" | "server.stop" | "server.restart", None) => {
-                Err("未选择服务器".to_owned())
-            }
+            ("server.stop" | "server.restart", None) => Err("未选择服务器".to_owned()),
             _ => {
                 let desc = command::desc_of(id).unwrap_or(id);
                 self.toast = Some(format!("{desc}：功能接线中"));
@@ -345,6 +390,28 @@ impl App {
                 self.refresh_tab();
             }
             Err(err) => self.toast = Some(err),
+        }
+    }
+
+    /// 处理启动结果：需要 EULA 时弹窗，成功 / 失败刷新
+    fn handle_start(&mut self, name: String, accept_eula: bool) {
+        match self.source.start_server(&name, accept_eula) {
+            StartResult::Ok(msg) => {
+                self.toast = Some(msg);
+                self.reload_workspace();
+                self.reload_console();
+                self.refresh_tab();
+            }
+            StartResult::EulaRequired => {
+                self.open_confirm(
+                    Confirm::new(
+                        "同意 Mojang EULA",
+                        format!("{name} 尚未同意 Mojang EULA，接受后才能启动。\n是否接受并启动？"),
+                    ),
+                    Pending::AcceptEula(name),
+                );
+            }
+            StartResult::Err(err) => self.toast = Some(err),
         }
     }
 
@@ -691,19 +758,62 @@ impl App {
 
     /// 打开建服表单
     fn open_server_create(&mut self) {
-        use super::form::Field;
         let variants = self.source.variant_choices();
-        let default_variant = variants
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "vanilla".to_owned());
-        let fields = vec![
-            Field::text("name", "服务器名", ""),
-            Field::text("version", "MC 版本", "latest"),
-            Field::choice("variant", "变体", default_variant, variants),
-        ];
+        if variants.is_empty() {
+            self.toast = Some("没有可用的服务端变体".to_owned());
+            return;
+        }
+        self.create_variant = None;
+        self.create_version = None;
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new("选择变体", variants),
+            purpose: PickerPurpose::CreateVariant,
+        });
+    }
+
+    /// 选择器选中：按步骤推进建服向导
+    fn on_pick(&mut self, purpose: PickerPurpose, choice: String) {
+        match purpose {
+            PickerPurpose::CreateVariant => {
+                self.create_variant = Some(choice.clone());
+                self.toast = Some(format!("获取 {choice} 版本列表…"));
+                self.source.request_versions(&choice);
+            }
+            PickerPurpose::CreateVersion => {
+                self.create_version = Some(choice);
+                self.open_create_name_form();
+            }
+        }
+    }
+
+    /// 版本列表就绪：仍匹配当前变体才进入版本选择
+    fn on_versions(&mut self, variant: &str, versions: Vec<String>, error: Option<String>) {
+        if self.create_variant.as_deref() != Some(variant) {
+            return;
+        }
+        if let Some(err) = error {
+            self.toast = Some(format!("获取版本失败：{err}"));
+            self.create_variant = None;
+            return;
+        }
+        if versions.is_empty() {
+            self.toast = Some(format!("{variant} 暂无可用版本"));
+            self.create_variant = None;
+            return;
+        }
+        self.toast = None;
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new(format!("选择 {variant} 版本"), versions),
+            purpose: PickerPurpose::CreateVersion,
+        });
+    }
+
+    /// 建服最后一步：输入名称
+    fn open_create_name_form(&mut self) {
+        use super::form::Field;
+        let fields = vec![Field::text("name", "服务器名", "server")];
         self.modal = Some(Modal::Form {
-            form: Form::new("新建服务器", fields),
+            form: Form::new("新建服务器 · 命名", fields),
             purpose: FormPurpose::ServerCreate,
         });
     }
@@ -754,6 +864,9 @@ impl App {
                 let result = self.source.java_uninstall(&path);
                 self.finish_sync(result);
             }
+            Pending::AcceptEula(name) => {
+                self.handle_start(name, true);
+            }
         }
     }
 
@@ -800,20 +913,25 @@ impl App {
 
     /// 提交建服表单
     fn submit_server_create(&mut self, pairs: &[(String, String)]) {
-        let get = |key: &str| {
-            pairs
-                .iter()
-                .find(|(k, _)| k == key)
-                .map(|(_, v)| v.trim().to_owned())
-                .unwrap_or_default()
-        };
-        let name = get("name");
+        let name = pairs
+            .iter()
+            .find(|(k, _)| k == "name")
+            .map(|(_, v)| v.trim().to_owned())
+            .unwrap_or_default();
         if name.is_empty() {
             self.toast = Some("服务器名不能为空".to_owned());
             return;
         }
-        let version = get("version");
-        let variant = get("variant");
+        let Some(variant) = self.create_variant.clone() else {
+            self.toast = Some("未选择变体".to_owned());
+            return;
+        };
+        let Some(version) = self.create_version.clone() else {
+            self.toast = Some("未选择版本".to_owned());
+            return;
+        };
+        self.create_variant = None;
+        self.create_version = None;
         self.toast = Some(format!("正在创建 {name}（{variant} {version}）…"));
         self.source.server_create(&name, &version, &variant);
     }
@@ -1179,9 +1297,35 @@ mod tests {
     }
 
     #[test]
-    fn server_create_opens_form() {
+    fn server_create_opens_variant_picker() {
         let mut a = app();
         a.apply(Action::Run("server.create"));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Picker {
+                purpose: PickerPurpose::CreateVariant,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn server_create_flow_reaches_name_form() {
+        let mut a = app();
+        a.apply(Action::Run("server.create"));
+        // 选变体 → 拉版本（测试直接注入版本就绪）
+        a.on_pick(PickerPurpose::CreateVariant, "vanilla".to_owned());
+        assert_eq!(a.create_variant.as_deref(), Some("vanilla"));
+        a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Picker {
+                purpose: PickerPurpose::CreateVersion,
+                ..
+            })
+        ));
+        // 选版本 → 进入命名表单
+        a.on_pick(PickerPurpose::CreateVersion, "1.21.1".to_owned());
         assert!(matches!(
             a.modal,
             Some(Modal::Form {
@@ -1194,11 +1338,16 @@ mod tests {
     #[test]
     fn server_create_requires_name() {
         let mut a = app();
-        a.apply(Action::Run("server.create"));
-        // 名称为空，直接到保存行提交
-        for _ in 0..3 {
-            a.handle_chord(chord(KeyCode::Down));
+        a.on_pick(PickerPurpose::CreateVariant, "vanilla".to_owned());
+        a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
+        a.on_pick(PickerPurpose::CreateVersion, "1.21.1".to_owned());
+        // 名称默认 "server"，清空后提交
+        a.handle_chord(chord(KeyCode::Enter)); // 进入编辑
+        for _ in 0.."server".len() {
+            a.handle_chord(chord(KeyCode::Backspace));
         }
+        a.handle_chord(chord(KeyCode::Enter)); // 结束编辑
+        a.handle_chord(chord(KeyCode::Down)); // 到保存行
         a.handle_chord(chord(KeyCode::Enter));
         assert!(a.modal.is_none());
         assert_eq!(a.toast.as_deref(), Some("服务器名不能为空"));
@@ -1207,19 +1356,49 @@ mod tests {
     #[test]
     fn server_create_submits_with_name() {
         let mut a = app();
-        a.apply(Action::Run("server.create"));
-        // 第一个字段（名称）进入编辑并输入
+        a.on_pick(PickerPurpose::CreateVariant, "vanilla".to_owned());
+        a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
+        a.on_pick(PickerPurpose::CreateVersion, "1.21.1".to_owned());
+        // 名称默认 "server"，追加后缀
         a.handle_chord(chord(KeyCode::Enter));
-        for c in "myserver".chars() {
+        for c in "-a".chars() {
             a.handle_chord(chord(KeyCode::Char(c)));
         }
-        a.handle_chord(chord(KeyCode::Enter)); // 结束名称编辑
-        // 跳到保存行（3 字段 + 保存）
-        for _ in 0..3 {
-            a.handle_chord(chord(KeyCode::Down));
-        }
+        a.handle_chord(chord(KeyCode::Enter));
+        a.handle_chord(chord(KeyCode::Down));
         a.handle_chord(chord(KeyCode::Enter));
         assert!(a.modal.is_none());
         assert!(a.toast.as_deref().unwrap_or_default().contains("正在创建"));
+    }
+
+    #[test]
+    fn start_eula_prompts_then_accepts() {
+        struct EulaSource;
+        impl DataSource for EulaSource {
+            fn workspace(&self) -> WorkspaceView {
+                WorkspaceView::sample()
+            }
+            fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+                Vec::new()
+            }
+            fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+                Vec::new()
+            }
+            fn start_server(&self, name: &str, accept: bool) -> StartResult {
+                if accept {
+                    StartResult::Ok(format!("已启动 {name}"))
+                } else {
+                    StartResult::EulaRequired
+                }
+            }
+        }
+        let mut a = App::new(Box::new(EulaSource));
+        a.apply(Action::Run("server.start"));
+        // 弹出 EULA 确认
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+        // 按 y 接受
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(a.modal.is_none());
+        assert!(a.toast.as_deref().unwrap_or_default().contains("已启动"));
     }
 }

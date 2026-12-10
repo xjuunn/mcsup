@@ -251,6 +251,75 @@ impl Form {
     }
 }
 
+/// 列表选择浮层：上下移动 + 回车选中（建服选变体 / 版本等）
+pub(crate) struct Picker {
+    /// 标题
+    pub(crate) title: String,
+    /// 候选项
+    pub(crate) items: Vec<String>,
+    /// 当前选中下标
+    pub(crate) selected: usize,
+}
+
+/// 选择结果
+pub(crate) enum PickerOutcome {
+    /// 继续等待
+    None,
+    /// 取消
+    Cancel,
+    /// 选中某项
+    Choose(String),
+}
+
+impl Picker {
+    /// 新建（默认选中第一项）
+    pub(crate) fn new(title: impl Into<String>, items: Vec<String>) -> Self {
+        Self {
+            title: title.into(),
+            items,
+            selected: 0,
+        }
+    }
+
+    /// 处理按键
+    pub(crate) fn handle(&mut self, chord: Chord) -> PickerOutcome {
+        match chord.code {
+            KeyCode::Esc => PickerOutcome::Cancel,
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.move_by(-1);
+                PickerOutcome::None
+            }
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
+                self.move_by(1);
+                PickerOutcome::None
+            }
+            KeyCode::Home => {
+                self.selected = 0;
+                PickerOutcome::None
+            }
+            KeyCode::End => {
+                self.selected = self.items.len().saturating_sub(1);
+                PickerOutcome::None
+            }
+            KeyCode::Enter => match self.items.get(self.selected) {
+                Some(item) => PickerOutcome::Choose(item.clone()),
+                None => PickerOutcome::None,
+            },
+            _ => PickerOutcome::None,
+        }
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        if self.items.is_empty() {
+            return;
+        }
+        let n = self.items.len().cast_signed();
+        self.selected = (self.selected.cast_signed() + delta)
+            .rem_euclid(n)
+            .cast_unsigned();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,6 +432,45 @@ mod tests {
         assert!(matches!(
             c.handle(chord(KeyCode::Enter)),
             ConfirmOutcome::Confirm
+        ));
+    }
+
+    #[test]
+    fn picker_moves_and_chooses() {
+        let mut p = Picker::new("变体", vec!["vanilla".into(), "paper".into()]);
+        assert!(matches!(
+            p.handle(chord(KeyCode::Down)),
+            PickerOutcome::None
+        ));
+        assert_eq!(p.selected, 1);
+        // 环绕
+        assert!(matches!(
+            p.handle(chord(KeyCode::Down)),
+            PickerOutcome::None
+        ));
+        assert_eq!(p.selected, 0);
+        assert!(matches!(p.handle(chord(KeyCode::Up)), PickerOutcome::None));
+        assert_eq!(p.selected, 1);
+        match p.handle(chord(KeyCode::Enter)) {
+            PickerOutcome::Choose(item) => assert_eq!(item, "paper"),
+            _ => panic!("expected choose"),
+        }
+    }
+
+    #[test]
+    fn picker_esc_cancels_and_empty_is_safe() {
+        let mut p = Picker::new("空", Vec::new());
+        assert!(matches!(
+            p.handle(chord(KeyCode::Down)),
+            PickerOutcome::None
+        ));
+        assert!(matches!(
+            p.handle(chord(KeyCode::Enter)),
+            PickerOutcome::None
+        ));
+        assert!(matches!(
+            p.handle(chord(KeyCode::Esc)),
+            PickerOutcome::Cancel
         ));
     }
 }

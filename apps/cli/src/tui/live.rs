@@ -18,16 +18,16 @@ use mcsup::domain::plugin::state::PluginState;
 use mcsup::domain::server::content::ContentKind;
 use mcsup::domain::server::settings::SettingKey;
 use mcsup::domain::server::status::ServerStatus;
-use mcsup::domain::server::version::{ServerVariant, VersionId};
+use mcsup::domain::server::version::{ServerVariant, ServerVersion, VersionId};
 use mcsup::file::FileCoreInspector;
 use mcsup::port::{CancellationToken, StopSpec};
 use mcsup::service::{
-    CreateOptions, InstallerContext, ListOptions, ServerInstaller, ServerSettingsService,
-    StartOptions,
+    CreateOptions, InstallerContext, LifecycleError, ListOptions, ServerInstaller,
+    ServerSettingsService, StartOptions,
 };
 use tokio::runtime::Handle;
 
-use super::data::DataSource;
+use super::data::{DataSource, StartResult};
 use super::form::Field;
 use super::model::{ConsoleLine, LogLevel, RowItem, ServerView, WorkspaceView};
 use super::msg::Msg;
@@ -57,12 +57,27 @@ impl LiveSource {
 
     fn start_options(&self) -> StartOptions {
         StartOptions {
-            // TUI 不替用户同意 EULA：缺失时由 service 返回错误，界面如实提示
+            // TUI 不替用户同意 EULA：缺失时由 service 返回错误，界面据此弹窗确认
             accept_eula: false,
             skip_mod_check: false,
             ram_mib: None,
             supervisor_exe: self.exe.clone(),
             supervisor_args: vec![std::ffi::OsString::from("__supervise")],
+        }
+    }
+
+    /// 启动并返回结构化结果（区分 EULA）
+    fn run_start(&self, name: &str, accept_eula: bool) -> StartResult {
+        let mut opts = self.start_options();
+        opts.accept_eula = accept_eula;
+        match self
+            .mc
+            .lifecycle
+            .start(name, &opts, &mut || {}, &mut |_| {})
+        {
+            Ok(out) => StartResult::Ok(format!("已启动 {name}（PID {}）", out.supervisor_pid)),
+            Err(LifecycleError::EulaRequired) => StartResult::EulaRequired,
+            Err(err) => StartResult::Err(err.to_string()),
         }
     }
 }
@@ -296,12 +311,8 @@ impl DataSource for LiveSource {
         Ok(format!("已保存 {changed} 项设置"))
     }
 
-    fn start_server(&self, name: &str) -> Result<String, String> {
-        self.mc
-            .lifecycle
-            .start(name, &self.start_options(), &mut || {}, &mut |_| {})
-            .map(|out| format!("已启动 {name}（PID {}）", out.supervisor_pid))
-            .map_err(|err| err.to_string())
+    fn start_server(&self, name: &str, accept_eula: bool) -> StartResult {
+        self.run_start(name, accept_eula)
     }
 
     fn stop_server(&self, name: &str) -> Result<String, String> {
@@ -318,7 +329,11 @@ impl DataSource for LiveSource {
 
     fn restart_server(&self, name: &str) -> Result<String, String> {
         self.stop_server(name)?;
-        self.start_server(name)
+        match self.run_start(name, false) {
+            StartResult::Ok(msg) => Ok(msg),
+            StartResult::EulaRequired => Err("Mojang EULA is not accepted".to_owned()),
+            StartResult::Err(err) => Err(err),
+        }
     }
 
     fn variant_choices(&self) -> Vec<String> {
@@ -330,6 +345,35 @@ impl DataSource for LiveSource {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn request_versions(&self, variant: &str) {
+        let variant = variant.to_owned();
+        let tx = self.tx.clone();
+        self.handle.spawn(async move {
+            let result = async {
+                let v = ServerVariant::parse(&variant).map_err(|err| err.to_string())?;
+                let source = crate::bootstrap::source_for(&v, crate::locale::Lang::En)
+                    .map_err(|err| err.to_string())?;
+                let mut versions = source.versions().await.map_err(|err| err.to_string())?;
+                ServerVersion::sort_display_order(&mut versions);
+                Ok::<_, String>(versions.into_iter().map(|sv| sv.id.to_string()).collect())
+            }
+            .await;
+            let msg = match result {
+                Ok(versions) => Msg::Versions {
+                    variant,
+                    versions,
+                    error: None,
+                },
+                Err(error) => Msg::Versions {
+                    variant,
+                    versions: Vec::new(),
+                    error: Some(error),
+                },
+            };
+            let _ = tx.send(msg);
+        });
     }
 
     fn server_create(&self, name: &str, version: &str, variant: &str) {
