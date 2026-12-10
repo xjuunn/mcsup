@@ -325,7 +325,8 @@ apps → service → port → domain
 ```
 
 `domain` 不得依赖本仓库任何其他模块。`apps` 是并行入口，不允许互相
-Cargo 依赖。`service` 不直接依赖任何具体实现模块，实现层之间也不互相依赖。
+Cargo 依赖。`service` 不直接依赖任何具体实现模块，实现层之间也不互相依赖
+（`backend` 作为执行位置聚合器是唯一例外，见 `docs/architecture.md`）。
 
 Local / Remote 必须共享同一套业务逻辑，差异只体现在 Backend 实现里。
 Backend 只回答「在哪里执行」，不回答「能不能执行」——后者属于领域层判定。

@@ -225,6 +225,23 @@ for manifest in $manifests; do
 	done
 done
 
+# 5a: apps 只允许依赖门面 mcsup。
+#
+# 并行入口必须经门面接入，不得直接依赖内层 crate，否则入口与实现耦合、
+# 换实现会牵动多个 app。apps 之间已在 5 禁止互依。
+
+for manifest in $manifests; do
+	pkg=$(pkg_key "$manifest")
+	[ -n "$pkg" ] || continue
+	if contains "$pkg" "$app_names"; then
+		for dep in $(pkg_deps "$pkg"); do
+			if [ "$dep" != mcsup ]; then
+				fail "$pkg -> $dep: apps 只允许依赖门面 mcsup"
+			fi
+		done
+	fi
+done
+
 # 5b: 包级实现层依赖方向（crate 级，与 7 的模块级互补）。
 #
 # 允许的边（只列本仓库内部包）：
@@ -256,6 +273,12 @@ for manifest in $manifests; do
 	deps=$(pkg_deps "$pkg")
 
 	for dep in $deps; do
+		# 内层 crate（含实现层）不得依赖门面 mcsup，否则形成环。
+		# 门面依赖内层，方向不可倒置；apps 对 mcsup 的依赖由 5a 单独放行。
+		if [ "$dep" = mcsup ]; then
+			fail "$pkg -> mcsup: 内层 crate 不得依赖门面（会形成环）"
+			continue
+		fi
 		# 只检查本仓库内部包
 		if ! contains "$dep" "$inner_pkgs"; then
 			continue
@@ -301,10 +324,13 @@ for manifest in $manifests; do
 			esac
 			;;
 		*)
-			# 其余实现层
+			# 其余实现层：不得互依，也不得向上依赖 service / backend。
 			if contains "$dep" "$impl_layers"; then
 				fail "$pkg -> $dep: 实现层之间禁止互相依赖（只有 backend 可组合实现层）"
 			fi
+			case "$dep" in
+			service | backend) fail "$pkg -> $dep: 实现层不得向上依赖 service / backend" ;;
+			esac
 			;;
 		esac
 	done
