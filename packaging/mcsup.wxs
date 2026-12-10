@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  MCSUP 的 Windows MSI 安装包源（WiX v3）。
+
+  构建时由 CI 传入两个预处理器变量：
+    -dVersion=<纯数字版本，如 0.1.0>    MSI 只接受 major.minor.build，预发布后缀需先剥离
+    -dBinPath=<mcsup.exe 绝对路径>
+  产物把 mcsup.exe 装到 Program Files\MCSUP，并把该目录加入系统 PATH，
+  使安装后可在任意终端直接运行 mcsup。
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="MCSUP"
+    Language="1033"
+    Version="$(var.Version)"
+    Manufacturer="MCSUP"
+    UpgradeCode="91EB0C9F-546B-4B1A-91E6-E5EC5E5ADD86">
+
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+    <MajorUpgrade DowngradeErrorMessage="已安装更新版本的 MCSUP。" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLDIR" Name="MCSUP">
+          <Component Id="McsupExe" Guid="*">
+            <File Id="McsupExe" Source="$(var.BinPath)" KeyPath="yes" />
+            <Environment Id="PathEnv" Name="PATH" Value="[INSTALLDIR]" Part="last" Action="set" System="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Main" Title="MCSUP" Level="1">
+      <ComponentRef Id="McsupExe" />
+    </Feature>
+  </Product>
+</Wix>

@@ -70,46 +70,35 @@ jobs:
     needs: check
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      # 未配置对应 secret 时降级为未签名；step 用 env.SIGN_* == 'true' 判断。
+      SIGN_LINUX: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+      SIGN_MACOS: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
+      SIGN_WINDOWS: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            archive: tar
-            native: true
+          # 只出安装器（deb/rpm/dmg/msi），不再出 tar.gz/zip。
+          # Linux 只用 musl 静态变体：单架构单包、无 glibc 依赖、可移植。
+          # Windows arm64 暂无可用的 MSI 支持，先不产出（隐藏）。
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            archive: tar
             musl: true
             native: true
-          - os: ubuntu-latest
-            target: aarch64-unknown-linux-gnu
-            archive: tar
-            cross: true
           - os: ubuntu-latest
             target: aarch64-unknown-linux-musl
-            archive: tar
             musl: true
             cross: true
-          # windows-2022 而非 windows-latest：windows-latest 已切 VS2026 镜像，
-          # 缺 v143 ARM64 MSVC 工具链（runner-images #14215）；2022 镜像带
-          # VC.Tools.ARM64 + LLVM 20.1.8（ring 在 Windows AArch64 强制用
-          # clang 编 C 代码，clang 必须在 PATH）。
+          # windows-2022：VS2022 工具链稳定（windows-latest 已切 VS2026）。
           - os: windows-2022
             target: x86_64-pc-windows-msvc
-            archive: zip
             native: true
-          - os: windows-2022
-            target: aarch64-pc-windows-msvc
-            archive: zip
           # macos-latest 是 arm64 runner：aarch64 原生编，x86_64 交叉编。
           - os: macos-latest
             target: x86_64-apple-darwin
-            archive: tar
           - os: macos-latest
             target: aarch64-apple-darwin
-            archive: tar
             native: true
     steps:
       - uses: actions/checkout@v4
@@ -122,15 +111,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # 交叉编译 Linux ARM64 / musl ARM64：ring（rustls → reqwest）带 C/汇编，
-      # cc-rs 找不到目标交叉 gcc 就失败。
-      # - aarch64-gnu：Ubuntu 仓库有现成交叉 gcc，直接 apt 装。
+      # Linux 只构建 musl 静态目标：
+      # - x86_64-musl：musl-tools 提供 musl-gcc，静态链接、无 glibc 依赖。
       # - aarch64-musl：Ubuntu 仓库没有 musl ARM64 交叉包（musl-tools 只有
       #   x86_64），改用 cross（Docker 镜像内置 musl 交叉工具链），runner
-      #   自带 Docker，零额外系统依赖。
-      - name: install cross toolchain (aarch64-gnu)
-        if: matrix.cross && !matrix.musl
-        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+      #   自带 Docker，零额外系统依赖。ring 带 C/汇编，需目标交叉工具链。
       - name: install cross (aarch64-musl)
         if: matrix.cross && matrix.musl
         run: |
@@ -149,8 +134,6 @@ jobs:
       - name: build mcsup
         if: matrix.target != 'aarch64-unknown-linux-musl'
         env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
-          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
           CC_x86_64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
         run: cargo build --release --locked --target ${{ matrix.target }} -p cli
@@ -159,7 +142,7 @@ jobs:
         run: cross build --release --locked --target ${{ matrix.target }} -p cli
       # 原生目标必须能跑起来，且版本与 tag 一致；交叉产物无法在这里验证。
       - name: smoke test (unix)
-        if: matrix.native && matrix.archive == 'tar'
+        if: matrix.native && runner.os != 'Windows'
         run: |
           expected="${RELEASE_TAG#v}"
           actual=$("target/${{ matrix.target }}/release/mcsup" --version)
@@ -169,7 +152,7 @@ jobs:
             exit 1
           fi
       - name: smoke test (windows)
-        if: matrix.native && matrix.archive == 'zip'
+        if: matrix.native && runner.os == 'Windows'
         shell: pwsh
         run: |
           $expected = $env:RELEASE_TAG -replace '^v', ''
@@ -180,23 +163,147 @@ jobs:
           }
       # 打包目录放 staging/，dist/ 只留最终压缩包：上传与 release 的通配不会
       # 把解包目录一起带进 artifact。
-      - name: package (unix)
-        if: matrix.archive == 'tar'
+      # ---- Linux: .deb / .rpm（nfpm）----
+      - name: install nfpm
+        if: runner.os == 'Linux'
         run: |
-          name="mcsup-${RELEASE_TAG}-${{ matrix.target }}"
-          mkdir -p "staging/$name" dist
-          cp "target/${{ matrix.target }}/release/mcsup" "staging/$name/"
-          cp README.md LICENSE "staging/$name/"
-          tar -czf "dist/$name.tar.gz" -C staging "$name"
-      - name: package (windows)
-        if: matrix.archive == 'zip'
+          set -euo pipefail
+          go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.41.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: package deb/rpm
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          case "${{ matrix.target }}" in
+            x86_64-*) arch=amd64 ;;
+            aarch64-*) arch=arm64 ;;
+            *) echo "::error::未知架构 ${{ matrix.target }}"; exit 1 ;;
+          esac
+          bin="$PWD/target/${{ matrix.target }}/release/mcsup"
+          cat > nfpm.yaml <<EOF
+          name: mcsup
+          arch: ${arch}
+          platform: linux
+          version: ${version}
+          version_schema: semver
+          maintainer: MCSUP <noreply@mcsup.invalid>
+          description: Minecraft server infrastructure management platform
+          license: MIT
+          homepage: https://github.com/xjuunn/mcsup
+          contents:
+            - src: ${bin}
+              dst: /usr/bin/mcsup
+          EOF
+          mkdir -p dist pkgs
+          nfpm package -f nfpm.yaml -p deb -t pkgs/
+          nfpm package -f nfpm.yaml -p rpm -t pkgs/
+          mv pkgs/*.deb "dist/mcsup_${version}_linux_${arch}.deb"
+          mv pkgs/*.rpm "dist/mcsup_${version}_linux_${arch}.rpm"
+
+      - name: sign deb/rpm (gpg)
+        if: runner.os == 'Linux' && env.SIGN_LINUX == 'true'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y dpkg-sig rpm
+          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+          for deb in dist/*.deb; do dpkg-sig --sign builder -k "$GPG_KEY_ID" "$deb"; done
+          for rpm in dist/*.rpm; do
+            printf '%%_gpg_name %s\n%%__gpg_sign_cmd %%{__gpg} gpg --batch --pinentry-mode loopback --passphrase "%s" --no-verbose --no-armor --no-secmem-warning -u "%s" -sbo %%{file}.sig %%{file}\n' \
+              "$GPG_KEY_ID" "$GPG_PASSPHRASE" "$GPG_KEY_ID" > "$HOME/.rpmmacros"
+            rpm --addsign "$rpm"
+          done
+
+      # ---- macOS: .dmg（hdiutil，可选 codesign + 公证）----
+      - name: import macOS signing certificate
+        if: runner.os == 'macOS' && env.SIGN_MACOS == 'true'
+        env:
+          CERT_B64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/mcsup.keychain-db"
+          KPW="$(uuidgen)"
+          echo "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KPW" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KPW" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KPW" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          echo "MACOS_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+
+      - name: package dmg
+        if: runner.os == 'macOS'
+        env:
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          case "${{ matrix.target }}" in
+            x86_64-*) arch=amd64 ;;
+            aarch64-*) arch=arm64 ;;
+            *) echo "::error::未知架构"; exit 1 ;;
+          esac
+          rm -rf staging && mkdir -p staging/mcsup dist
+          cp "target/${{ matrix.target }}/release/mcsup" "staging/mcsup/"
+          cp README.md LICENSE "staging/mcsup/"
+          if [ "${SIGN_MACOS}" = "true" ]; then
+            codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "staging/mcsup/mcsup"
+          fi
+          hdiutil create -volname "MCSUP" -srcfolder "staging/mcsup" -ov -format UDZO "dist/mcsup_${version}_darwin_${arch}.dmg"
+
+      - name: sign and notarize dmg
+        if: runner.os == 'macOS' && env.SIGN_MACOS == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          dmg="$(ls dist/*.dmg)"
+          codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+          xcrun stapler staple "$dmg"
+
+      # ---- Windows x64: .msi（WiX，可选 signtool）----
+      - name: install WiX Toolset
+        if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc'
+        run: choco install wixtoolset --no-progress -y
+
+      - name: package msi
+        if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: pwsh
         run: |
-          $name = "mcsup-$env:RELEASE_TAG-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force "staging/$name", "dist" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/mcsup.exe" "staging/$name/"
-          Copy-Item README.md, LICENSE "staging/$name/"
-          Compress-Archive -Path "staging/$name" -DestinationPath "dist/$name.zip"
+          $verfull = $env:RELEASE_TAG -replace '^v',''
+          $version = $verfull -replace '-.*$',''
+          $wix = (Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*" -Directory | Select-Object -First 1).FullName
+          $env:PATH = "$wix\bin;$env:PATH"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $bin = (Resolve-Path "target/${{ matrix.target }}/release/mcsup.exe").Path
+          candle.exe -dVersion=$version -dBinPath=$bin -out "target/mcsup.wixobj" packaging/mcsup.wxs
+          light.exe -out "dist/mcsup_${verfull}_windows_amd64.msi" "target/mcsup.wixobj"
+
+      - name: sign windows msi
+        if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc' && env.SIGN_WINDOWS == 'true'
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
+          $verfull = $env:RELEASE_TAG -replace '^v',''
+          $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match 'x64' } | Select-Object -Last 1).FullName
+          & $signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:PFX_PASSWORD "dist/mcsup_${verfull}_windows_amd64.msi"
+
       - uses: actions/upload-artifact@v4
         with:
           name: mcsup-${{ matrix.target }}
@@ -227,8 +334,10 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: ${{ env.RELEASE_TAG }}
           files: |
-            dist/*.tar.gz
-            dist/*.zip
+            dist/*.deb
+            dist/*.rpm
+            dist/*.dmg
+            dist/*.msi
             dist/SHA256SUMS
           generate_release_notes: true
           fail_on_unmatched_files: true
