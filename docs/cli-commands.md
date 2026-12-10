@@ -71,7 +71,7 @@ restart / status / console / send / logs / props / set / remove / version`、
 disable / start / stop / restart`。
 
 `remote` 已全部接入（无参数局域网发现除外，显式报「尚未实现」）。`update`
-（自升级）仍未实现，入口直接返回「尚未实现」。
+从 GitHub Release 查询最新版本，经 `SHA256SUMS` 校验后就地替换当前可执行文件。
 
 ### 界面语言
 
@@ -741,7 +741,7 @@ SSH 起远端 agent + 本地 `ssh -L` 隧道，每条命令临时建立），
 | --- | --- | --- |
 | `doctor` | `mcsup doctor [--only <kind,...>] [--strict]` | 平台环境自检：数据目录可写、配置可解析、Java 可用、来源已装配。完全离线，不发任何网络请求。error 级非零退出；`--only` 按检查项标识过滤（只影响展示与退出码，检查本身全跑），`--strict` 让 warning 也算失败 |
 | `config` | `mcsup config show \| set <key> <value> \| unset <key> \| edit` | 查看/修改/重置/编辑平台配置；`edit` 打开 `$VISUAL` / `$EDITOR`，非交互下退 2 |
-| `update` | `mcsup update` | 升级 mcsup 自身。**尚未实现**：入口直接返回「尚未实现」（退出码 1）。自升级需要 release 产物地址与校验策略，先排期再实现；`--version <v>` 的取值语义（跟随该版本）在实现时一并定义 |
+| `update` | `mcsup update [--check] [--json]` | 升级 mcsup 自身到最新 Release：查 `releases/latest` → 版本比较 → 下载本平台裸二进制 → 校验 `SHA256SUMS` → 就地替换。`--check` 只报告是否有新版本，不下载；`--json` 输出一行机器可读结果。目标目录不可写时（如 `.pkg` 装到 `/usr/local/bin`）提示用 `sudo` |
 | `completions` | `mcsup completions <zsh\|bash\|fish>` | 生成 shell 补全脚本 |
 | `tui` | `mcsup tui [--inline]` | 打开终端界面（TUI）：服务器列表 + 控制台。当前为**界面骨架**（样例数据），快捷键 `↑↓` 选择、`Enter` 进入/发送、`Tab` 切换面板、`?` 帮助、`q` 退出。默认全屏备用屏；`--inline` 占用当前终端高度并保留滚动历史。需要交互终端，非 TTY 报用法错误 |
 | `version` | `mcsup version` | 版本、构建与协议信息（`mcsup --version` 只打一行 `mcsup <ver>`，两者互不影响） |

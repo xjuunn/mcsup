@@ -6,5 +6,6 @@ pub mod mirror;
 pub mod mod_;
 pub mod path;
 pub mod plugin;
+pub mod selfupdate;
 pub mod server;
 pub mod workspace;

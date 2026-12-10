@@ -13,6 +13,7 @@ mod plugin_bindings;
 mod plugin_host;
 mod props;
 mod remote;
+mod self_update;
 mod server_mod;
 mod server_mod_pick;
 mod server_ops;
@@ -46,7 +47,7 @@ pub(crate) async fn run(cli: Cli, cfg: &ConfigFile, lang: Lang) -> Result<()> {
         } => plugin::run_host(data_dir, idle_timeout, lang),
         Command::Config { action } => config::run(action, printer),
         Command::Tui { inline } => crate::tui::start(inline),
-        Command::Update => err("update"),
+        Command::Update { check, json } => self_update::run(check, json, printer).await,
         // 隐藏入口：读命令在后台拉起的缓存刷新进程，输出一律丢弃
         Command::RemoteRefresh { name } => {
             let code = crate::remote_cache::run_refresh(&name)?;
@@ -361,10 +362,6 @@ async fn server(action: ServerAction, cfg: &ConfigFile, printer: Printer) -> Res
         ServerAction::Backup { action } => backup(action, printer).await,
         ServerAction::Mod { action } => server_mod::run(action, printer).await,
     }
-}
-
-fn err(what: &str) -> Result<()> {
-    Err(AppDiagnostic::not_implemented(what).into())
 }
 
 /// 单 JAR 启动规格（`__supervise --jar`）

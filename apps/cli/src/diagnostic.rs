@@ -41,15 +41,6 @@ impl AppDiagnostic {
         self.category
     }
 
-    #[must_use]
-    pub(crate) fn not_implemented(what: &str) -> Self {
-        Self {
-            category: ErrorCategory::Failure,
-            message: format!("{what} 尚未实现"),
-            help: Some("先在 service 层实现对应能力，再填充这里的入口".to_owned()),
-        }
-    }
-
     /// 普通失败：业务拒绝、远端不可达等，不是「尚未实现」
     #[must_use]
     pub(crate) fn failure(message: impl Into<String>, help: Option<String>) -> Self {

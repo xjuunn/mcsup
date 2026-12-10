@@ -30,10 +30,23 @@ mcsup_0.1.0_macos_arm64.pkg
 mcsup_0.1.0_windows_amd64.msi
 ```
 
+除安装器外，每个平台还产出一份**裸二进制**（无扩展名），专供 `mcsup update`
+就地替换，命名与资产名一一对应：
+
+```
+mcsup_0.1.0_linux_amd64
+mcsup_0.1.0_linux_arm64
+mcsup_0.1.0_macos_amd64
+mcsup_0.1.0_macos_arm64
+mcsup_0.1.0_windows_amd64
+```
+
 - **deb/rpm** 由 `nfpm` 生成，安装到 `/usr/bin/mcsup`；Linux 使用 **musl 静态**构建
   （无 glibc 依赖、可移植），构建后重命名为上述规范名。
 - **pkg** 由 `pkgbuild` + `productbuild` 生成，把 `mcsup` 装到 `/usr/local/bin`（双击走安装向导）。
 - **msi** 由 WiX 生成（仅 x64），装到 `Program Files\MCSUP` 并加入系统 PATH。
+- **裸二进制** 与安装器同发布、同进 `SHA256SUMS`；`mcsup update` 按
+  `consts::OS`/`consts::ARCH` 选出对应资产，校验 SHA-256 后就地替换当前可执行文件。
 
 ## 发布步骤
 

@@ -466,6 +466,26 @@ pub struct VersionInfoJson<'a> {
     pub protocol_version: u32,
 }
 
+/// `update` 结果
+#[derive(Debug, Serialize)]
+pub struct UpdateInfoJson<'a> {
+    /// 当前版本
+    pub current: &'a str,
+    /// 是否有可用新版本
+    pub update_available: bool,
+    /// 最新版本（去掉 `v` 前缀；未查询到更新时为 `None`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest: Option<&'a str>,
+    /// 本平台资产名（有更新时）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset: Option<&'a str>,
+    /// 下载地址（有更新时）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<&'a str>,
+    /// 本次是否已实际替换为新版本
+    pub updated: bool,
+}
+
 /// `remote list` / `remote status` 单行
 #[derive(Debug, Serialize)]
 pub struct RemoteRow {

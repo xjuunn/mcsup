@@ -185,6 +185,8 @@ jobs:
           nfpm package -f nfpm.yaml -p rpm -t pkgs/
           mv pkgs/*.deb "dist/mcsup_${version}_linux_${arch}.deb"
           mv pkgs/*.rpm "dist/mcsup_${version}_linux_${arch}.rpm"
+          # 裸二进制：供 `mcsup update` 就地替换（无扩展名，与资产名一致）
+          cp "$bin" "dist/mcsup_${version}_linux_${arch}"
 
       # ---- macOS: .pkg（pkgbuild + productbuild，装到 /usr/local/bin）----
       - name: package pkg
@@ -214,6 +216,8 @@ jobs:
           productbuild \
             --package staging/mcsup-component.pkg \
             "dist/mcsup_${version}_macos_${arch}.pkg"
+          # 裸二进制：供 `mcsup update` 就地替换
+          cp "target/${{ matrix.target }}/release/mcsup" "dist/mcsup_${version}_macos_${arch}"
 
       # ---- Windows x64: .msi（WiX）----
       - name: install WiX Toolset
@@ -237,6 +241,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & light.exe -out "dist/mcsup_${verfull}_windows_amd64.msi" "target/mcsup.wixobj"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # 裸二进制：供 `mcsup update` 就地替换（无扩展名）
+          Copy-Item "target/${{ matrix.target }}/release/mcsup.exe" "dist/mcsup_${verfull}_windows_amd64"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -272,6 +278,11 @@ jobs:
             dist/*.rpm
             dist/*.pkg
             dist/*.msi
+            dist/mcsup_*_linux_amd64
+            dist/mcsup_*_linux_arm64
+            dist/mcsup_*_macos_amd64
+            dist/mcsup_*_macos_arm64
+            dist/mcsup_*_windows_amd64
             dist/SHA256SUMS
           generate_release_notes: true
           fail_on_unmatched_files: true

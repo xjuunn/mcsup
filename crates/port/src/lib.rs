@@ -7,6 +7,7 @@ pub mod mod_;
 pub mod modpack;
 pub mod origin;
 pub mod plugin;
+pub mod release;
 pub mod task;
 
 pub use backend::Backend;
@@ -31,6 +32,7 @@ pub use origin::{
     LOCAL_NAME, MAX_NAME_LEN, Origin, OriginError, RESERVED_NAMES, RemoteName, Sourced,
     WorkspaceSelection,
 };
+pub use release::{ReleaseAsset, ReleaseManifest, ReleaseSource};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -20,6 +20,7 @@ mod plugin;
 mod plugin_bindings;
 mod props;
 mod registry;
+mod self_update;
 mod settings;
 mod trash;
 mod workspace;
@@ -97,6 +98,7 @@ pub use registry::{
     InstallJarError, InstallJarErrorKind, InstalledServerJar, RegisteredServer, ServerRegistry,
     ServerRegistryError, ServerRegistryErrorKind,
 };
+pub use self_update::{SelfUpdateError, SelfUpdateService, UpdateOutcome};
 pub use settings::{ServerSettingsService, SettingChange, SettingsError, SettingsErrorKind};
 use std::path::PathBuf;
 use std::sync::Arc;

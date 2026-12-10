@@ -20,6 +20,7 @@ pub mod plugin_revoke_file;
 mod private_file;
 pub mod purpur;
 pub mod quilt;
+pub mod selfupdate;
 mod shared;
 pub mod sponge;
 pub mod sys;

@@ -109,7 +109,14 @@ pub(crate) enum Command {
     },
     #[command(about = crate::meta::update())]
     #[command(visible_alias = "up")]
-    Update,
+    Update {
+        /// 只检查是否有新版本，不下载、不替换
+        #[arg(long)]
+        check: bool,
+        /// 输出 JSON
+        #[arg(long)]
+        json: bool,
+    },
     #[command(about = crate::meta::completions())]
     #[command(visible_alias = "comp")]
     Completions { shell: clap_complete::Shell },

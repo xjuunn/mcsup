@@ -73,6 +73,14 @@ pub(crate) fn build_downloader() -> Result<mcsup::file::FileDownloader> {
     Ok(mcsup::file::FileDownloader::new(bytes.clone()).with_range_source(bytes))
 }
 
+/// 装配自更新服务：GitHub Release 源 + 下载器
+pub(crate) fn open_self_update_service() -> Result<mcsup::service::SelfUpdateService> {
+    let source =
+        Arc::new(mcsup::provider::selfupdate::GithubReleaseSource::new().context("初始化更新源")?);
+    let downloader = Arc::new(build_downloader()?);
+    Ok(mcsup::service::SelfUpdateService::new(source, downloader)?)
+}
+
 /// 已注册的服务端 JAR 来源（能力查询的数据源）
 ///
 /// 直接复用库侧组合根的 [`mcsup::bootstrap::default_jar_sources`]：CLI 与库侧
