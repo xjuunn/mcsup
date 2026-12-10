@@ -24,7 +24,7 @@
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
         <Directory Id="INSTALLDIR" Name="MCSUP">
-          <Component Id="McsupExe" Guid="*">
+          <Component Id="McsupExe" Guid="*" Win64="yes">
             <File Id="McsupExe" Source="$(var.BinPath)" KeyPath="yes" />
             <Environment Id="PathEnv" Name="PATH" Value="[INSTALLDIR]" Part="last" Action="set" System="yes" />
           </Component>
