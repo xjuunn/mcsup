@@ -1,8 +1,7 @@
 # 发布与安装包
 
 CLI 二进制与安装包由 `.github/workflows/release.yml`（“Release CLI”）构建，
-只手动触发（`workflow_dispatch`），输入一个已存在的 `v*` tag。产物附到对应的
-GitHub Release。
+推送 `v*` tag 即自动触发，产物附到对应的 GitHub Release。
 
 > crates.io 的 crate 发布是另一条流水线 `.github/workflows/publish.yml`，与
 > 二进制发布刻意分离。
@@ -43,14 +42,13 @@ mcsup_0.1.0_windows_amd64.msi
 sh scripts/bump-version.sh 0.1.0
 git add -A && git commit -m "chore: bump 0.1.0"
 
-# 2. 打 tag 并推送（tag 必须等于 cli 包版本）
+# 2. 打 tag 并推送 —— 推送即自动触发发布，无需再在 Actions 里填 tag
 git tag v0.1.0 && git push origin v0.1.0
-
-# 3. GitHub → Actions → “Release CLI” → Run workflow，输入 v0.1.0
 ```
 
-workflow 先跑门禁（架构 / fmt / clippy / test + tag 版本校验），再按矩阵构建、
-打包、签名、上传，最后创建 Release（含 `SHA256SUMS`；`-rc` 类 tag 自动标 prerelease）。
+workflow 由 **推送 `v*` tag** 自动触发（tag 即版本来源，不重复填写）：先跑门禁
+（架构 / fmt / clippy / test + tag 版本校验），再按矩阵构建、打包、签名、上传，
+最后创建 Release（含 `SHA256SUMS`；`-rc` 类 tag 自动标 prerelease）。
 
 ## 免费方案（默认生效）
 
