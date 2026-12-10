@@ -1,7 +1,12 @@
-//! 表单 / 模态框架：文本输入、选择器、保存 / 取消
+//! 表单 / 模态框架：单步表单、带过滤的列表选择、确认
 //!
-//! 供服务设置、后续建服向导、整合包搜索等复用。只做「收集字段值」与导航，
+//! 供服务设置、建服向导、整合包搜索等复用。只做「收集字段值」与导航，
 //! 提交后由 [`super::app::App`] 交给数据源执行——表单不认识 service。
+//!
+//! 三种可复用浮层组件：
+//! - [`Form`]：单步表单，每次只显示一项，回车推进，文本自动聚焦
+//! - [`Picker`]：带过滤输入与「加载中」状态的列表选择
+//! - [`Confirm`]：是 / 否确认，或输入指定文本确认
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -11,7 +16,7 @@ use super::keys::Chord;
 pub(crate) enum FieldKind {
     /// 自由文本
     Text,
-    /// 在给定选项间循环
+    /// 在给定选项间循环（左右键切换）
     Choice(Vec<String>),
 }
 
@@ -54,16 +59,262 @@ impl Field {
     }
 }
 
-/// 表单
+/// 单步表单：一次只显示一项，回车推进到下一项，最后一项回车提交
 pub(crate) struct Form {
     /// 标题
     pub(crate) title: String,
     /// 字段
     pub(crate) fields: Vec<Field>,
-    /// 当前行（`0..fields.len()` 是字段，`fields.len()` 是「保存」）
+    /// 当前字段下标
     pub(crate) selected: usize,
-    /// 是否正在编辑当前文本字段
-    pub(crate) editing: bool,
+}
+
+/// 处理一个按键后的结果
+pub(crate) enum FormOutcome {
+    /// 继续
+    None,
+    /// 取消
+    Cancel,
+    /// 提交（键值对）
+    Submit(Vec<(String, String)>),
+}
+
+impl Form {
+    /// 新建（从第一项开始）
+    pub(crate) fn new(title: impl Into<String>, fields: Vec<Field>) -> Self {
+        Self {
+            title: title.into(),
+            fields,
+            selected: 0,
+        }
+    }
+
+    /// 当前字段
+    pub(crate) fn current(&self) -> Option<&Field> {
+        self.fields.get(self.selected)
+    }
+
+    /// 进度 `(当前, 总数)`（1 起）
+    pub(crate) fn step(&self) -> (usize, usize) {
+        (self.selected + 1, self.fields.len())
+    }
+
+    /// 是否在最后一项
+    pub(crate) fn is_last(&self) -> bool {
+        self.selected + 1 >= self.fields.len()
+    }
+
+    /// 处理按键
+    ///
+    /// 文本字段自动聚焦（直接输入即改值）；选择字段用左右键切换取值；
+    /// `Tab` / `↓` 下一项，`Shift+Tab` / `↑` 上一项，`Enter` 推进 / 最后一项提交。
+    pub(crate) fn handle(&mut self, chord: Chord) -> FormOutcome {
+        match chord.code {
+            KeyCode::Esc => return FormOutcome::Cancel,
+            KeyCode::Tab | KeyCode::Down => self.next(),
+            KeyCode::BackTab | KeyCode::Up => self.prev(),
+            KeyCode::Enter => {
+                if self.is_last() {
+                    return FormOutcome::Submit(self.collect());
+                }
+                self.next();
+            }
+            KeyCode::Left => self.cycle_choice(-1),
+            KeyCode::Right => self.cycle_choice(1),
+            KeyCode::Backspace => self.pop_char(),
+            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => self.push_char(c),
+            _ => {}
+        }
+        FormOutcome::None
+    }
+
+    fn collect(&self) -> Vec<(String, String)> {
+        self.fields
+            .iter()
+            .map(|f| (f.key.clone(), f.value.clone()))
+            .collect()
+    }
+
+    fn push_char(&mut self, c: char) {
+        if let Some(f) = self.fields.get_mut(self.selected)
+            && matches!(&f.kind, FieldKind::Text)
+        {
+            f.value.push(c);
+        }
+    }
+
+    fn pop_char(&mut self) {
+        if let Some(f) = self.fields.get_mut(self.selected)
+            && matches!(&f.kind, FieldKind::Text)
+        {
+            f.value.pop();
+        }
+    }
+
+    fn cycle_choice(&mut self, delta: isize) {
+        let Some(f) = self.fields.get_mut(self.selected) else {
+            return;
+        };
+        let options = match &f.kind {
+            FieldKind::Choice(options) => options.clone(),
+            FieldKind::Text => return,
+        };
+        if options.is_empty() {
+            return;
+        }
+        let idx = options.iter().position(|o| *o == f.value).unwrap_or(0);
+        let n = options.len().cast_signed();
+        let next = (idx.cast_signed() + delta).rem_euclid(n).cast_unsigned();
+        f.value.clone_from(&options[next]);
+    }
+
+    fn next(&mut self) {
+        let n = self.fields.len();
+        if n > 0 {
+            self.selected = (self.selected + 1) % n;
+        }
+    }
+
+    fn prev(&mut self) {
+        let n = self.fields.len();
+        if n > 0 {
+            self.selected = (self.selected + n - 1) % n;
+        }
+    }
+}
+
+/// 列表选择浮层：顶部过滤输入 + 可滚动列表，可显示「加载中」
+pub(crate) struct Picker {
+    /// 标题
+    pub(crate) title: String,
+    /// 全部候选项
+    pub(crate) items: Vec<String>,
+    /// 过滤文本
+    pub(crate) filter: String,
+    /// 当前选中下标（相对过滤后的列表）
+    pub(crate) selected: usize,
+    /// 是否正在加载候选项
+    pub(crate) loading: bool,
+    /// 加载失败原因
+    pub(crate) error: Option<String>,
+}
+
+/// 选择结果
+pub(crate) enum PickerOutcome {
+    /// 继续
+    None,
+    /// 取消
+    Cancel,
+    /// 选中某项
+    Choose(String),
+}
+
+impl Picker {
+    /// 新建（默认选中第一项）
+    pub(crate) fn new(title: impl Into<String>, items: Vec<String>) -> Self {
+        Self {
+            title: title.into(),
+            items,
+            filter: String::new(),
+            selected: 0,
+            loading: false,
+            error: None,
+        }
+    }
+
+    /// 进入加载态（清空旧列表，保留标题可改）
+    pub(crate) fn begin_loading(&mut self, title: impl Into<String>) {
+        self.title = title.into();
+        self.items.clear();
+        self.filter.clear();
+        self.selected = 0;
+        self.loading = true;
+        self.error = None;
+    }
+
+    /// 加载完成，填入候选项
+    pub(crate) fn set_items(&mut self, items: Vec<String>) {
+        self.items = items;
+        self.filter.clear();
+        self.selected = 0;
+        self.loading = false;
+        self.error = None;
+    }
+
+    /// 加载失败
+    pub(crate) fn set_error(&mut self, message: impl Into<String>) {
+        self.loading = false;
+        self.error = Some(message.into());
+    }
+
+    /// 过滤后的候选项
+    pub(crate) fn filtered(&self) -> Vec<&String> {
+        let needle = self.filter.trim().to_lowercase();
+        if needle.is_empty() {
+            self.items.iter().collect()
+        } else {
+            self.items
+                .iter()
+                .filter(|item| item.to_lowercase().contains(&needle))
+                .collect()
+        }
+    }
+
+    /// 处理按键
+    pub(crate) fn handle(&mut self, chord: Chord) -> PickerOutcome {
+        // 加载中只允许取消
+        if self.loading {
+            return match chord.code {
+                KeyCode::Esc => PickerOutcome::Cancel,
+                _ => PickerOutcome::None,
+            };
+        }
+        match chord.code {
+            KeyCode::Esc => PickerOutcome::Cancel,
+            KeyCode::Up | KeyCode::BackTab => {
+                self.move_by(-1);
+                PickerOutcome::None
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                self.move_by(1);
+                PickerOutcome::None
+            }
+            KeyCode::Home => {
+                self.selected = 0;
+                PickerOutcome::None
+            }
+            KeyCode::End => {
+                self.selected = self.filtered().len().saturating_sub(1);
+                PickerOutcome::None
+            }
+            KeyCode::Enter => {
+                let chosen = self.filtered().get(self.selected).map(|s| (*s).clone());
+                chosen.map_or(PickerOutcome::None, PickerOutcome::Choose)
+            }
+            KeyCode::Backspace => {
+                self.filter.pop();
+                self.selected = 0;
+                PickerOutcome::None
+            }
+            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
+                self.filter.push(c);
+                self.selected = 0;
+                PickerOutcome::None
+            }
+            _ => PickerOutcome::None,
+        }
+    }
+
+    fn move_by(&mut self, delta: isize) {
+        let n = self.filtered().len();
+        if n == 0 {
+            return;
+        }
+        let n = n.cast_signed();
+        self.selected = (self.selected.cast_signed() + delta)
+            .rem_euclid(n)
+            .cast_unsigned();
+    }
 }
 
 /// 危险操作确认浮层
@@ -149,177 +400,6 @@ impl Confirm {
     }
 }
 
-/// 处理一个按键后的结果
-pub(crate) enum FormOutcome {
-    /// 继续编辑
-    None,
-    /// 取消
-    Cancel,
-    /// 提交（键值对）
-    Submit(Vec<(String, String)>),
-}
-
-impl Form {
-    /// 新建
-    pub(crate) fn new(title: impl Into<String>, fields: Vec<Field>) -> Self {
-        Self {
-            title: title.into(),
-            fields,
-            selected: 0,
-            editing: false,
-        }
-    }
-
-    /// 处理按键
-    pub(crate) fn handle(&mut self, chord: Chord) -> FormOutcome {
-        if self.editing {
-            self.edit_key(chord);
-            return FormOutcome::None;
-        }
-        match chord.code {
-            KeyCode::Esc => return FormOutcome::Cancel,
-            KeyCode::Up | KeyCode::Char('k') => self.prev(),
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.next(),
-            KeyCode::Enter => {
-                if self.selected >= self.fields.len() {
-                    let pairs = self
-                        .fields
-                        .iter()
-                        .map(|f| (f.key.clone(), f.value.clone()))
-                        .collect();
-                    return FormOutcome::Submit(pairs);
-                }
-                if matches!(self.fields[self.selected].kind, FieldKind::Text) {
-                    self.editing = true;
-                } else {
-                    self.cycle_choice();
-                }
-            }
-            _ => {}
-        }
-        FormOutcome::None
-    }
-
-    fn edit_key(&mut self, chord: Chord) {
-        match chord.code {
-            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
-                if let Some(f) = self.fields.get_mut(self.selected) {
-                    f.value.push(c);
-                }
-            }
-            KeyCode::Backspace => {
-                if let Some(f) = self.fields.get_mut(self.selected) {
-                    f.value.pop();
-                }
-            }
-            KeyCode::Enter | KeyCode::Esc => self.editing = false,
-            KeyCode::Tab | KeyCode::Down => {
-                self.editing = false;
-                self.next();
-            }
-            KeyCode::Up => {
-                self.editing = false;
-                self.prev();
-            }
-            _ => {}
-        }
-    }
-
-    fn cycle_choice(&mut self) {
-        let options = match &self.fields[self.selected].kind {
-            FieldKind::Choice(options) => options.clone(),
-            FieldKind::Text => return,
-        };
-        if options.is_empty() {
-            return;
-        }
-        let current = &self.fields[self.selected].value;
-        let idx = options.iter().position(|o| o == current).unwrap_or(0);
-        self.fields[self.selected]
-            .value
-            .clone_from(&options[(idx + 1) % options.len()]);
-    }
-
-    fn next(&mut self) {
-        let n = self.fields.len() + 1;
-        self.selected = (self.selected + 1) % n;
-    }
-
-    fn prev(&mut self) {
-        let n = self.fields.len() + 1;
-        self.selected = (self.selected + n - 1) % n;
-    }
-}
-
-/// 列表选择浮层：上下移动 + 回车选中（建服选变体 / 版本等）
-pub(crate) struct Picker {
-    /// 标题
-    pub(crate) title: String,
-    /// 候选项
-    pub(crate) items: Vec<String>,
-    /// 当前选中下标
-    pub(crate) selected: usize,
-}
-
-/// 选择结果
-pub(crate) enum PickerOutcome {
-    /// 继续等待
-    None,
-    /// 取消
-    Cancel,
-    /// 选中某项
-    Choose(String),
-}
-
-impl Picker {
-    /// 新建（默认选中第一项）
-    pub(crate) fn new(title: impl Into<String>, items: Vec<String>) -> Self {
-        Self {
-            title: title.into(),
-            items,
-            selected: 0,
-        }
-    }
-
-    /// 处理按键
-    pub(crate) fn handle(&mut self, chord: Chord) -> PickerOutcome {
-        match chord.code {
-            KeyCode::Esc => PickerOutcome::Cancel,
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.move_by(-1);
-                PickerOutcome::None
-            }
-            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
-                self.move_by(1);
-                PickerOutcome::None
-            }
-            KeyCode::Home => {
-                self.selected = 0;
-                PickerOutcome::None
-            }
-            KeyCode::End => {
-                self.selected = self.items.len().saturating_sub(1);
-                PickerOutcome::None
-            }
-            KeyCode::Enter => match self.items.get(self.selected) {
-                Some(item) => PickerOutcome::Choose(item.clone()),
-                None => PickerOutcome::None,
-            },
-            _ => PickerOutcome::None,
-        }
-    }
-
-    fn move_by(&mut self, delta: isize) {
-        if self.items.is_empty() {
-            return;
-        }
-        let n = self.items.len().cast_signed();
-        self.selected = (self.selected.cast_signed() + delta)
-            .rem_euclid(n)
-            .cast_unsigned();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,45 +427,12 @@ mod tests {
     }
 
     #[test]
-    fn navigation_wraps_over_fields_and_save() {
+    fn form_advances_on_enter_and_submits_last() {
         let mut f = sample();
-        // 3 行：0 ram, 1 autostart, 2 保存
-        f.handle(chord(KeyCode::Down));
+        // 第一项回车 → 第二项
+        assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
         assert_eq!(f.selected, 1);
-        f.handle(chord(KeyCode::Down));
-        assert_eq!(f.selected, 2);
-        f.handle(chord(KeyCode::Down));
-        assert_eq!(f.selected, 0);
-        f.handle(chord(KeyCode::Up));
-        assert_eq!(f.selected, 2);
-    }
-
-    #[test]
-    fn edit_text_field() {
-        let mut f = sample();
-        f.handle(chord(KeyCode::Enter)); // 进入编辑
-        assert!(f.editing);
-        f.handle(chord(KeyCode::Backspace)); // 删一个
-        f.handle(chord(KeyCode::Char('0')));
-        f.handle(chord(KeyCode::Enter)); // 提交字段
-        assert!(!f.editing);
-        assert_eq!(f.fields[0].value, "2040");
-    }
-
-    #[test]
-    fn choice_cycles() {
-        let mut f = sample();
-        f.selected = 1;
-        f.handle(chord(KeyCode::Enter));
-        assert_eq!(f.fields[1].value, "false");
-        f.handle(chord(KeyCode::Enter));
-        assert_eq!(f.fields[1].value, "true");
-    }
-
-    #[test]
-    fn submit_returns_pairs() {
-        let mut f = sample();
-        f.selected = 2; // 保存行
+        // 最后一项回车 → 提交
         match f.handle(chord(KeyCode::Enter)) {
             FormOutcome::Submit(pairs) => {
                 assert_eq!(pairs[0], ("ram".to_owned(), "2048".to_owned()));
@@ -395,9 +442,101 @@ mod tests {
     }
 
     #[test]
-    fn esc_cancels() {
+    fn form_text_autofocus_edits() {
+        let mut f = sample();
+        // 无需进入编辑：直接输入即改当前文本字段
+        f.handle(chord(KeyCode::Backspace));
+        f.handle(chord(KeyCode::Char('0')));
+        assert_eq!(f.fields[0].value, "2040");
+    }
+
+    #[test]
+    fn form_tab_and_backtab_navigate() {
+        let mut f = sample();
+        f.handle(chord(KeyCode::Tab));
+        assert_eq!(f.selected, 1);
+        f.handle(chord(KeyCode::BackTab));
+        assert_eq!(f.selected, 0);
+    }
+
+    #[test]
+    fn form_choice_cycles_with_arrows() {
+        let mut f = sample();
+        f.selected = 1;
+        f.handle(chord(KeyCode::Right));
+        assert_eq!(f.fields[1].value, "false");
+        f.handle(chord(KeyCode::Left));
+        assert_eq!(f.fields[1].value, "true");
+    }
+
+    #[test]
+    fn form_esc_cancels() {
         let mut f = sample();
         assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::Cancel));
+    }
+
+    #[test]
+    fn picker_moves_and_chooses() {
+        let mut p = Picker::new("变体", vec!["vanilla".into(), "paper".into()]);
+        assert!(matches!(
+            p.handle(chord(KeyCode::Down)),
+            PickerOutcome::None
+        ));
+        assert_eq!(p.selected, 1);
+        assert!(matches!(
+            p.handle(chord(KeyCode::Down)),
+            PickerOutcome::None
+        ));
+        assert_eq!(p.selected, 0);
+        assert!(matches!(
+            p.handle(chord(KeyCode::BackTab)),
+            PickerOutcome::None
+        ));
+        assert_eq!(p.selected, 1);
+        match p.handle(chord(KeyCode::Enter)) {
+            PickerOutcome::Choose(item) => assert_eq!(item, "paper"),
+            _ => panic!("expected choose"),
+        }
+    }
+
+    #[test]
+    fn picker_filters() {
+        let mut p = Picker::new("t", vec!["1.20.1".into(), "1.21.1".into()]);
+        for c in "21".chars() {
+            p.handle(chord(KeyCode::Char(c)));
+        }
+        assert_eq!(p.filter, "21");
+        let filtered = p.filtered();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0], "1.21.1");
+    }
+
+    #[test]
+    fn picker_loading_ignores_input_except_esc() {
+        let mut p = Picker::new("t", vec![]);
+        p.begin_loading("加载");
+        assert!(p.loading);
+        assert!(matches!(
+            p.handle(chord(KeyCode::Enter)),
+            PickerOutcome::None
+        ));
+        assert!(matches!(
+            p.handle(chord(KeyCode::Esc)),
+            PickerOutcome::Cancel
+        ));
+    }
+
+    #[test]
+    fn picker_empty_is_safe() {
+        let mut p = Picker::new("空", Vec::new());
+        assert!(matches!(
+            p.handle(chord(KeyCode::Down)),
+            PickerOutcome::None
+        ));
+        assert!(matches!(
+            p.handle(chord(KeyCode::Enter)),
+            PickerOutcome::None
+        ));
     }
 
     #[test]
@@ -423,7 +562,6 @@ mod tests {
                 ConfirmOutcome::None
             ));
         }
-        // 差一个字符，回车不通过
         assert!(matches!(
             c.handle(chord(KeyCode::Enter)),
             ConfirmOutcome::None
@@ -432,45 +570,6 @@ mod tests {
         assert!(matches!(
             c.handle(chord(KeyCode::Enter)),
             ConfirmOutcome::Confirm
-        ));
-    }
-
-    #[test]
-    fn picker_moves_and_chooses() {
-        let mut p = Picker::new("变体", vec!["vanilla".into(), "paper".into()]);
-        assert!(matches!(
-            p.handle(chord(KeyCode::Down)),
-            PickerOutcome::None
-        ));
-        assert_eq!(p.selected, 1);
-        // 环绕
-        assert!(matches!(
-            p.handle(chord(KeyCode::Down)),
-            PickerOutcome::None
-        ));
-        assert_eq!(p.selected, 0);
-        assert!(matches!(p.handle(chord(KeyCode::Up)), PickerOutcome::None));
-        assert_eq!(p.selected, 1);
-        match p.handle(chord(KeyCode::Enter)) {
-            PickerOutcome::Choose(item) => assert_eq!(item, "paper"),
-            _ => panic!("expected choose"),
-        }
-    }
-
-    #[test]
-    fn picker_esc_cancels_and_empty_is_safe() {
-        let mut p = Picker::new("空", Vec::new());
-        assert!(matches!(
-            p.handle(chord(KeyCode::Down)),
-            PickerOutcome::None
-        ));
-        assert!(matches!(
-            p.handle(chord(KeyCode::Enter)),
-            PickerOutcome::None
-        ));
-        assert!(matches!(
-            p.handle(chord(KeyCode::Esc)),
-            PickerOutcome::Cancel
         ));
     }
 }

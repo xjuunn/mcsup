@@ -444,67 +444,6 @@ pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: T
     frame.render_widget(Paragraph::new(Line::from(spans)), pad_area);
 }
 
-/// 表单模态：字段列表 + 保存行，居中弹出
-pub(crate) fn form_modal(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    theme: Theme,
-    form: &crate::tui::form::Form,
-) {
-    let width = area.width.min(64);
-    let rows = form.fields.len() + 1;
-    let height = u16::try_from(rows)
-        .unwrap_or(u16::MAX)
-        .saturating_add(4)
-        .min(area.height);
-    let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
-    let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
-    let popup = vertical.split(area)[0];
-    let popup = horizontal.split(popup)[0];
-    frame.render_widget(Clear, popup);
-
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(rows);
-    let label_w = max_width(form.fields.iter().map(|f| f.label.as_str()));
-    for (i, f) in form.fields.iter().enumerate() {
-        let selected = i == form.selected;
-        let marker = if selected { "▸ " } else { "  " };
-        let value = if selected && form.editing {
-            format!("{}▏", f.value)
-        } else {
-            f.value.clone()
-        };
-        let label_style = if selected {
-            theme.accent_style()
-        } else {
-            Style::default().fg(theme.dim)
-        };
-        let value_style = if selected {
-            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme.fg)
-        };
-        lines.push(Line::from(vec![
-            Span::styled(format!("{marker}{}", pad(&f.label, label_w)), label_style),
-            Span::styled(format!("  {value}"), value_style),
-        ]));
-    }
-    let save_selected = form.selected == form.fields.len();
-    lines.push(Line::from(Span::styled(
-        if save_selected {
-            "▸ 保存"
-        } else {
-            "  保存"
-        },
-        if save_selected {
-            theme.accent_style()
-        } else {
-            Style::default().fg(theme.dim)
-        },
-    )));
-    let block = panel(theme, &form.title, true);
-    frame.render_widget(Paragraph::new(lines).block(block), popup);
-}
-
 /// 危险操作确认浮层：标题 + 说明 +（可选）输入确认文本，居中弹出
 pub(crate) fn confirm_modal(
     frame: &mut Frame<'_>,
@@ -570,19 +509,69 @@ pub(crate) fn confirm_modal(
     );
 }
 
-/// 列表选择浮层：上下移动 + 回车选中，超出可视区时滚动
+/// 单步表单模态：一次显示一项（自动聚焦文本 / 左右切选项）+ 操作提示，居中弹出
+pub(crate) fn form_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    form: &crate::tui::form::Form,
+) {
+    let width = area.width.min(60);
+    let height = 6u16.min(area.height);
+    let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
+    let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
+    let popup = vertical.split(area)[0];
+    let popup = horizontal.split(popup)[0];
+    frame.render_widget(Clear, popup);
+
+    let (cur, total) = form.step();
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(2);
+    if let Some(f) = form.current() {
+        let label = Span::styled(format!("{} ", f.label), theme.accent_style());
+        let value = match &f.kind {
+            crate::tui::form::FieldKind::Text => Span::styled(
+                format!("{}▏", f.value),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+            crate::tui::form::FieldKind::Choice(_) => Span::styled(
+                format!("◀ {} ▶", f.value),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+        };
+        lines.push(Line::from(vec![label, value]));
+    }
+    let hint = if form.is_last() {
+        "Enter 完成 · Tab 切换 · Esc 取消"
+    } else {
+        "Enter 下一步 · Tab 切换 · Esc 取消"
+    };
+    lines.push(Line::from(Span::styled(
+        hint,
+        Style::default().fg(theme.dim),
+    )));
+    let title = format!("{}（{cur}/{total}）", form.title);
+    let block = panel(theme, &title, true);
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+}
+
 pub(crate) fn picker_modal(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
     picker: &crate::tui::form::Picker,
 ) {
-    let width = area.width.min(56);
-    let max_rows = area.height.saturating_sub(4).max(1) as usize;
-    let rows = picker.items.len().min(max_rows);
-    let height = u16::try_from(rows)
+    let width = area.width.min(60);
+    let max_list = 10usize;
+    let filtered = picker.filtered();
+    let content_rows = if picker.loading || picker.error.is_some() {
+        1
+    } else {
+        filtered.len().clamp(1, max_list)
+    };
+    // 过滤输入行 + 内容行 + 边框
+    let height = u16::try_from(1 + content_rows)
         .unwrap_or(u16::MAX)
-        .saturating_add(4)
+        .saturating_add(2)
         .min(area.height);
     let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
     let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
@@ -590,28 +579,48 @@ pub(crate) fn picker_modal(
     let popup = horizontal.split(popup)[0];
     frame.render_widget(Clear, popup);
 
-    // 滚动窗口：让选中项始终可见
-    let offset = if picker.selected >= max_rows {
-        picker.selected + 1 - max_rows
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(1 + content_rows);
+    if picker.loading {
+        lines.push(Line::from(Span::styled("加载中…", theme.accent_style())));
     } else {
-        0
-    };
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(rows);
-    for i in offset..offset + rows {
-        let item = &picker.items[i];
-        let selected = i == picker.selected;
-        let (marker, style) = if selected {
-            (
-                "▸ ",
-                Style::default()
-                    .fg(theme.bg)
-                    .bg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            )
+        lines.push(Line::from(vec![
+            Span::styled("/ ", Style::default().fg(theme.accent)),
+            Span::styled(picker.filter.clone(), Style::default().fg(theme.fg)),
+            Span::styled("▏", Style::default().fg(theme.accent)),
+        ]));
+        if let Some(err) = &picker.error {
+            lines.push(Line::from(Span::styled(
+                err.clone(),
+                Style::default().fg(theme.crashed),
+            )));
+        } else if filtered.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "（无匹配）",
+                Style::default().fg(theme.dim),
+            )));
         } else {
-            ("  ", Style::default().fg(theme.fg))
-        };
-        lines.push(Line::from(Span::styled(format!("{marker}{item}"), style)));
+            let visible = content_rows;
+            let offset = if picker.selected >= visible {
+                picker.selected + 1 - visible
+            } else {
+                0
+            };
+            for (i, item) in filtered.iter().enumerate().skip(offset).take(visible) {
+                let selected = i == picker.selected;
+                let (marker, style) = if selected {
+                    (
+                        "▸ ",
+                        Style::default()
+                            .fg(theme.bg)
+                            .bg(theme.accent)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    ("  ", Style::default().fg(theme.fg))
+                };
+                lines.push(Line::from(Span::styled(format!("{marker}{item}"), style)));
+            }
+        }
     }
     let block = panel(theme, &picker.title, true);
     frame.render_widget(Paragraph::new(lines).block(block), popup);

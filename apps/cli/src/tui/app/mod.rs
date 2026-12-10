@@ -269,8 +269,12 @@ impl App {
                     PickerOutcome::None => {
                         self.modal = Some(Modal::Picker { picker, purpose });
                     }
-                    PickerOutcome::Cancel => self.toast = Some("已取消".to_owned()),
-                    PickerOutcome::Choose(choice) => self.on_pick(purpose, choice),
+                    PickerOutcome::Cancel => {
+                        self.create_variant = None;
+                        self.create_version = None;
+                        self.toast = Some("已取消".to_owned());
+                    }
+                    PickerOutcome::Choose(choice) => self.on_pick(picker, purpose, choice),
                 },
             }
             return;
@@ -772,11 +776,16 @@ impl App {
     }
 
     /// 选择器选中：按步骤推进建服向导
-    fn on_pick(&mut self, purpose: PickerPurpose, choice: String) {
+    fn on_pick(&mut self, mut picker: Picker, purpose: PickerPurpose, choice: String) {
         match purpose {
             PickerPurpose::CreateVariant => {
+                // 弹窗不关闭：原地切到「加载中」，版本就绪后在同一个弹窗里显示
                 self.create_variant = Some(choice.clone());
-                self.toast = Some(format!("获取 {choice} 版本列表…"));
+                picker.begin_loading(format!("选择 {choice} 版本"));
+                self.modal = Some(Modal::Picker {
+                    picker,
+                    purpose: PickerPurpose::CreateVersion,
+                });
                 self.source.request_versions(&choice);
             }
             PickerPurpose::CreateVersion => {
@@ -786,32 +795,28 @@ impl App {
         }
     }
 
-    /// 版本列表就绪：仍匹配当前变体才进入版本选择
+    /// 版本列表就绪：就地更新仍处于加载态的版本选择弹窗
     fn on_versions(&mut self, variant: &str, versions: Vec<String>, error: Option<String>) {
         if self.create_variant.as_deref() != Some(variant) {
             return;
         }
-        if let Some(err) = error {
-            self.toast = Some(format!("获取版本失败：{err}"));
-            self.create_variant = None;
+        let Some(Modal::Picker { picker, .. }) = self.modal.as_mut() else {
+            return;
+        };
+        if !picker.loading {
             return;
         }
-        if versions.is_empty() {
-            self.toast = Some(format!("{variant} 暂无可用版本"));
-            self.create_variant = None;
-            return;
+        match error {
+            Some(err) => picker.set_error(format!("加载失败：{err}")),
+            None if versions.is_empty() => picker.set_error(format!("{variant} 暂无可用版本")),
+            None => picker.set_items(versions),
         }
-        self.toast = None;
-        self.modal = Some(Modal::Picker {
-            picker: Picker::new(format!("选择 {variant} 版本"), versions),
-            purpose: PickerPurpose::CreateVersion,
-        });
     }
 
     /// 建服最后一步：输入名称
     fn open_create_name_form(&mut self) {
         use super::form::Field;
-        let fields = vec![Field::text("name", "服务器名", "server")];
+        let fields = vec![Field::text("name", "服务器名", "")];
         self.modal = Some(Modal::Form {
             form: Form::new("新建服务器 · 命名", fields),
             purpose: FormPurpose::ServerCreate,
@@ -920,6 +925,8 @@ impl App {
             .unwrap_or_default();
         if name.is_empty() {
             self.toast = Some("服务器名不能为空".to_owned());
+            // 保留在命名步骤，方便直接补填
+            self.open_create_name_form();
             return;
         }
         let Some(variant) = self.create_variant.clone() else {
@@ -1286,10 +1293,8 @@ mod tests {
                 ..
             })
         ));
-        // 跳到「保存」行（2 字段 + 保存）并提交
-        for _ in 0..2 {
-            a.handle_chord(chord(KeyCode::Down));
-        }
+        // 单步表单：第 1 项回车 → 第 2 项，第 2 项（最后）回车 → 提交
+        a.handle_chord(chord(KeyCode::Enter));
         a.handle_chord(chord(KeyCode::Enter));
         assert!(a.modal.is_none());
         // SampleSource 的 java_install 是空实现，但提示已设置
@@ -1310,22 +1315,34 @@ mod tests {
     }
 
     #[test]
-    fn server_create_flow_reaches_name_form() {
+    fn server_create_variant_keeps_popup_in_loading_then_versions() {
         let mut a = app();
         a.apply(Action::Run("server.create"));
-        // 选变体 → 拉版本（测试直接注入版本就绪）
-        a.on_pick(PickerPurpose::CreateVariant, "vanilla".to_owned());
+        // 选中第一个变体：弹窗不关闭，原地进入加载态
+        a.handle_chord(chord(KeyCode::Enter));
         assert_eq!(a.create_variant.as_deref(), Some("vanilla"));
-        a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
-        assert!(matches!(
-            a.modal,
-            Some(Modal::Picker {
-                purpose: PickerPurpose::CreateVersion,
-                ..
-            })
-        ));
-        // 选版本 → 进入命名表单
-        a.on_pick(PickerPurpose::CreateVersion, "1.21.1".to_owned());
+        match &a.modal {
+            Some(Modal::Picker { picker, purpose }) => {
+                assert!(picker.loading, "选变体后应显示加载中");
+                assert!(matches!(purpose, PickerPurpose::CreateVersion));
+            }
+            _ => panic!("expected loading picker"),
+        }
+        // 版本就绪：同一弹窗内填入列表
+        a.on_versions(
+            "vanilla",
+            vec!["1.21.1".to_owned(), "1.20.1".to_owned()],
+            None,
+        );
+        match &a.modal {
+            Some(Modal::Picker { picker, .. }) => {
+                assert!(!picker.loading);
+                assert_eq!(picker.items.len(), 2);
+            }
+            _ => panic!("expected version picker"),
+        }
+        // 选版本 → 命名表单
+        a.handle_chord(chord(KeyCode::Enter));
         assert!(matches!(
             a.modal,
             Some(Modal::Form {
@@ -1338,35 +1355,35 @@ mod tests {
     #[test]
     fn server_create_requires_name() {
         let mut a = app();
-        a.on_pick(PickerPurpose::CreateVariant, "vanilla".to_owned());
+        a.apply(Action::Run("server.create"));
+        a.handle_chord(chord(KeyCode::Enter)); // 选变体
         a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
-        a.on_pick(PickerPurpose::CreateVersion, "1.21.1".to_owned());
-        // 名称默认 "server"，清空后提交
-        a.handle_chord(chord(KeyCode::Enter)); // 进入编辑
-        for _ in 0.."server".len() {
-            a.handle_chord(chord(KeyCode::Backspace));
-        }
-        a.handle_chord(chord(KeyCode::Enter)); // 结束编辑
-        a.handle_chord(chord(KeyCode::Down)); // 到保存行
+        a.handle_chord(chord(KeyCode::Enter)); // 选版本 → 命名表单
+        // 名称默认空，直接回车提交
         a.handle_chord(chord(KeyCode::Enter));
-        assert!(a.modal.is_none());
         assert_eq!(a.toast.as_deref(), Some("服务器名不能为空"));
+        // 仍停在命名表单
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Form {
+                purpose: FormPurpose::ServerCreate,
+                ..
+            })
+        ));
     }
 
     #[test]
     fn server_create_submits_with_name() {
         let mut a = app();
-        a.on_pick(PickerPurpose::CreateVariant, "vanilla".to_owned());
+        a.apply(Action::Run("server.create"));
+        a.handle_chord(chord(KeyCode::Enter)); // 选变体
         a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
-        a.on_pick(PickerPurpose::CreateVersion, "1.21.1".to_owned());
-        // 名称默认 "server"，追加后缀
-        a.handle_chord(chord(KeyCode::Enter));
-        for c in "-a".chars() {
+        a.handle_chord(chord(KeyCode::Enter)); // 选版本 → 命名表单
+        // 文本自动聚焦，直接输入名称
+        for c in "myserver".chars() {
             a.handle_chord(chord(KeyCode::Char(c)));
         }
-        a.handle_chord(chord(KeyCode::Enter));
-        a.handle_chord(chord(KeyCode::Down));
-        a.handle_chord(chord(KeyCode::Enter));
+        a.handle_chord(chord(KeyCode::Enter)); // 最后一项 → 提交
         assert!(a.modal.is_none());
         assert!(a.toast.as_deref().unwrap_or_default().contains("正在创建"));
     }
