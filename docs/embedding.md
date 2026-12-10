@@ -328,6 +328,11 @@ mcsup-domain → mcsup-auth → mcsup-port → mcsup-protocol
 crates.io 找不到该依赖，整个版本发不出去。`backend` 排在实现层之后，
 因为它是唯一允许组合具体实现的 crate；`modkit` 曾从旧清单漏掉。
 
+发布由 `scripts/publish-crates.sh` 执行，按 crates.io 限流自动等待：新 crate
+突发 5 个、之后每 10 分钟 1 个，新版本突发 30 个、之后每 1 分钟 1 个。脚本
+会跳过已发布的同版本、在本地版本更高时按新版本发布，因此半途失败后直接
+重跑即可，不会重复上传已成功的 crate。
+
 `apps/` 不发布到 crates.io。它们通过 `--path` 或 `--git` 安装：
 
 ```

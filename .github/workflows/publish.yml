@@ -52,6 +52,10 @@ jobs:
           done
       - name: verify version lockstep
         run: sh scripts/bump-version.sh "$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)" --check
+      # dry-run 也展示真实发布决策：已发布的同版本跳过，高于 registry 的按
+      # 新版本发布，低于 registry 的直接失败（说明版本没 bump 对）。
+      - name: verify publish plan
+        run: sh scripts/publish-crates.sh --check $PUBLISH_CRATES mcsup
 
   publish:
     name: publish inner crates
@@ -66,18 +70,13 @@ jobs:
           toolchain: 1.98.1
       - uses: Swatinem/rust-cache@v2
       # 顺序执行，不能拆成并行 matrix：crates.io 要求依赖先于使用者出现。
-      # CARGO_REGISTRY_TOKEN 由 GitHub Environment secret 提供。
+      # CARGO_REGISTRY_TOKEN 由仓库 Actions secret 提供。
+      # 脚本按 registry 状态跳过已发布的同版本，并按 crates.io 限流等待后重试；
+      # 半途失败后直接重跑即可，不会重复上传已成功的 crate。
       - name: publish in dependency order
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          set -eu
-          for pkg in $PUBLISH_CRATES; do
-            echo "publishing $pkg"
-            cargo publish -p "$pkg" --all-features
-            # 给索引传播留出时间，下一跳的依赖解析才能看到刚上传的版本
-            sleep 20
-          done
+        run: sh scripts/publish-crates.sh $PUBLISH_CRATES
 
   publish-facade:
     name: publish mcsup (facade)
@@ -92,4 +91,4 @@ jobs:
       - name: publish mcsup
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p mcsup --all-features
+        run: sh scripts/publish-crates.sh mcsup
