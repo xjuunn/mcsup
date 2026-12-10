@@ -63,11 +63,6 @@ jobs:
     needs: check
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      # 未配置对应 secret 时降级为未签名；step 用 env.SIGN_* == 'true' 判断。
-      SIGN_LINUX: ${{ secrets.GPG_PRIVATE_KEY != '' }}
-      SIGN_MACOS: ${{ secrets.MACOS_CERT_P12_BASE64 != '' }}
-      SIGN_WINDOWS: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -152,8 +147,6 @@ jobs:
           if ($actual -ne "mcsup $expected") {
             throw "版本不匹配：$actual != mcsup $expected"
           }
-      # 打包目录放 staging/，dist/ 只留最终压缩包：上传与 release 的通配不会
-      # 把解包目录一起带进 artifact。
       # ---- Linux: .deb / .rpm（nfpm）----
       - name: install nfpm
         if: runner.os == 'Linux'
@@ -193,46 +186,9 @@ jobs:
           mv pkgs/*.deb "dist/mcsup_${version}_linux_${arch}.deb"
           mv pkgs/*.rpm "dist/mcsup_${version}_linux_${arch}.rpm"
 
-      - name: sign deb/rpm (gpg)
-        if: runner.os == 'Linux' && env.SIGN_LINUX == 'true'
-        env:
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
-          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y dpkg-sig rpm
-          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
-          for deb in dist/*.deb; do dpkg-sig --sign builder -k "$GPG_KEY_ID" "$deb"; done
-          for rpm in dist/*.rpm; do
-            printf '%%_gpg_name %s\n%%__gpg_sign_cmd %%{__gpg} gpg --batch --pinentry-mode loopback --passphrase "%s" --no-verbose --no-armor --no-secmem-warning -u "%s" -sbo %%{file}.sig %%{file}\n' \
-              "$GPG_KEY_ID" "$GPG_PASSPHRASE" "$GPG_KEY_ID" > "$HOME/.rpmmacros"
-            rpm --addsign "$rpm"
-          done
-
-      # ---- macOS: .dmg（hdiutil，可选 codesign + 公证）----
-      - name: import macOS signing certificate
-        if: runner.os == 'macOS' && env.SIGN_MACOS == 'true'
-        env:
-          CERT_B64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
-          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-        run: |
-          set -euo pipefail
-          KEYCHAIN="$RUNNER_TEMP/mcsup.keychain-db"
-          KPW="$(uuidgen)"
-          echo "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-          security create-keychain -p "$KPW" "$KEYCHAIN"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN"
-          security unlock-keychain -p "$KPW" "$KEYCHAIN"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KPW" "$KEYCHAIN"
-          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
-          echo "MACOS_KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
-
+      # ---- macOS: .dmg（hdiutil）----
       - name: package dmg
         if: runner.os == 'macOS'
-        env:
-          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
@@ -244,26 +200,9 @@ jobs:
           rm -rf staging && mkdir -p staging/mcsup dist
           cp "target/${{ matrix.target }}/release/mcsup" "staging/mcsup/"
           cp README.md LICENSE "staging/mcsup/"
-          if [ "${SIGN_MACOS}" = "true" ]; then
-            codesign --force --options runtime --timestamp --sign "$MACOS_SIGN_IDENTITY" "staging/mcsup/mcsup"
-          fi
           hdiutil create -volname "MCSUP" -srcfolder "staging/mcsup" -ov -format UDZO "dist/mcsup_${version}_darwin_${arch}.dmg"
 
-      - name: sign and notarize dmg
-        if: runner.os == 'macOS' && env.SIGN_MACOS == 'true'
-        env:
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
-        run: |
-          set -euo pipefail
-          dmg="$(ls dist/*.dmg)"
-          codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$dmg"
-          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
-          xcrun stapler staple "$dmg"
-
-      # ---- Windows x64: .msi（WiX，可选 signtool）----
+      # ---- Windows x64: .msi（WiX）----
       - name: install WiX Toolset
         if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc'
         run: choco install wixtoolset --no-progress -y
@@ -273,27 +212,18 @@ jobs:
         shell: pwsh
         run: |
           $verfull = $env:RELEASE_TAG -replace '^v',''
+          # MSI 只接受纯数字 x.y.z：去掉预发布后缀，缺失段补 .0
           $version = $verfull -replace '-.*$',''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { $version = "$version.0" }
           $wix = (Get-ChildItem "${env:ProgramFiles(x86)}\WiX Toolset*" -Directory | Select-Object -First 1).FullName
           $env:PATH = "$wix\bin;$env:PATH"
           New-Item -ItemType Directory -Force dist | Out-Null
           $bin = (Resolve-Path "target/${{ matrix.target }}/release/mcsup.exe").Path
-          candle.exe -dVersion=$version -dBinPath=$bin -out "target/mcsup.wixobj" packaging/mcsup.wxs
-          light.exe -out "dist/mcsup_${verfull}_windows_amd64.msi" "target/mcsup.wixobj"
-
-      - name: sign windows msi
-        if: runner.os == 'Windows' && matrix.target == 'x86_64-pc-windows-msvc' && env.SIGN_WINDOWS == 'true'
-        shell: pwsh
-        env:
-          PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
-          PFX_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        run: |
-          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
-          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_B64))
-          $verfull = $env:RELEASE_TAG -replace '^v',''
-          $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
-            Where-Object { $_.FullName -match 'x64' } | Select-Object -Last 1).FullName
-          & $signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /f $pfx /p $env:PFX_PASSWORD "dist/mcsup_${verfull}_windows_amd64.msi"
+          Write-Host "candle version=$version bin=$bin"
+          & candle.exe "-dVersion=$version" "-dBinPath=$bin" -out "target/mcsup.wixobj" packaging/mcsup.wxs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & light.exe -out "dist/mcsup_${verfull}_windows_amd64.msi" "target/mcsup.wixobj"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - uses: actions/upload-artifact@v4
         with:
