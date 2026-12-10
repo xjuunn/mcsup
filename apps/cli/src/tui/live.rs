@@ -18,8 +18,13 @@ use mcsup::domain::plugin::state::PluginState;
 use mcsup::domain::server::content::ContentKind;
 use mcsup::domain::server::settings::SettingKey;
 use mcsup::domain::server::status::ServerStatus;
+use mcsup::domain::server::version::{ServerVariant, VersionId};
+use mcsup::file::FileCoreInspector;
 use mcsup::port::{CancellationToken, StopSpec};
-use mcsup::service::{CreateOptions, ListOptions, ServerSettingsService, StartOptions};
+use mcsup::service::{
+    CreateOptions, InstallerContext, ListOptions, ServerInstaller, ServerSettingsService,
+    StartOptions,
+};
 use tokio::runtime::Handle;
 
 use super::data::DataSource;
@@ -316,6 +321,32 @@ impl DataSource for LiveSource {
         self.start_server(name)
     }
 
+    fn variant_choices(&self) -> Vec<String> {
+        crate::bootstrap::available_variants()
+            .map(|list| {
+                list.into_iter()
+                    .filter(|v| !crate::bootstrap::is_modpack(v))
+                    .map(|v| v.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn server_create(&self, name: &str, version: &str, variant: &str) {
+        let mc = Arc::clone(&self.mc);
+        let name = name.to_owned();
+        let version = version.to_owned();
+        let variant = variant.to_owned();
+        let tx = self.tx.clone();
+        self.handle.spawn(async move {
+            let msg = match create_and_install(&mc, &name, &version, &variant).await {
+                Ok(msg) => msg,
+                Err(err) => format!("建服失败：{err}"),
+            };
+            let _ = tx.send(Msg::Created(msg));
+        });
+    }
+
     fn backup_create(&self, server: &str) {
         let svc = self.mc.backup.clone();
         let server = server.to_owned();
@@ -488,6 +519,73 @@ impl DataSource for LiveSource {
             .status(&id)
             .map(|st| format!("{}：{}", id.as_str(), plugin_state_label(st.state)))
             .map_err(|err| err.to_string())
+    }
+}
+
+/// 登记服务器并下载 / 布置核心（后台任务）
+///
+/// 复用 CLI 同一套组合根（`bootstrap`）与 service：登记走 `registry.create`，
+/// 核心走 `lifecycle.install_jar_checked`。失败时服务器可能已登记（与 CLI 口径
+/// 一致：不回滚，可用 `server install` 重试），提示里如实说明。
+async fn create_and_install(
+    mc: &Mcsup,
+    name: &str,
+    version: &str,
+    variant: &str,
+) -> Result<String, String> {
+    let variant = ServerVariant::parse(variant).map_err(|err| err.to_string())?;
+    let version = if version.eq_ignore_ascii_case("lts") {
+        "latest".to_owned()
+    } else {
+        version.trim().to_owned()
+    };
+    let version_id = VersionId::new(version);
+
+    // 1. 登记（当前工作区）
+    mc.registry
+        .create(None, name, &version_id, variant.clone(), None)
+        .map_err(|err| err.to_string())?;
+
+    // 2. 布置核心：来源 / 下载器 / 安装器与 CLI 同一份组合根
+    let setup = async {
+        let source = crate::bootstrap::source_for(&variant, crate::locale::Lang::En)
+            .map_err(|err| err.to_string())?;
+        let downloader = Arc::new(crate::bootstrap::build_downloader().map_err(|e| e.to_string())?);
+        let installer = ServerInstaller::new(source, downloader);
+        let inspector = FileCoreInspector::new();
+        let installer_ctx = if variant.needs_installer() {
+            let java_bin = mc
+                .lifecycle
+                .installer_java_bin(name, &mut || {}, &mut |_| {})
+                .map_err(|err| err.to_string())?;
+            Some(InstallerContext {
+                java_bin,
+                runner: Arc::new(mcsup::runtime::LocalInstallerRunner::new()),
+            })
+        } else {
+            None
+        };
+        let cancel = CancellationToken::new();
+        mc.lifecycle
+            .install_jar_checked(
+                name,
+                &version_id,
+                &installer,
+                &inspector,
+                installer_ctx.as_ref(),
+                None,
+                &cancel,
+            )
+            .await
+            .map_err(|err| err.to_string())
+    }
+    .await;
+
+    match setup {
+        Ok(_) => Ok(format!("已创建服务器 {name}（{variant} {version_id}）")),
+        Err(err) => Err(format!(
+            "已登记 {name}，但核心安装失败：{err}（可重试 `server install`）"
+        )),
     }
 }
 

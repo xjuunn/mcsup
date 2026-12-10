@@ -45,6 +45,13 @@ pub(crate) trait DataSource {
         Err("当前数据源不支持重启".to_owned())
     }
 
+    /// 新建服务器可选变体（用于建服表单）
+    fn variant_choices(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// 新建服务器（异步：登记 + 下载核心，结果经消息回填）
+    fn server_create(&self, _name: &str, _version: &str, _variant: &str) {}
+
     /// 创建备份（异步：后台执行，结果经消息回填）
     fn backup_create(&self, _server: &str) {}
     /// 删除快照（异步）
@@ -117,5 +124,13 @@ impl DataSource for SampleSource {
             detail: "示例数据".to_owned(),
             id: Some(tab.label().to_owned()),
         }]
+    }
+
+    fn variant_choices(&self) -> Vec<String> {
+        vec![
+            "vanilla".to_owned(),
+            "paper".to_owned(),
+            "fabric".to_owned(),
+        ]
     }
 }

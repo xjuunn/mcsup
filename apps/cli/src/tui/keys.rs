@@ -290,6 +290,12 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(Normal, [SPACE, k('S')], Action::ServerSettings, "服务设置"),
     bind!(
         Normal,
+        [SPACE, k('N')],
+        Action::Run("server.create"),
+        "新建服务器"
+    ),
+    bind!(
+        Normal,
         [SPACE, k('d')],
         Action::Run("server.remove"),
         "删除"

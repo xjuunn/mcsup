@@ -106,7 +106,7 @@
 | `c` | 打开控制台 | `Space` | 命令面板（最近命令） |
 | `l` | 查看日志 | `?` | 键位帮助 |
 | `f` | 过滤/查找选择器 | `S` | 服务设置（表单） |
-| `q` | 退出 | | |
+| `N` | 新建服务器（表单） | `q` | 退出 |
 
 子菜单（`Space` + 组键 → 二级键）：
 
@@ -139,7 +139,8 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 取消 | `Esc` |
 
 首接表单：服务设置（`Space S`）—— Java 大版本、内存、自启，提交后经
-`ServerSettingsService` 落盘并回显提示。
+`ServerSettingsService` 落盘并回显提示；新建服务器（`Space N` / `:server create`）
+—— 名称、MC 版本（可填 `latest`）、变体，提交后后台登记并下载核心，完成后回填提示并刷新列表。
 
 ## `:` 命令模式
 
@@ -318,7 +319,8 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 
 - 页签栏（顶部，`1-8` / `Tab` 切换）。
 - 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
-  （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）。
+  （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）、
+  新建（`registry.create` + `lifecycle.install_jar_checked`，表单选名称/版本/变体，异步）。
 - Java：运行时列表（`java.list`）、扫描（`java.scan`，异步）、安装
   （`java.install`，表单选大版本/包类型，异步）、注销/卸载（`java.uninstall`，经确认浮层）。
 - Mod：列表（`mods.list`，异步：后台 tokio 任务读取，经消息通道回填 UI）。
@@ -336,7 +338,7 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 `run` 用 `tokio::runtime::Handle::current().spawn` 调度，不阻塞 UI。
 
 **待接线（写动作）**：插件安装/更新/回滚、mod fix、
-modpack、远端 connect、服务创建向导、整合包搜索、服务删除。这些多为异步/多步，
+modpack、远端 connect、整合包搜索、服务删除。这些多为异步/多步，
 复用同一异步桥 + 表单/确认/向导浮层逐步接入。
 
 接法固定：读走 `tui/live.rs` 的 `tab_rows`，动作在 `app::run_id` 加分派；新增

@@ -17,4 +17,6 @@ pub(crate) enum Msg {
     },
     /// 后台动作完成（备份 / 校验等），回填一条提示并刷新当前页
     Toast(String),
+    /// 新建 / 安装服务器完成：回填提示并重新读取服务器列表
+    Created(String),
 }

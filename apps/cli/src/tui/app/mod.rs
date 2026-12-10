@@ -42,6 +42,8 @@ pub(crate) enum FormPurpose {
     Settings,
     /// Java 安装（major / package）
     JavaInstall,
+    /// 新建服务器（name / version / variant）
+    ServerCreate,
 }
 
 /// 确认后要执行的动作（携带确认时已选定的目标）
@@ -184,6 +186,12 @@ impl App {
                     self.toast = Some(text);
                     self.refresh_tab();
                 }
+                Msg::Created(text) => {
+                    self.toast = Some(text);
+                    self.reload_workspace();
+                    self.reload_console();
+                    self.refresh_tab();
+                }
             }
         }
     }
@@ -212,6 +220,7 @@ impl App {
                     FormOutcome::Submit(pairs) => match purpose {
                         FormPurpose::Settings => self.submit_settings(&pairs),
                         FormPurpose::JavaInstall => self.submit_java_install(&pairs),
+                        FormPurpose::ServerCreate => self.submit_server_create(&pairs),
                     },
                 },
                 Modal::Confirm {
@@ -343,6 +352,9 @@ impl App {
     fn dispatch_action(&mut self, id: &str) -> bool {
         let name = self.view.current().map(|s| s.name.clone());
         match id {
+            "server.create" => {
+                self.open_server_create();
+            }
             "server.backup.create" => {
                 let Some(n) = name else {
                     self.toast = Some("未选择服务器".to_owned());
@@ -677,6 +689,25 @@ impl App {
         });
     }
 
+    /// 打开建服表单
+    fn open_server_create(&mut self) {
+        use super::form::Field;
+        let variants = self.source.variant_choices();
+        let default_variant = variants
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "vanilla".to_owned());
+        let fields = vec![
+            Field::text("name", "服务器名", ""),
+            Field::text("version", "MC 版本", "latest"),
+            Field::choice("variant", "变体", default_variant, variants),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new("新建服务器", fields),
+            purpose: FormPurpose::ServerCreate,
+        });
+    }
+
     /// 当前备份页选中的快照 id（仅备份页有效）
     fn selected_snapshot(&self) -> Option<String> {
         self.selected_id(Tab::Backups)
@@ -765,6 +796,26 @@ impl App {
         let package = get("package");
         self.toast = Some(format!("安装 Java {major}（{package}）…"));
         self.source.java_install(&major, &package);
+    }
+
+    /// 提交建服表单
+    fn submit_server_create(&mut self, pairs: &[(String, String)]) {
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let name = get("name");
+        if name.is_empty() {
+            self.toast = Some("服务器名不能为空".to_owned());
+            return;
+        }
+        let version = get("version");
+        let variant = get("variant");
+        self.toast = Some(format!("正在创建 {name}（{variant} {version}）…"));
+        self.source.server_create(&name, &version, &variant);
     }
 
     /// 刷新控制台历史（切换服务器 / 接真实数据时调用）
@@ -1125,5 +1176,50 @@ mod tests {
         assert!(a.modal.is_none());
         // SampleSource 的 java_install 是空实现，但提示已设置
         assert!(a.toast.is_some());
+    }
+
+    #[test]
+    fn server_create_opens_form() {
+        let mut a = app();
+        a.apply(Action::Run("server.create"));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Form {
+                purpose: FormPurpose::ServerCreate,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn server_create_requires_name() {
+        let mut a = app();
+        a.apply(Action::Run("server.create"));
+        // 名称为空，直接到保存行提交
+        for _ in 0..3 {
+            a.handle_chord(chord(KeyCode::Down));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_none());
+        assert_eq!(a.toast.as_deref(), Some("服务器名不能为空"));
+    }
+
+    #[test]
+    fn server_create_submits_with_name() {
+        let mut a = app();
+        a.apply(Action::Run("server.create"));
+        // 第一个字段（名称）进入编辑并输入
+        a.handle_chord(chord(KeyCode::Enter));
+        for c in "myserver".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Enter)); // 结束名称编辑
+        // 跳到保存行（3 字段 + 保存）
+        for _ in 0..3 {
+            a.handle_chord(chord(KeyCode::Down));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_none());
+        assert!(a.toast.as_deref().unwrap_or_default().contains("正在创建"));
     }
 }
