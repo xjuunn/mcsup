@@ -13,7 +13,7 @@ CLI 二进制与安装包由 `.github/workflows/release.yml`（“Release CLI”
 | 平台 | 架构 | 产物 |
 | --- | --- | --- |
 | Linux | amd64 / arm64 | `.deb` · `.rpm` |
-| macOS | amd64 / arm64 | `.dmg` |
+| macOS | amd64 / arm64 | `.pkg` |
 | Windows | amd64 | `.msi` |
 
 Windows arm64 暂无可用的 MSI 支持，先不产出（隐藏）。
@@ -25,14 +25,14 @@ mcsup_0.1.0_linux_amd64.deb
 mcsup_0.1.0_linux_amd64.rpm
 mcsup_0.1.0_linux_arm64.deb
 mcsup_0.1.0_linux_arm64.rpm
-mcsup_0.1.0_darwin_amd64.dmg
-mcsup_0.1.0_darwin_arm64.dmg
+mcsup_0.1.0_macos_amd64.pkg
+mcsup_0.1.0_macos_arm64.pkg
 mcsup_0.1.0_windows_amd64.msi
 ```
 
 - **deb/rpm** 由 `nfpm` 生成，安装到 `/usr/bin/mcsup`；Linux 使用 **musl 静态**构建
   （无 glibc 依赖、可移植），构建后重命名为上述规范名。
-- **dmg** 由 `hdiutil` 生成，内含 `mcsup` + README + LICENSE。
+- **pkg** 由 `pkgbuild` + `productbuild` 生成，把 `mcsup` 装到 `/usr/local/bin`（双击走安装向导）。
 - **msi** 由 WiX 生成（仅 x64），装到 `Program Files\MCSUP` 并加入系统 PATH。
 
 ## 发布步骤
@@ -52,13 +52,12 @@ workflow 由 **推送 `v*` tag** 自动触发（tag 即版本来源，不重复�
 
 ## 签名（暂不启用）
 
-当前流水线**只打包、不签名**：deb/rpm/dmg/msi 均为未签名产物。
+当前流水线**只打包、不签名**：deb/rpm/pkg/msi 均为未签名产物。
 
 - Windows 首次运行 msi 会有 SmartScreen 提示，点「更多信息 → 仍要运行」即可。
-- macOS 首次打开 dmg 里的程序会有 Gatekeeper 提示，右键「打开」或：
+- macOS 安装未签名 pkg 时 Gatekeeper 会提示，右键「打开」；或命令行：
   ```sh
-  hdiutil attach mcsup_0.1.0_darwin_arm64.dmg
-  xattr -d com.apple.quarantine /Volumes/MCSUP/mcsup
+  sudo installer -pkg mcsup_0.1.0_macos_arm64.pkg -target /
   ```
 
 将来要启用签名时的方向：Windows 用 SignPath（开源免费）或代码签名证书；macOS 需
@@ -70,9 +69,9 @@ Apple Developer Program（$99/年）做 Developer ID 签名 + 公证；Linux 可
 安装器构建是 **CI-only** 的，无法在本地完整复现。首次上线前务必先用预发布
 tag（如 `v0.1.0-rc1`）跑一遍 `Release CLI`，确认：
 
-- 各平台 deb/rpm/dmg/msi 均生成且能安装；
+- 各平台 deb/rpm/pkg/msi 均生成且能安装；
 - Linux：`dpkg -i *.deb` / `rpm -i *.rpm` 后 `mcsup --version` 可运行；
-- macOS：挂载 dmg 后 `mcsup --version` 可运行；
+- macOS：安装 pkg 后 `mcsup --version` 可运行；
 - Windows：安装 msi 后 `mcsup --version` 可运行；
 - `SHA256SUMS` 与实际产物一致。
 

@@ -1,7 +1,7 @@
 name: Release CLI
 
 # CLI 二进制发布：推送 v* tag 即自动触发，跑完整门禁后构建各平台安装包
-# （deb/rpm/dmg/msi）并附到 GitHub Release。只发 CLI（bin 名 mcsup），不发
+# （deb/rpm/pkg/msi）并附到 GitHub Release。只发 CLI（bin 名 mcsup），不发
 # crates.io——crate 发布走 publish.yml，两者刻意分离。
 #
 # 触发方式：`git tag v0.1.0 && git push origin v0.1.0` 即可，tag 本身就是版本
@@ -67,7 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 只出安装器（deb/rpm/dmg/msi），不再出 tar.gz/zip。
+          # 只出安装器（deb/rpm/pkg/msi），不再出 tar.gz/zip。
           # Linux 只用 musl 静态变体：单架构单包、无 glibc 依赖、可移植。
           # Windows arm64 暂无可用的 MSI 支持，先不产出（隐藏）。
           - os: ubuntu-latest
@@ -186,21 +186,34 @@ jobs:
           mv pkgs/*.deb "dist/mcsup_${version}_linux_${arch}.deb"
           mv pkgs/*.rpm "dist/mcsup_${version}_linux_${arch}.rpm"
 
-      # ---- macOS: .dmg（hdiutil）----
-      - name: package dmg
+      # ---- macOS: .pkg（pkgbuild + productbuild，装到 /usr/local/bin）----
+      - name: package pkg
         if: runner.os == 'macOS'
         run: |
           set -euo pipefail
+          export COPYFILE_DISABLE=1
           version="${RELEASE_TAG#v}"
+          # pkgbuild --version 只接受纯数字，预发布后缀需剥离
+          pkgver="${version%%-*}"
           case "${{ matrix.target }}" in
             x86_64-*) arch=amd64 ;;
             aarch64-*) arch=arm64 ;;
             *) echo "::error::未知架构"; exit 1 ;;
           esac
-          rm -rf staging && mkdir -p staging/mcsup dist
-          cp "target/${{ matrix.target }}/release/mcsup" "staging/mcsup/"
-          cp README.md LICENSE "staging/mcsup/"
-          hdiutil create -volname "MCSUP" -srcfolder "staging/mcsup" -ov -format UDZO "dist/mcsup_${version}_darwin_${arch}.dmg"
+          rm -rf staging dist && mkdir -p staging/root/usr/local/bin dist
+          cp "target/${{ matrix.target }}/release/mcsup" "staging/root/usr/local/bin/mcsup"
+          chmod 755 "staging/root/usr/local/bin/mcsup"
+          xattr -cr staging/root 2>/dev/null || true
+          pkgbuild \
+            --root staging/root \
+            --identifier com.mcsup.cli \
+            --version "$pkgver" \
+            --install-location / \
+            --ownership recommended \
+            staging/mcsup-component.pkg
+          productbuild \
+            --package staging/mcsup-component.pkg \
+            "dist/mcsup_${version}_macos_${arch}.pkg"
 
       # ---- Windows x64: .msi（WiX）----
       - name: install WiX Toolset
@@ -257,7 +270,7 @@ jobs:
           files: |
             dist/*.deb
             dist/*.rpm
-            dist/*.dmg
+            dist/*.pkg
             dist/*.msi
             dist/SHA256SUMS
           generate_release_notes: true
