@@ -2,8 +2,13 @@ name: Publish crates
 
 # crates.io 发布：与 CLI 二进制 release（release.yml）刻意分离。
 # 只能手动触发（workflow_dispatch）：crates.io 发布不可撤销，自动触发
-# 容易在准备不充分时误发。发布按依赖拓扑序：内层先于门面；版本来自
-# [workspace.package].version，由 scripts/bump-version.sh 一并推进。
+# 容易在准备不充分时误发。
+#
+# 远程发布与本地使用同一个脚本：scripts/publish-crates.sh（Ubuntu）。
+# 脚本从 cargo metadata 自动发现全部可发布 crate，按依赖拓扑序发布，并跳过
+# 已发布的同版本。远程带 --no-wait-on-rate-limit：被 crates.io 限流时立即
+# 失败，不占用 Actions 时长；重新运行同一 workflow 会自动从第一个未发布
+# 版本继续。
 on:
   workflow_dispatch:
     inputs:
@@ -17,13 +22,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # 发布顺序：被依赖者先发。必须覆盖门面能 feature 拉入的每一个内层 crate，
-  # 漏一个门面发布时 crates.io 就找不到依赖。modkit 曾在旧清单里漏掉。
-  PUBLISH_CRATES: >-
-    mcsup-domain mcsup-auth mcsup-port mcsup-protocol
-    mcsup-file mcsup-java mcsup-provider mcsup-storage
-    mcsup-backup mcsup-modkit mcsup-runtime mcsup-transport
-    mcsup-plugin mcsup-service mcsup-backend
 
 jobs:
   verify:
@@ -42,11 +40,13 @@ jobs:
           cargo check --workspace --all-features
       # `cargo package --list` 只校验 manifest 与打包内容，不在预检阶段解析
       # crates.io：首次发布时内层依赖尚未上传，真正的 `cargo publish --dry-run`
-      # 必然失败。真正上传仍逐个按拓扑序执行。
+      # 必然失败。包清单由脚本从 workspace 元数据自动生成，避免手写清单漏 crate。
       - name: verify packageable
         run: |
           set -eu
-          for pkg in $PUBLISH_CRATES mcsup; do
+          packages=$(sh scripts/publish-crates.sh --list)
+          [ -n "$packages" ]
+          for pkg in $packages; do
             cargo package -p "$pkg" --list >/dev/null
             echo "$pkg: packageable"
           done
@@ -54,11 +54,12 @@ jobs:
         run: sh scripts/bump-version.sh "$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)" --check
       # dry-run 也展示真实发布决策：已发布的同版本跳过，高于 registry 的按
       # 新版本发布，低于 registry 的直接失败（说明版本没 bump 对）。
+      # 远程不等待限流，被 429 直接失败，由用户重新触发。
       - name: verify publish plan
-        run: sh scripts/publish-crates.sh --check $PUBLISH_CRATES mcsup
+        run: sh scripts/publish-crates.sh --check --no-wait-on-rate-limit
 
   publish:
-    name: publish inner crates
+    name: publish crates
     needs: verify
     # dry_run=false 才真发布；默认只预检
     if: ${{ !inputs.dry_run }}
@@ -69,26 +70,11 @@ jobs:
         with:
           toolchain: 1.98.1
       - uses: Swatinem/rust-cache@v2
-      # 顺序执行，不能拆成并行 matrix：crates.io 要求依赖先于使用者出现。
-      # CARGO_REGISTRY_TOKEN 由仓库 Actions secret 提供。
-      # 脚本按 registry 状态跳过已发布的同版本，并按 crates.io 限流等待后重试；
-      # 半途失败后直接重跑即可，不会重复上传已成功的 crate。
+      # 脚本内部按拓扑序串行发布，不能拆成并行 matrix：crates.io 要求依赖
+      # 先于使用者出现。CARGO_REGISTRY_TOKEN 由仓库 Actions secret 提供。
+      # 429 时立即失败（--no-wait-on-rate-limit），不浪费 Actions 时长；
+      # 重新运行时脚本会跳过已发布版本，继续发剩下的 crate。
       - name: publish in dependency order
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: sh scripts/publish-crates.sh $PUBLISH_CRATES
-
-  publish-facade:
-    name: publish mcsup (facade)
-    needs: publish
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.98.1
-      - uses: Swatinem/rust-cache@v2
-      - name: publish mcsup
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: sh scripts/publish-crates.sh mcsup
+        run: sh scripts/publish-crates.sh --no-wait-on-rate-limit

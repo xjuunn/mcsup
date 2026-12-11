@@ -315,7 +315,7 @@ crates.io
 保留源码里的单词 crate 名（`use domain::` 不变）。crates.io 只认 package 名，
 因此 `mcsup-domain` 可发布，而本地编译与依赖键仍写作 `domain`。
 
-发布顺序（被依赖者先发，`.github/workflows/publish.yml` 中的循环即此顺序）：
+发布顺序由脚本从 `cargo metadata` 的依赖图自动计算（被依赖者先发），例如：
 
 ```
 mcsup-domain → mcsup-auth → mcsup-port → mcsup-protocol
@@ -326,12 +326,31 @@ mcsup-domain → mcsup-auth → mcsup-port → mcsup-protocol
 
 必须覆盖门面能 feature 拉入的**每一个**内层 crate：漏一个，门面发布时
 crates.io 找不到该依赖，整个版本发不出去。`backend` 排在实现层之后，
-因为它是唯一允许组合具体实现的 crate；`modkit` 曾从旧清单漏掉。
+因为它是唯一允许组合具体实现的 crate。清单不再手写，避免再次漏掉 `modkit`
+这类 crate。
 
-发布由 `scripts/publish-crates.sh` 执行，按 crates.io 限流自动等待：新 crate
-突发 5 个、之后每 10 分钟 1 个，新版本突发 30 个、之后每 1 分钟 1 个。脚本
-会跳过已发布的同版本、在本地版本更高时按新版本发布，因此半途失败后直接
-重跑即可，不会重复上传已成功的 crate。
+本地发布入口：
+
+```
+macOS / Linux:  sh scripts/publish-crates.sh
+Windows:        在 Git Bash 中运行 sh scripts/publish-crates.sh
+```
+
+Windows 也可以从 cmd / PowerShell 直接调用 Git 自带的 sh：
+
+```
+"C:\Program Files\Git\bin\sh.exe" scripts/publish-crates.sh
+```
+
+不传包名时脚本发布所有可发布 crate；`--check` 只打印决策，`--list` 只打印
+拓扑序。脚本只依赖 sh、cargo、curl 与常规文本工具，不需要 Python；
+包清单和发布顺序都由 `cargo metadata` 自动推导。
+
+脚本跳过已发布的同版本、在本地版本更高时按新版本发布。本机遇到 crates.io
+限流会按 `Retry-After` / 恢复时间等待后重试（新 crate 突发 5 个、之后每 10 分钟
+1 个；新版本突发 30 个、之后每 1 分钟 1 个）。远程 `.github/workflows/publish.yml`
+使用 `--no-wait-on-rate-limit`：被 429 立即失败，不消耗 Actions 时长；重新运行
+同一 workflow 会自动跳过已发布版本，继续发剩下的 crate。
 
 `apps/` 不发布到 crates.io。它们通过 `--path` 或 `--git` 安装：
 
