@@ -110,7 +110,7 @@ git status --short --branch
 在主工作区看到自己的改动即为违规，**立即停止并如实报告**，不要试图用 `git
 stash` / `git checkout` 掩盖——如实说明哪几个文件被动了，由用户处置。
 
-完成后运行 `scripts/check.sh`，测试必须完全通过，然后提交。提交信息规范见
+完成后，若改动了代码，运行 `scripts/check.sh`，测试必须完全通过，然后提交；只改文档等非代码内容不需要跑门禁。提交信息规范见
 `docs/development-workflow.md` 的「提交信息规范」：标题写系统做了什么，
 用项目已有的技术词，禁止拟人化与情绪化用词（如「定罪」「甩锅」「终于」）。
 
@@ -381,12 +381,12 @@ Backend 只回答「在哪里执行」，不回答「能不能执行」——后
 1. 先读本文件的一 ~ 三
 2. 用「代码归属与依赖方向」的归属表确定它属于哪个模块
 3. 再按上表读取对应 docs/ 文件的细则
-4. 完成后执行 scripts/check.sh
+4. 改动了代码后执行 scripts/check.sh
 ```
 
 # 代码质量门禁
 
-每次完成一个功能后执行：
+改动代码后执行；只改文档等非代码内容不需要：
 
 ```
 scripts/check.sh
@@ -396,5 +396,5 @@ scripts/check.sh
 fmt 只检查不修改；deny 缺 cargo-deny 时静默跳过；其余任一失败即中止并报出步骤名。
 
 本地提交由 `.githooks/pre-commit` 先对本次提交的 Rust 文件运行 `cargo fmt`
-并重新暂存，再执行 `scripts/check.sh`。CI 相反：格式化未通过直接报错，不自动
+并重新暂存；有代码改动时再执行 `scripts/check.sh`。CI 相反：格式化未通过直接报错，不自动
 格式化。提交前检查表见 `docs/development-workflow.md`。

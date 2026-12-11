@@ -2,8 +2,8 @@
 # 首次使用需执行一次：
 #   git config core.hooksPath .githooks
 #
-# 先自动格式化本次提交涉及的 Rust 文件并重新暂存，再跑唯一门禁
-# scripts/check.sh。只重新暂存已暂存文件。
+# 先自动格式化本次提交涉及的 Rust 文件并重新暂存；有代码改动时再跑
+# 唯一门禁 scripts/check.sh。只重新暂存已暂存文件。
 
 set -e
 
@@ -15,6 +15,14 @@ if [ -n "$staged_rs" ]; then
 	printf '%s\n' "$staged_rs" | while IFS= read -r file; do
 		[ -f "$file" ] && git add -- "$file"
 	done
+fi
+
+staged_code=$(git diff --cached --name-only --diff-filter=ACMR -- \
+	'*.rs' 'Cargo.toml' 'Cargo.lock' 'rust-toolchain' 'rust-toolchain.toml' '.cargo/**')
+
+if [ -z "$staged_code" ]; then
+	echo "==> 未改动代码，跳过 scripts/check.sh"
+	exit 0
 fi
 
 echo "==> scripts/check.sh"

@@ -4,8 +4,6 @@ MCSUP 是 Minecraft 服务器管理工具。用一套命令完成建站、启停
 
 ## 安装
 
-安装脚本会识别系统与架构，下载对应二进制，校验 `SHA256SUMS`。Windows 默认安装到 `%LOCALAPPDATA%\Programs\mcsup` 并写入用户 `PATH`；Linux 与 macOS 默认安装到 `/usr/local/bin`（可写时）或 `~/.local/bin`，不在 `PATH` 时给出提示。
-
 ### Windows
 
 使用 PowerShell 安装：
