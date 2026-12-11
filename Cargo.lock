@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "mcsup",
@@ -358,7 +358,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "bench"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "criterion",
  "mcsup",
@@ -684,7 +684,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1072,7 +1072,7 @@ dependencies = [
 
 [[package]]
 name = "dev"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "rmcp",
@@ -2152,7 +2152,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "flate2",
@@ -2184,7 +2184,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-auth"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "keyring",
@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-backend"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mcsup-auth",
  "mcsup-backup",
@@ -2217,7 +2217,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-backup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mcsup-domain",
  "mcsup-port",
@@ -2233,7 +2233,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-domain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "regex",
@@ -2245,7 +2245,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-file"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "flate2",
@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-java"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mcsup-domain",
  "mcsup-port",
@@ -2272,7 +2272,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-modkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "mcsup-domain",
@@ -2284,7 +2284,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "interprocess",
  "mcsup-domain",
@@ -2301,7 +2301,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-port"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "mcsup-domain",
@@ -2313,7 +2313,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mcsup-auth",
  "mcsup-domain",
@@ -2325,7 +2325,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-provider"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "flate2",
@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "interprocess",
  "mcsup-domain",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-service"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "dirs",
@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-storage"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "mcsup-auth",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "mcsup-domain",
@@ -2418,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "mcsup-transport"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mcsup-auth",
  "mcsup-port",

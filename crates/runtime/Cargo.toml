@@ -11,9 +11,9 @@ repository.workspace = true
 name = "runtime"
 
 [dependencies]
-domain = { package = "mcsup-domain", version = "0.1.0", path = "../domain" }
-port = { package = "mcsup-port", version = "0.1.0", path = "../port" }
-protocol = { package = "mcsup-protocol", version = "0.1.0", path = "../protocol" }
+domain = { package = "mcsup-domain", version = "0.1.1", path = "../domain" }
+port = { package = "mcsup-port", version = "0.1.1", path = "../port" }
+protocol = { package = "mcsup-protocol", version = "0.1.1", path = "../protocol" }
 interprocess = "2.4.6"
 serde_json.workspace = true
 tracing.workspace = true

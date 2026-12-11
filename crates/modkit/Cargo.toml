@@ -11,9 +11,9 @@ repository.workspace = true
 name = "modkit"
 
 [dependencies]
-domain = { package = "mcsup-domain", version = "0.1.0", path = "../domain" }
+domain = { package = "mcsup-domain", version = "0.1.1", path = "../domain" }
 flate2 = "1.1.10"
-port = { package = "mcsup-port", version = "0.1.0", path = "../port" }
+port = { package = "mcsup-port", version = "0.1.1", path = "../port" }
 serde_json.workspace = true
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 
