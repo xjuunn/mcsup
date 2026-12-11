@@ -11,6 +11,8 @@ MCSUP 的 Rust 库层。第三方通常只依赖门面 `mcsup`；其余 crate �
 大多数嵌入场景用 `kit`：它级联打开 `bootstrap`，一次得到组合根 `Mcsup` 和任务级
 接口 `Kit`。
 
+建服需要一个工作区落点；示例先初始化工作目录，再把它显式交给 `create`。
+
 ```toml
 [dependencies]
 mcsup = { version = "0.1", default-features = false, features = ["kit"] }
@@ -20,17 +22,57 @@ tokio = { version = "1", features = ["macros", "rt"] }
 ```rust
 use std::path::Path;
 
-use mcsup::{bootstrap::Mcsup, kit::KitConfig};
+use mcsup::{
+    bootstrap::Mcsup,
+    kit::{CreateServer, InstallMod, KitConfig, ListBackups},
+};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mcsup = Mcsup::open(Path::new("./mcsup-data"))?;
     let kit = mcsup.kit(KitConfig::default());
 
-    // 后续任务从 kit.servers() / kit.java() / kit.backups() 取
-    let _ = kit;
+    // workspaces：ensure
+    let workspace = kit
+        .workspaces()
+        .ensure(Path::new("./mcsup-data/workspace"), None)?;
+
+    // servers：create / install_modpack / install_core / start / stop / restart / status / remove
+    let created = kit
+        .servers()
+        .create(
+            CreateServer::new("survival")
+                .version("1.21.4")
+                .workspace(workspace.name.as_str()),
+        )
+        .await?;
+    let status = kit.servers().status("survival")?;
+
+    // backups：create / list / restore / verify / delete / prune
+    let backups = kit.backups().list("survival", ListBackups::default())?;
+
+    // content：install / update / remove
+    let installed = kit
+        .content()
+        .install("survival", "fabric-api", InstallMod::default())
+        .await?;
+
+    // java：install / runtimes
+    let runtimes = kit.java().runtimes()?;
+
+    println!(
+        "{} {} {} {} {}",
+        created.core.server.meta.name,
+        status.is_some(),
+        backups.total,
+        installed.plan.file,
+        runtimes.len()
+    );
     Ok(())
 }
 ```
+
+注释列出同一句柄的其余方法；完整流程见 `mcsup/examples/kit.rs`。
 
 只想要装配好的服务、不需要任务级封装时，把 feature 换成 `bootstrap`：
 
@@ -54,7 +96,8 @@ mcsup = { version = "0.1", default-features = false, features = ["remote"] }
 
 ### 安装服务器
 
-`Servers::create` 一步完成登记、下载核心和落盘。中途失败时记录会保留，可用
+`Servers::create` 一步完成登记、下载核心和落盘。它必须落在某个工作区：
+`workspace_dir` 会在需要时初始化工作目录。中途失败时记录会保留，可用
 `install_core` 重试。
 
 ```rust
@@ -72,7 +115,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let created = kit
         .servers()
-        .create(CreateServer::new("survival").version("1.21.4"))
+        .create(
+            CreateServer::new("survival")
+                .version("1.21.4")
+                .workspace_dir("./mcsup-data/workspace"),
+        )
         .await?;
     println!(
         "installed {} {}",
