@@ -20,28 +20,14 @@ tokio = { version = "1", features = ["macros", "rt"] }
 ```rust
 use std::path::Path;
 
-use mcsup::{
-    bootstrap::Mcsup,
-    kit::{CreateServer, KitConfig},
-};
+use mcsup::{bootstrap::Mcsup, kit::KitConfig};
 
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mcsup = Mcsup::open(Path::new("./mcsup-data"))?;
-    let kit = mcsup.kit(KitConfig {
-        accept_eula: true,
-        ..KitConfig::default()
-    });
+    let kit = mcsup.kit(KitConfig::default());
 
-    let created = kit
-        .servers()
-        .create(
-            CreateServer::new("test1")
-                .version("1.21.4")
-                .workspace_dir("./mcsup-data/workspace"),
-        )
-        .await?;
-    println!("created {}", created.core.server.meta.name);
+    // 后续任务从 kit.servers() / kit.java() / kit.backups() 取
+    let _ = kit;
     Ok(())
 }
 ```
@@ -61,6 +47,102 @@ mcsup = { version = "0.1", default-features = false, features = ["remote"] }
 `default = []`，不选 feature 不会拉入任何内层 crate。更完整的嵌入说明见
 [docs/embedding.md](../docs/embedding.md)，可运行示例见
 [`mcsup/examples/kit.rs`](mcsup/examples/kit.rs)。
+
+## 常用任务
+
+以下示例假设数据目录为 `./mcsup-data`，服务器名为 `survival`。
+
+### 安装服务器
+
+`Servers::create` 一步完成登记、下载核心和落盘。中途失败时记录会保留，可用
+`install_core` 重试。
+
+```rust
+use std::path::Path;
+
+use mcsup::{
+    bootstrap::Mcsup,
+    kit::{CreateServer, KitConfig},
+};
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mcsup = Mcsup::open(Path::new("./mcsup-data"))?;
+    let kit = mcsup.kit(KitConfig::default());
+
+    let created = kit
+        .servers()
+        .create(CreateServer::new("survival").version("1.21.4"))
+        .await?;
+    println!(
+        "installed {} {}",
+        created.core.server.meta.name, created.core.server.meta.version
+    );
+    Ok(())
+}
+```
+
+### 启动与停止
+
+默认 `LocalSupervisor` 通过 `mcsup __supervise` 拉起 JVM，因此要让它能找到
+`mcsup` 可执行文件；宿主注入自己的 `SupervisorPort` 时不需要这两项配置。
+
+```rust
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use mcsup::{
+    bootstrap::Mcsup,
+    kit::{KitConfig, StartServer, StopServer},
+};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mcsup = Mcsup::open(Path::new("./mcsup-data"))?;
+    let kit = mcsup.kit(KitConfig {
+        accept_eula: true,
+        supervisor_exe: Some(PathBuf::from("mcsup")),
+        supervisor_args: vec![OsString::from("__supervise")],
+        ..KitConfig::default()
+    });
+
+    let started = kit.servers().start("survival", StartServer::default())?;
+    println!("supervisor pid: {}", started.supervisor_pid);
+
+    kit.servers().stop("survival", StopServer::default())?;
+    Ok(())
+}
+```
+
+### 检查 Java 版本
+
+`runtimes()` 首次会扫描本机；扫描要逐个执行 `java -version`，可能耗时数秒。
+
+```rust
+use std::path::Path;
+
+use mcsup::{bootstrap::Mcsup, domain::java::JavaMajor, kit::KitConfig};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mcsup = Mcsup::open(Path::new("./mcsup-data"))?;
+    let runtimes = mcsup.kit(KitConfig::default()).java().runtimes()?;
+
+    for runtime in &runtimes {
+        println!(
+            "Java {} ({}) at {}",
+            runtime.major,
+            runtime.version,
+            runtime.path.display()
+        );
+    }
+
+    let wanted = JavaMajor::parse(21)?;
+    println!(
+        "Java 21 available: {}",
+        runtimes.iter().any(|runtime| runtime.major == wanted)
+    );
+    Ok(())
+}
+```
 
 ## crate 一览
 
