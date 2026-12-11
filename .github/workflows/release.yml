@@ -259,10 +259,15 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      # 一键安装脚本随 Release 发布，`releases/latest/download/install.sh`
+      # 与 `install.ps1` 才有稳定地址；同时纳入 SHA256SUMS。
+      - name: stage installers
+        run: cp install.sh install.ps1 dist/
       - name: checksums
         run: |
           cd dist
@@ -283,6 +288,8 @@ jobs:
             dist/mcsup_*_macos_amd64
             dist/mcsup_*_macos_arm64
             dist/mcsup_*_windows_amd64
+            dist/install.sh
+            dist/install.ps1
             dist/SHA256SUMS
           generate_release_notes: true
           fail_on_unmatched_files: true
