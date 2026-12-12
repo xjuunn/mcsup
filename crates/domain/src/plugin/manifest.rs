@@ -9,6 +9,7 @@
 
 use crate::plugin::capability::{self, Capability};
 use crate::plugin::contract::{self, ContractId};
+use crate::plugin::dependency::{Dependency, MAX_DEPENDENCIES, VersionReq};
 use crate::plugin::event::{self, Subscription};
 use crate::plugin::{
     InvalidPluginId, MANIFEST_SCHEMA_VERSION, PLUGIN_API_VERSION, PluginId, PluginScope,
@@ -44,6 +45,7 @@ const TOP_LEVEL_FIELDS: &[&str] = &[
     "subscriptions",
     "provides",
     "consumes",
+    "requires",
     "resources",
     "publisher",
     "license",
@@ -216,6 +218,108 @@ pub struct Publisher {
     pub url: Option<String>,
 }
 
+/// 依赖声明的书写形式
+///
+/// 支持两种写法，解析后统一成结构化依赖，作者不需要记两套字段：
+///
+/// ```json
+/// "requires": ["chat-bridge", { "id": "audit-log", "version": "^2.1", "optional": true }]
+/// ```
+///
+/// 字符串写法是 `id` 或 `id@版本要求`；对象写法用于要声明 `optional` 或
+/// 让语义更显式。序列化永远用对象形式，写记录时不产生两种等价写法。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequiresSpec {
+    /// `"id"` / `"id@^1.2"`
+    Simple(String),
+    /// 显式对象
+    Detailed {
+        /// 插件 id
+        id: String,
+        /// 版本要求，缺省 `*`
+        version: Option<String>,
+        /// 缺失时是否允许继续
+        optional: bool,
+    },
+}
+
+/// 序列化永远用对象形式：记录里只有一种写法，下游解析不必猜
+impl Serialize for RequiresSpec {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        #[derive(Serialize)]
+        struct Out<'a> {
+            id: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            version: Option<&'a str>,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            optional: bool,
+        }
+        let (id, req, optional) = self.parts();
+        let version = (req != "*").then_some(req);
+        Out {
+            id: &id,
+            version: version.as_deref(),
+            optional,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for RequiresSpec {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Simple(String),
+            Detailed(DetailedSpec),
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DetailedSpec {
+            id: String,
+            #[serde(default)]
+            version: Option<String>,
+            #[serde(default)]
+            optional: bool,
+        }
+        Ok(match Raw::deserialize(deserializer)? {
+            Raw::Simple(raw) => Self::Simple(raw),
+            Raw::Detailed(spec) => Self::Detailed {
+                id: spec.id,
+                version: spec.version,
+                optional: spec.optional,
+            },
+        })
+    }
+}
+
+impl RequiresSpec {
+    /// 拆成 `(id, 版本要求原文, 是否可选)`
+    fn parts(&self) -> (String, String, bool) {
+        match self {
+            Self::Simple(raw) => match raw.split_once('@') {
+                Some((id, req)) => (id.to_owned(), req.to_owned(), false),
+                None => (raw.clone(), "*".to_owned(), false),
+            },
+            Self::Detailed {
+                id,
+                version,
+                optional,
+            } => (
+                id.clone(),
+                version.clone().unwrap_or_else(|| "*".to_owned()),
+                *optional,
+            ),
+        }
+    }
+}
+
 /// 安装来源（安装时写入，插件自己声明的值不被信任）
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceInfo {
@@ -273,6 +377,9 @@ pub struct Manifest {
     /// 消费契约
     #[serde(default)]
     pub consumes: Vec<String>,
+    /// 安装期依赖：装本插件前必须先装的插件
+    #[serde(default)]
+    pub requires: Vec<RequiresSpec>,
     /// 推荐资源
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<Resources>,
@@ -303,6 +410,8 @@ pub struct ValidatedManifest {
     pub provides: BTreeSet<ContractId>,
     /// 消费的契约
     pub consumes: BTreeSet<ContractId>,
+    /// 安装期依赖（按声明顺序）
+    pub requires: Vec<Dependency>,
 }
 
 impl ValidatedManifest {
@@ -452,6 +561,7 @@ impl Manifest {
                 });
             }
         }
+        let requires = self.parse_requires()?;
         let provides = contract::parse_all(&self.provides)?;
         let consumes = contract::parse_all(&self.consumes)?;
         for contract in &provides {
@@ -524,7 +634,49 @@ impl Manifest {
             subscriptions,
             provides,
             consumes,
+            requires,
         })
+    }
+
+    /// 解析并校验 `requires`
+    fn parse_requires(&self) -> Result<Vec<Dependency>, ManifestError> {
+        if self.requires.len() > MAX_DEPENDENCIES {
+            return Err(ManifestError::InvalidField {
+                field: "requires".to_owned(),
+                reason: format!("at most {MAX_DEPENDENCIES} entries"),
+            });
+        }
+        let mut seen: BTreeSet<PluginId> = BTreeSet::new();
+        let mut parsed = Vec::with_capacity(self.requires.len());
+        for spec in &self.requires {
+            let (id, req, optional) = spec.parts();
+            let plugin = PluginId::parse(&id).map_err(|_| ManifestError::InvalidDependency {
+                id: id.clone(),
+                reason: "not a valid plugin id".to_owned(),
+            })?;
+            if plugin.as_str() == self.id {
+                return Err(ManifestError::InvalidDependency {
+                    id,
+                    reason: "a plugin cannot require itself".to_owned(),
+                });
+            }
+            if !seen.insert(plugin.clone()) {
+                return Err(ManifestError::InvalidDependency {
+                    id,
+                    reason: "declared more than once".to_owned(),
+                });
+            }
+            let req = VersionReq::parse(&req).map_err(|err| ManifestError::InvalidDependency {
+                id: id.clone(),
+                reason: err.to_string(),
+            })?;
+            parsed.push(Dependency {
+                id: plugin,
+                req,
+                optional,
+            });
+        }
+        Ok(parsed)
     }
 }
 
@@ -751,6 +903,14 @@ pub enum ManifestError {
     /// 未知作用域
     #[error(transparent)]
     Scope(#[from] UnknownScope),
+    /// 依赖声明非法
+    #[error("invalid dependency {id}: {reason}")]
+    InvalidDependency {
+        /// 插件 id
+        id: String,
+        /// 原因
+        reason: String,
+    },
 }
 
 #[cfg(test)]
@@ -1104,5 +1264,88 @@ mod tests {
                 .expect("valid")
                 .needs_approval()
         );
+    }
+
+    #[test]
+    fn requires_parses_both_written_forms() {
+        let mut value = minimal();
+        value["requires"] = json!([
+            "chat-bridge",
+            "audit-log@^2.1",
+            { "id": "metrics", "version": "~1.4", "optional": true },
+            { "id": "telemetry" }
+        ]);
+        let validated = Manifest::from_value(&value).expect("valid");
+        let requires = validated.requires;
+        assert_eq!(requires.len(), 4);
+        assert_eq!(requires[0].id.as_str(), "chat-bridge");
+        assert_eq!(requires[0].req.to_string(), "*");
+        assert!(!requires[0].optional);
+        assert_eq!(requires[1].id.as_str(), "audit-log");
+        assert_eq!(requires[1].req.to_string(), "^2.1.0");
+        assert_eq!(requires[2].req.to_string(), "~1.4.0");
+        assert!(requires[2].optional);
+        assert_eq!(requires[3].req.to_string(), "*");
+    }
+
+    #[test]
+    fn requires_is_optional_and_round_trips_without_duplicating_forms() {
+        let validated = Manifest::from_value(&minimal()).expect("valid");
+        assert!(validated.requires.is_empty());
+        let mut value = minimal();
+        value["requires"] = json!(["chat-bridge@^0.3"]);
+        let validated = Manifest::from_value(&value).expect("valid");
+        let text = serde_json::to_string(&validated.raw).expect("serialize");
+        assert!(!text.contains(r#"["chat-bridge"#), "{text}");
+        let reparsed: Manifest = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(reparsed.requires.len(), 1);
+        assert!(matches!(
+            reparsed.requires[0],
+            RequiresSpec::Detailed { .. }
+        ));
+        assert_eq!(
+            Manifest::from_value(&serde_json::to_value(&reparsed).expect("value"))
+                .expect("valid")
+                .requires
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn requires_rejects_bad_declarations() {
+        let cases = [
+            json!(["core"]),
+            json!(["demo"]),
+            json!(["chat-bridge", "chat-bridge@^1"]),
+            json!(["chat-bridge@^"]),
+            json!(["chat-bridge@not a version"]),
+            json!([{ "id": "chat-bridge", "bogus": true }]),
+        ];
+        for requires in cases {
+            let mut value = minimal();
+            value["requires"] = requires.clone();
+            let err = Manifest::from_value(&value).expect_err("should reject");
+            assert!(
+                matches!(
+                    err,
+                    ManifestError::InvalidDependency { .. } | ManifestError::InvalidField { .. }
+                ),
+                "{requires}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn requires_is_bounded() {
+        let ids: Vec<String> = (0..=MAX_DEPENDENCIES)
+            .map(|index| format!("dep-{index:02}"))
+            .collect();
+        let mut value = minimal();
+        value["requires"] = json!(ids);
+        assert!(matches!(
+            Manifest::from_value(&value),
+            Err(ManifestError::InvalidField { .. })
+        ));
     }
 }

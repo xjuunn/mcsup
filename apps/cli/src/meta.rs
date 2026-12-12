@@ -1289,6 +1289,22 @@ pub(crate) fn plugin_sha256_arg() -> &'static str {
 }
 
 #[must_use]
+pub(crate) fn plugin_dep_arg() -> &'static str {
+    t(
+        "为某个依赖指定来源，可重复：`<id>=<本地路径|URL|GitHub 链接>`（缺省按已安装版本、产物内 dependencies/<id>/ 解析）",
+        "source for one dependency, repeatable: `<id>=<local path|URL|GitHub link>` (default: an installed version, then the artifact's dependencies/<id>/)",
+    )
+}
+
+#[must_use]
+pub(crate) fn plugin_no_deps_arg() -> &'static str {
+    t(
+        "只装本插件，不自动安装依赖（仍校验已安装的依赖满足版本要求）",
+        "install only this plugin without auto-installing dependencies (still verifies installed ones satisfy the version requirements)",
+    )
+}
+
+#[must_use]
 pub(crate) fn plugin_to_arg() -> &'static str {
     t("目标版本", "target version")
 }

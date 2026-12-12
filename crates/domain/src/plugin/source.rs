@@ -34,6 +34,8 @@ const PREFIX_LOCAL: &str = "local:";
 const PREFIX_URL: &str = "url:";
 /// 记录文本前缀：GitHub 仓库归档
 const PREFIX_GITHUB: &str = "github:";
+/// 记录文本前缀：随父插件一起安装
+const PREFIX_BUNDLED: &str = "bundled:";
 /// 记录文本前缀：旧版 git 来源（仅用于识别并给出迁移提示）
 const PREFIX_LEGACY_GIT: &str = "git:";
 
@@ -63,6 +65,15 @@ pub enum PluginSource {
         repo: String,
         /// 分支 / tag / commit
         rev: Option<String>,
+    },
+    /// 随另一个插件一起安装：产物内 `dependencies/<id>`
+    ///
+    /// 这类来源不能独立重新下载，`plugin update <id>` 会提示更新父插件；
+    /// 记录成独立形态而不是伪造 `local:<临时目录>`，临时目录在安装结束后
+    /// 就不存在了，更新只会指向一个已删除的路径。
+    Bundled {
+        /// 直接包含该依赖的插件 id
+        parent: String,
     },
 }
 
@@ -115,6 +126,14 @@ impl PluginSource {
             }
             return Ok(Self::Url(url.to_owned()));
         }
+        if let Some(rest) = raw.strip_prefix(PREFIX_BUNDLED) {
+            if rest.is_empty() {
+                return Err(InvalidSource::new(raw, SourceReject::Empty));
+            }
+            return Ok(Self::Bundled {
+                parent: rest.to_owned(),
+            });
+        }
         if let Some(rest) = raw.strip_prefix(PREFIX_GITHUB) {
             return parse_github_record(raw, rest);
         }
@@ -129,7 +148,7 @@ impl PluginSource {
     pub fn rev(&self) -> Option<&str> {
         match self {
             Self::Github { rev, .. } => rev.as_deref(),
-            Self::Local(_) | Self::Url(_) => None,
+            Self::Local(_) | Self::Url(_) | Self::Bundled { .. } => None,
         }
     }
 
@@ -140,7 +159,7 @@ impl PluginSource {
             Self::Github { owner, repo, .. } => {
                 Some(format!("https://{HOST_GITHUB}/{owner}/{repo}"))
             }
-            Self::Local(_) | Self::Url(_) => None,
+            Self::Local(_) | Self::Url(_) | Self::Bundled { .. } => None,
         }
     }
 }
@@ -155,6 +174,7 @@ impl fmt::Display for PluginSource {
                 Some(rev) => write!(f, "{PREFIX_GITHUB}{owner}/{repo}@{rev}"),
                 None => write!(f, "{PREFIX_GITHUB}{owner}/{repo}"),
             },
+            Self::Bundled { parent } => write!(f, "{PREFIX_BUNDLED}{parent}"),
         }
     }
 }
@@ -530,6 +550,9 @@ mod tests {
             github("o", "r", None),
             github("o", "r", Some("dist")),
             github("o", "r", Some("7fd1a60b01f91b314f59955a4e4d4e80d8edf11d")),
+            PluginSource::Bundled {
+                parent: "demo-tools".to_owned(),
+            },
         ] {
             let text = source.to_string();
             assert_eq!(

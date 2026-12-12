@@ -879,14 +879,50 @@ impl PluginService {
         let source = Arc::clone(source);
         self.sweep_stale_temp_dirs();
         let temp = self.temp_dir("fetch")?;
+        let fetched = source.fetch(origin, temp.path())?;
+        let artifact = if let Some(verifier) = &self.verifier {
+            verifier.verify(&fetched, expected_sha256)?
+        } else {
+            check_source_checksum(expected_sha256, &fetched.sha256)?;
+            fetched
+        };
         self.install_into(
             origin,
-            expected_sha256,
-            &source,
-            temp.path(),
+            FetchedPluginArtifact {
+                artifact,
+                _temp: temp,
+            },
             prune,
             expected_id,
+            None,
         )
+    }
+
+    /// 安装一份已拉取的产物
+    ///
+    /// 依赖编排先 `fetch_artifact` 读出依赖声明，再按拓扑顺序安装；走这里可以
+    /// 复用同一份解包目录，URL / GitHub 来源不会被下载两次。`fetched` 的临时
+    /// 目录在本次调用结束前一直有效。
+    ///
+    /// `record_source` 覆盖写入记录的来源文本：随父插件安装的依赖要记成
+    /// `bundled:<parent>`，而不是解包用的临时目录（那个目录装完就没了）。
+    ///
+    /// # Errors
+    ///
+    /// 摘要不符、manifest / descriptor 非法、同版本已存在或 id 冲突时返回
+    /// [`PluginError`]
+    pub fn install_fetched(
+        &self,
+        origin: &ArtifactOrigin,
+        expected_sha256: Option<&Checksum>,
+        fetched: FetchedPluginArtifact,
+        prune: bool,
+        record_source: Option<String>,
+    ) -> Result<InstallOutcome, PluginError> {
+        // `fetch_artifact` 已重算过解包目录摘要；这里只补用户显式给的 `--sha256`
+        // 比对，避免把同一份产物再校验一次却又不比用户期望值。
+        check_source_checksum(expected_sha256, &fetched.artifact.sha256)?;
+        self.install_into(origin, fetched, prune, None, record_source)
     }
 
     /// 拉取并校验产物，但不安装
@@ -925,19 +961,12 @@ impl PluginService {
     fn install_into(
         &self,
         origin: &ArtifactOrigin,
-        expected_sha256: Option<&Checksum>,
-        source: &Arc<dyn ArtifactSource>,
-        temp: &Path,
+        fetched: FetchedPluginArtifact,
         prune: bool,
         expected_id: Option<&PluginId>,
+        record_source: Option<String>,
     ) -> Result<InstallOutcome, PluginError> {
-        let fetched = source.fetch(origin, temp)?;
-        let artifact = if let Some(verifier) = &self.verifier {
-            verifier.verify(&fetched, expected_sha256)?
-        } else {
-            check_source_checksum(expected_sha256, &fetched.sha256)?;
-            fetched
-        };
+        let FetchedPluginArtifact { artifact, _temp } = fetched;
         let manifest = Manifest::from_json(
             &serde_json::to_vec(&artifact.manifest)
                 .map_err(|err| PluginError::Usage(format!("serialize manifest: {err}")))?,
@@ -1032,7 +1061,7 @@ impl PluginService {
             self.recover_aborted_install(&id, &target, was_running);
             return Err(PluginError::Fs(FsError::io(&artifact.root, err)));
         }
-        let _ = std::fs::remove_dir_all(temp);
+        // 解包目录的其余残留（压缩包、外层空目录）由 `_temp` 的 `Drop` 收尾。
 
         // 升级：只保留新版本仍声明、且此前已确认的能力；低风险照常自动通过。
         let mut approved: BTreeSet<Capability> = manifest
@@ -1082,9 +1111,8 @@ impl PluginService {
             last_state: state_after_install(enabled, !pending.is_empty()),
             last_error: None,
             previous_version: previous.as_ref().map(|record| record.version.clone()),
-            source: artifact
-                .resolved_source
-                .clone()
+            source: record_source
+                .or_else(|| artifact.resolved_source.clone())
                 .or_else(|| Some(origin_text(origin))),
             sha256: Some(artifact.sha256),
             blocked: previous.as_ref().is_some_and(|old| old.blocked),
@@ -2987,7 +3015,7 @@ mod tests {
         ] {
             let text = origin_text(&origin);
             let parsed = PluginSource::parse_record(&text).expect(&text);
-            assert_eq!(ArtifactOrigin::from(parsed), origin, "{text}");
+            assert_eq!(parsed, PluginSource::from(&origin), "{text}");
         }
     }
 

@@ -15,6 +15,10 @@ use crate::progress::TaskSpinner;
 use anyhow::{Context, Result, anyhow};
 use mcsup::domain::plugin::PluginId;
 use mcsup::domain::plugin::capability::Capability;
+use mcsup::domain::plugin::contract::ContractId;
+use mcsup::domain::plugin::dependency::{
+    self, Dependency, GraphNode, PlanStep, ResolveError, StepAction, Version,
+};
 use mcsup::domain::plugin::descriptor::Descriptor;
 use mcsup::domain::plugin::descriptor::{
     ChoicesSource, ResolvedSetupDescription, ResolvedSetupField, SetupDescriptionStyle, SetupKind,
@@ -25,9 +29,9 @@ use mcsup::domain::plugin::source::PluginSource;
 use mcsup::domain::server::artifact::{Checksum, ChecksumAlgorithm};
 use mcsup::port::plugin::ArtifactVerifier as _;
 use mcsup::port::plugin::{ArtifactOrigin, PluginRecord, SecretProtection, StreamSink};
-use mcsup::service::{PluginService, RemoveData};
+use mcsup::service::{FetchedPluginArtifact, PluginService, RemoveData};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,10 +46,12 @@ pub(crate) fn run(action: PluginAction, printer: Printer) -> Result<()> {
             url,
             reference,
             sha256,
+            dep,
+            no_deps,
             yes,
             no_setup,
         } => install(
-            source, from, url, reference, sha256, yes, !no_setup, printer,
+            source, from, url, reference, sha256, &dep, no_deps, yes, !no_setup, printer,
         ),
         PluginAction::Update {
             id,
@@ -1437,54 +1443,222 @@ fn install(
     url: Option<String>,
     reference: Option<String>,
     sha256: Option<String>,
+    dep: &[String],
+    no_deps: bool,
     yes: bool,
     setup: bool,
     printer: Printer,
 ) -> Result<()> {
     let origin = resolve_origin(source, from, url, reference)?;
     let expected = sha256.map(|hex| Checksum::new(ChecksumAlgorithm::Sha256, hex));
+    let overrides = parse_dep_overrides(dep)?;
     let (service, bound) = open_bound()?;
-    // 安装前确认（docs §15.5）：`--yes` 或非交互模式直接执行。待确认能力
-    // 在安装后展示，grant 仍需显式确认，这里只确认「装」这个动作本身。
-    if printer.is_human() && !yes {
-        let origin_text = describe_origin(&origin);
-        let confirmed = crate::prompts::confirm_or_yes(
-            printer,
-            &crate::i18n::pick(
-                printer.lang(),
-                format!("确认安装插件（来源：{origin_text}）？"),
-                format!("install plugin from {origin_text}?"),
-            ),
-            false,
-        )?;
-        if !confirmed {
-            return Ok(());
-        }
+
+    let (root_id, mut discovery, steps) =
+        discover_and_plan(&service, &origin, overrides, no_deps, printer)?;
+
+    if printer.is_human() {
+        print_install_plan(printer, &origin, &steps);
     }
+    if !confirm_install(printer, &steps, yes)? {
+        return Ok(());
+    }
+
+    // 取消时要能回到安装前：先缓存整份记录列表，回退时按 id 取旧记录。
+    let before = service.list().map_err(anyhow::Error::from)?;
+    let installed = install_plan(
+        &service,
+        &bound,
+        &mut discovery,
+        &steps,
+        &root_id,
+        expected.as_ref(),
+        setup,
+        &before,
+        printer,
+    )?;
+    print_install_result(printer, &installed, &root_id)
+}
+
+/// 依赖发现必须在确认之前完成：只有先下载并读出每个产物的 `requires`，才
+/// 知道这次要装哪些插件，用户也才能对整张计划做一次确认。
+fn discover_and_plan<'a>(
+    service: &'a PluginService,
+    origin: &ArtifactOrigin,
+    overrides: BTreeMap<PluginId, ArtifactOrigin>,
+    no_deps: bool,
+    printer: Printer,
+) -> Result<(PluginId, DependencyDiscovery<'a>, Vec<PlanStep>)> {
     let spinner = TaskSpinner::new(
-        crate::i18n::pick(printer.lang(), "正在安装插件…", "installing plugin…"),
+        crate::i18n::pick(
+            printer.lang(),
+            "正在解析插件依赖…",
+            "resolving plugin dependencies…",
+        ),
         printer.is_human(),
     );
-    // 取消时要能回到安装前：安装前 id 未知，先缓存整份记录列表，装完按 id 取。
-    let before = service.list().map_err(anyhow::Error::from)?;
-    let outcome = service
-        .install(&origin, expected.as_ref(), false)
-        .map_err(anyhow::Error::from);
+    let mut discovery = DependencyDiscovery::new(service, overrides, !no_deps);
+    let discovered = discovery.discover(origin);
     spinner.finish();
-    let outcome = outcome?;
+    let root_id = discovered?;
+    for id in discovery.overrides.keys() {
+        if !discovery.nodes.contains_key(id) {
+            printer.print_warning(&crate::i18n::pick(
+                printer.lang(),
+                format!("`--dep {id}` 没有被任何依赖引用，已忽略"),
+                format!("`--dep {id}` is not referenced by any dependency and was ignored"),
+            ));
+        }
+    }
+    let nodes = discovery
+        .nodes
+        .values()
+        .map(|entry| entry.node.clone())
+        .collect::<Vec<_>>();
+    let steps = dependency::plan(&root_id, &nodes).map_err(|err| resolve_error(&err))?;
+    Ok((root_id, discovery, steps))
+}
+
+/// 安装前确认（docs §15.5）：`--yes` 或非交互模式直接执行。待确认能力在安装
+/// 后展示，grant 仍需显式确认，这里只确认「装这些插件」本身。
+fn confirm_install(printer: Printer, steps: &[PlanStep], yes: bool) -> Result<bool> {
+    if !printer.is_human() || yes {
+        return Ok(true);
+    }
+    let to_install = steps
+        .iter()
+        .filter(|step| step.action == StepAction::Install)
+        .count();
+    crate::prompts::confirm_or_yes(
+        printer,
+        &crate::i18n::pick(
+            printer.lang(),
+            format!("确认安装以上 {to_install} 个插件？"),
+            format!("install the {to_install} plugin(s) above?"),
+        ),
+        false,
+    )
+}
+
+/// 按计划顺序安装：依赖在前、根在后；取消时按相反顺序回退本次装上的全部插件
+#[allow(clippy::too_many_arguments)] // 计划、来源与安装选项各司其职，收结构体只多一层包装
+fn install_plan(
+    service: &PluginService,
+    bound: &BoundPlugins,
+    discovery: &mut DependencyDiscovery<'_>,
+    steps: &[PlanStep],
+    root_id: &PluginId,
+    expected: Option<&Checksum>,
+    setup: bool,
+    before: &[PluginRecord],
+    printer: Printer,
+) -> Result<Vec<StepOutcome>> {
+    let mut installed: Vec<StepOutcome> = Vec::new();
+    for step in steps {
+        if step.action == StepAction::Reuse {
+            continue;
+        }
+        match install_one_step(
+            service, bound, discovery, step, root_id, expected, setup, before, printer,
+        )? {
+            StepResult::Done(outcome) => installed.push(outcome),
+            StepResult::Cancelled(outcome) => {
+                installed.push(outcome);
+                rollback_installed(service, &installed)?;
+                return Err(AppDiagnostic::cancelled().into());
+            }
+        }
+    }
+    Ok(installed)
+}
+
+/// 安装计划中的一步：取已发现的产物落盘，再走授权、向导与启动
+#[allow(clippy::too_many_arguments)] // 同上：一步所需的数据都在计划与上下文中
+fn install_one_step(
+    service: &PluginService,
+    bound: &BoundPlugins,
+    discovery: &mut DependencyDiscovery<'_>,
+    step: &PlanStep,
+    root_id: &PluginId,
+    expected: Option<&Checksum>,
+    setup: bool,
+    before: &[PluginRecord],
+    printer: Printer,
+) -> Result<StepResult> {
+    let Some(entry) = discovery.nodes.get_mut(&step.id) else {
+        return Err(
+            AppDiagnostic::failure(format!("依赖发现缺少插件 {} 的节点", step.id), None).into(),
+        );
+    };
+    let Some(fetched) = entry.fetched.take() else {
+        return Err(AppDiagnostic::failure(
+            format!("插件 {} 的产物已被消费，无法重复安装", step.id),
+            None,
+        )
+        .into());
+    };
+    let Some(step_origin) = entry.origin.clone() else {
+        return Err(AppDiagnostic::failure(format!("插件 {} 缺少来源", step.id), None).into());
+    };
+    let record_source = entry
+        .bundled_parent
+        .as_ref()
+        .map(|parent| format!("bundled:{parent}"));
+    let expected_sha = (step.id == *root_id).then_some(expected).flatten();
+    let spinner = TaskSpinner::new(
+        crate::i18n::pick(
+            printer.lang(),
+            format!("正在安装 {}…", step.id),
+            format!("installing {}…", step.id),
+        ),
+        printer.is_human(),
+    );
+    let outcome =
+        service.install_fetched(&step_origin, expected_sha, fetched, false, record_source);
+    spinner.finish();
+    let outcome = outcome.map_err(anyhow::Error::from)?;
     let was_running = outcome.was_running;
-    let previous = before.into_iter().find(|item| item.id == outcome.record.id);
+    let previous = before
+        .iter()
+        .find(|item| item.id == outcome.record.id)
+        .cloned();
     let record = outcome.record;
     let pending = outcome.pending.iter().copied().collect::<Vec<_>>();
+    finish_step(
+        service,
+        bound,
+        record,
+        previous,
+        was_running,
+        &pending,
+        setup,
+        printer,
+    )
+}
 
-    let configured = approve_and_configure(&service, &record.id, &pending, setup, true, printer);
+/// 记录写入后的一步：授权、向导、启动；向导被 Esc / Ctrl+C 取消时返回 `Cancelled`
+#[allow(clippy::too_many_arguments)] // 一步的上下文就是这几个字段，拆结构体反而更绕
+fn finish_step(
+    service: &PluginService,
+    bound: &BoundPlugins,
+    record: PluginRecord,
+    previous: Option<PluginRecord>,
+    was_running: bool,
+    pending: &[Capability],
+    setup: bool,
+    printer: Printer,
+) -> Result<StepResult> {
+    let configured = approve_and_configure(service, &record.id, pending, setup, true, printer);
     let (granted, remaining, report) = match configured {
         Ok(value) => value,
         Err(err) => {
-            // 向导被 Esc / Ctrl+C 取消等价于「没安装」：回退记录与产物后再静默退出。
+            // 向导被 Esc / Ctrl+C 取消等价于「没装过」：交给上层按相反顺序回退。
             if crate::prompts::is_cancelled(&err) {
-                service.revert_install(&record.id, previous.as_ref(), was_running)?;
-                return Err(AppDiagnostic::cancelled().into());
+                return Ok(StepResult::Cancelled(StepOutcome::aborted(
+                    record,
+                    previous,
+                    was_running,
+                )));
             }
             return Err(err);
         }
@@ -1493,8 +1667,8 @@ fn install(
     // 「装完不启动」行为。必填配置仍缺失时也不启动，避免带着坏配置反复崩溃。
     let started = if should_start(&report, &remaining) {
         start_if_ready(
-            &bound,
-            &service,
+            bound,
+            service,
             &record.id,
             &remaining,
             printer,
@@ -1508,33 +1682,441 @@ fn install(
         false
     };
     print_missing(printer, &record.id, &report.missing);
+    Ok(StepResult::Done(StepOutcome {
+        record,
+        previous,
+        was_running,
+        granted,
+        remaining,
+        report,
+        started,
+    }))
+}
 
+/// 输出安装结果：根插件与本次装上的依赖
+fn print_install_result(
+    printer: Printer,
+    installed: &[StepOutcome],
+    root_id: &PluginId,
+) -> Result<()> {
+    let Some(root) = installed.iter().find(|step| &step.record.id == root_id) else {
+        return Err(AppDiagnostic::failure(
+            crate::i18n::pick(
+                printer.lang(),
+                format!("安装结束但没有找到插件 {root_id} 的记录"),
+                format!("install finished but no record for plugin {root_id}"),
+            ),
+            None,
+        )
+        .into());
+    };
+    let dependencies = installed
+        .iter()
+        .filter(|step| &step.record.id != root_id)
+        .map(|step| {
+            json!({
+                "id": step.record.id.to_string(),
+                "version": step.record.version,
+                "started": step.started,
+            })
+        })
+        .collect::<Vec<_>>();
     printer.print_outcome(
         &crate::i18n::pick(
             printer.lang(),
             format!(
-                "已安装{} {} {}",
-                if started { "并启动" } else { "" },
-                record.id,
-                record.version
+                "已安装{} {} {}{}",
+                if root.started { "并启动" } else { "" },
+                root.record.id,
+                root.record.version,
+                if dependencies.is_empty() {
+                    String::new()
+                } else {
+                    format!("，并安装 {} 个依赖", dependencies.len())
+                }
             ),
             format!(
-                "installed{} {} {}",
-                if started { " and started" } else { "" },
-                record.id,
-                record.version
+                "installed{} {} {}{}",
+                if root.started { " and started" } else { "" },
+                root.record.id,
+                root.record.version,
+                if dependencies.is_empty() {
+                    String::new()
+                } else if dependencies.len() == 1 {
+                    " with 1 dependency".to_owned()
+                } else {
+                    format!(" with {} dependencies", dependencies.len())
+                }
             ),
         ),
         &json!({
-            "id": record.id.to_string(),
-            "version": record.version,
-            "granted": granted.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            "pending": remaining.iter().map(ToString::to_string).collect::<Vec<_>>(),
-            "configured": report.configured,
-            "missing": report.missing,
-            "started": started,
+            "id": root.record.id.to_string(),
+            "version": root.record.version,
+            "granted": root.granted.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "pending": root.remaining.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            "configured": root.report.configured,
+            "missing": root.report.missing,
+            "started": root.started,
+            "dependencies": dependencies,
         }),
     )
+}
+
+/// 单步安装的结果：正常完成，或向导取消（需回退）
+enum StepResult {
+    Done(StepOutcome),
+    Cancelled(StepOutcome),
+}
+
+/// 本次安装中成功写入记录的一步，用于取消回退与最终输出
+struct StepOutcome {
+    record: PluginRecord,
+    previous: Option<PluginRecord>,
+    was_running: bool,
+    granted: Vec<Capability>,
+    remaining: Vec<Capability>,
+    report: SetupReport,
+    started: bool,
+}
+
+impl StepOutcome {
+    fn aborted(record: PluginRecord, previous: Option<PluginRecord>, was_running: bool) -> Self {
+        Self {
+            record,
+            previous,
+            was_running,
+            granted: Vec::new(),
+            remaining: Vec::new(),
+            report: SetupReport::default(),
+            started: false,
+        }
+    }
+}
+
+/// 按相反顺序回退本次安装：后装的先删，已安装的恢复旧记录
+fn rollback_installed(service: &PluginService, installed: &[StepOutcome]) -> Result<()> {
+    for step in installed.iter().rev() {
+        service.revert_install(&step.record.id, step.previous.as_ref(), step.was_running)?;
+    }
+    Ok(())
+}
+
+/// 解析可重复的 `--dep <id>=<source>`，同 id 重复指定视为用法错误
+fn parse_dep_overrides(dep: &[String]) -> Result<BTreeMap<PluginId, ArtifactOrigin>> {
+    let mut overrides = BTreeMap::new();
+    for raw in dep {
+        let Some((id, source)) = raw.split_once('=') else {
+            return Err(
+                AppDiagnostic::usage(format!("--dep 需要 `id=source` 形式：{raw}"), None).into(),
+            );
+        };
+        let id = PluginId::parse(id.trim()).map_err(|err| {
+            AppDiagnostic::usage(
+                format!("--dep 里的插件 id 非法：{}（{err}）", id.trim()),
+                None,
+            )
+        })?;
+        if overrides.contains_key(&id) {
+            return Err(AppDiagnostic::usage(format!("--dep 重复指定了插件 {id}"), None).into());
+        }
+        let origin = resolve_origin(Some(source.trim().to_owned()), None, None, None)?;
+        overrides.insert(id, origin);
+    }
+    Ok(overrides)
+}
+
+/// 发现阶段收集的一个依赖节点
+struct DiscoveredNode {
+    node: GraphNode,
+    origin: Option<ArtifactOrigin>,
+    fetched: Option<FetchedPluginArtifact>,
+    bundled_parent: Option<PluginId>,
+}
+
+/// 待处理的发现任务
+enum PendingDiscovery {
+    /// 拉取一个来源并读取它的 `requires`
+    Fetch {
+        origin: ArtifactOrigin,
+        bundled_parent: Option<PluginId>,
+        /// 该来源是专门为某个依赖取的，产物 id 必须与它一致
+        expected: Option<PluginId>,
+    },
+    /// 已安装插件：读记录与已装 manifest，作为「复用」节点
+    Installed(PluginId),
+}
+
+/// 依赖发现：把根产物、已安装记录、产物内 `dependencies/` 与 `--dep` 覆盖
+/// 汇成一张依赖图。顺序、缺失与冲突判定交给 [`dependency::plan`]。
+struct DependencyDiscovery<'a> {
+    service: &'a PluginService,
+    overrides: BTreeMap<PluginId, ArtifactOrigin>,
+    auto: bool,
+    nodes: BTreeMap<PluginId, DiscoveredNode>,
+}
+
+impl<'a> DependencyDiscovery<'a> {
+    fn new(
+        service: &'a PluginService,
+        overrides: BTreeMap<PluginId, ArtifactOrigin>,
+        auto: bool,
+    ) -> Self {
+        Self {
+            service,
+            overrides,
+            auto,
+            nodes: BTreeMap::new(),
+        }
+    }
+
+    /// 从根来源开始发现整张依赖图，返回根插件 id
+    fn discover(&mut self, root: &ArtifactOrigin) -> Result<PluginId> {
+        let mut queue: VecDeque<PendingDiscovery> = VecDeque::new();
+        queue.push_back(PendingDiscovery::Fetch {
+            origin: root.clone(),
+            bundled_parent: None,
+            expected: None,
+        });
+        let mut seen_origins: BTreeSet<String> = BTreeSet::new();
+        let mut root_id: Option<PluginId> = None;
+        while let Some(pending) = queue.pop_front() {
+            match pending {
+                PendingDiscovery::Fetch {
+                    origin,
+                    bundled_parent,
+                    expected,
+                } => {
+                    if !seen_origins.insert(origin.record_text()) {
+                        continue;
+                    }
+                    let id = self.fetch_node(&origin, bundled_parent, expected, &mut queue)?;
+                    if root_id.is_none() {
+                        root_id = Some(id);
+                    }
+                }
+                PendingDiscovery::Installed(id) => {
+                    self.installed_node(&id, &mut queue)?;
+                }
+            }
+        }
+        root_id.ok_or_else(|| AppDiagnostic::failure("依赖发现没有解析出根插件", None).into())
+    }
+
+    fn fetch_node(
+        &mut self,
+        origin: &ArtifactOrigin,
+        bundled_parent: Option<PluginId>,
+        expected: Option<PluginId>,
+        queue: &mut VecDeque<PendingDiscovery>,
+    ) -> Result<PluginId> {
+        let fetched = self
+            .service
+            .fetch_artifact(origin)
+            .map_err(anyhow::Error::from)?;
+        let validated = Manifest::from_json(
+            &serde_json::to_vec(&fetched.artifact.manifest)
+                .map_err(|err| anyhow!("serialize manifest: {err}"))?,
+        )
+        .map_err(|err| AppDiagnostic::failure(format!("manifest 非法: {err}"), None))?;
+        let id = validated.id.clone();
+        if let Some(expected) = expected
+            && expected != id
+        {
+            return Err(AppDiagnostic::usage(
+                format!(
+                    "依赖 {expected} 的来源里装的是插件 {id}；`--dep {expected}=<来源>` 指错了包"
+                ),
+                None,
+            )
+            .into());
+        }
+        if self.nodes.contains_key(&id) {
+            return Ok(id);
+        }
+        let version = Version::parse(&validated.raw.version).map_err(|err| {
+            AppDiagnostic::failure(
+                format!("版本非法（{}）：{err}", validated.raw.version),
+                None,
+            )
+        })?;
+        let deps = validated.requires;
+        let root = fetched.artifact.root.clone();
+        self.nodes.insert(
+            id.clone(),
+            DiscoveredNode {
+                node: GraphNode {
+                    id: id.clone(),
+                    version,
+                    deps: deps.clone(),
+                    installed: false,
+                },
+                origin: Some(origin.clone()),
+                fetched: Some(fetched),
+                bundled_parent,
+            },
+        );
+        for dep in &deps {
+            self.enqueue_dep(dep, &id, Some(&root), queue);
+        }
+        Ok(id)
+    }
+
+    fn installed_node(
+        &mut self,
+        id: &PluginId,
+        queue: &mut VecDeque<PendingDiscovery>,
+    ) -> Result<()> {
+        if self.nodes.contains_key(id) {
+            return Ok(());
+        }
+        let Ok(record) = self.service.record(id) else {
+            return Ok(());
+        };
+        let version = Version::parse(&record.version).map_err(|err| {
+            AppDiagnostic::failure(
+                format!("已安装插件 {id} 的版本非法（{}）：{err}", record.version),
+                None,
+            )
+        })?;
+        let deps = record
+            .manifest
+            .clone()
+            .validate()
+            .map(|validated| validated.requires)
+            .unwrap_or_default();
+        let root = record.artifact_dir.clone();
+        self.nodes.insert(
+            id.clone(),
+            DiscoveredNode {
+                node: GraphNode {
+                    id: id.clone(),
+                    version,
+                    deps: deps.clone(),
+                    installed: true,
+                },
+                origin: None,
+                fetched: None,
+                bundled_parent: None,
+            },
+        );
+        for dep in &deps {
+            self.enqueue_dep(dep, id, Some(&root), queue);
+        }
+        Ok(())
+    }
+
+    /// 为一个依赖决定来源：显式覆盖 → 已安装且满足 → 产物内 `dependencies/`
+    /// → 已安装但不满足（交给 `plan` 报冲突）
+    ///
+    /// 都不命中时什么都不做：必需依赖由 [`dependency::plan`] 报缺失，可选
+    /// 依赖直接跳过。`--no-deps` 只保留「已安装」这一路，仍会校验版本。
+    fn enqueue_dep(
+        &mut self,
+        dep: &Dependency,
+        parent: &PluginId,
+        parent_root: Option<&Path>,
+        queue: &mut VecDeque<PendingDiscovery>,
+    ) {
+        if self.nodes.contains_key(&dep.id) {
+            return;
+        }
+        if self.auto
+            && let Some(origin) = self.overrides.get(&dep.id)
+        {
+            queue.push_back(PendingDiscovery::Fetch {
+                origin: origin.clone(),
+                bundled_parent: None,
+                expected: Some(dep.id.clone()),
+            });
+            return;
+        }
+        let installed = self.service.record(&dep.id).ok();
+        let satisfied = installed.as_ref().is_some_and(|record| {
+            Version::parse(&record.version).is_ok_and(|version| dep.satisfied_by(&version))
+        });
+        if satisfied {
+            queue.push_back(PendingDiscovery::Installed(dep.id.clone()));
+            return;
+        }
+        if self.auto
+            && let Some(root) = parent_root
+        {
+            let candidate = root.join("dependencies").join(dep.id.as_str());
+            if candidate.is_dir() {
+                queue.push_back(PendingDiscovery::Fetch {
+                    origin: ArtifactOrigin::Local(candidate),
+                    bundled_parent: Some(parent.clone()),
+                    expected: Some(dep.id.clone()),
+                });
+                return;
+            }
+        }
+        if installed.is_some() {
+            // 已安装但不满足要求：插入节点让 `plan` 报版本冲突，而不是当成缺失。
+            queue.push_back(PendingDiscovery::Installed(dep.id.clone()));
+        }
+    }
+}
+
+/// 把依赖图错误翻译成可操作的用法提示
+fn resolve_error(err: &ResolveError) -> anyhow::Error {
+    let message = match err {
+        ResolveError::Missing { id, required_by } => format!(
+            "插件 {required_by} 依赖 {id}，但找不到可安装的来源；\
+             用 `--dep {id}=<来源>` 指定，或把 {id} 放进产物的 dependencies/{id}/"
+        ),
+        ResolveError::VersionConflict {
+            id,
+            required_by,
+            req,
+            available,
+        } => format!(
+            "插件 {required_by} 需要 {id} {req}，但可用的是 {available}；\
+             用 `--dep {id}=<来源>` 指定满足要求的版本"
+        ),
+        ResolveError::Cycle { ids } => format!(
+            "依赖成环：{}",
+            ids.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" -> ")
+        ),
+        ResolveError::Duplicate { id } => format!("依赖图里 {id} 出现了多次"),
+        other => other.to_string(),
+    };
+    AppDiagnostic::usage(message, None).into()
+}
+
+/// 安装计划表格：依赖在前，已安装的标为复用
+fn print_install_plan(printer: Printer, origin: &ArtifactOrigin, steps: &[PlanStep]) {
+    if !printer.is_human() {
+        return;
+    }
+    let lang = printer.lang();
+    printer.print_section(&crate::i18n::pick(
+        lang,
+        format!("来源：{}", describe_origin(origin)),
+        format!("source: {}", describe_origin(origin)),
+    ));
+    let mut table = compact_table();
+    table.set_header([
+        crate::i18n::pick(lang, "动作", "action"),
+        crate::i18n::pick(lang, "插件", "plugin"),
+        crate::i18n::pick(lang, "版本", "version"),
+    ]);
+    for step in steps {
+        let action = match step.action {
+            StepAction::Install => crate::i18n::pick(lang, "安装", "install"),
+            StepAction::Reuse => crate::i18n::pick(lang, "复用", "reuse"),
+        };
+        table.add_row([action, step.id.to_string(), step.version.to_string()]);
+    }
+    printer.print_section(&crate::i18n::pick(
+        lang,
+        "安装计划（依赖在前）",
+        "install plan (dependencies first)",
+    ));
+    printer.print_table(&table);
 }
 
 fn resolve_origin(
@@ -1603,6 +2185,13 @@ fn origin_of(source: PluginSource) -> Result<ArtifactOrigin> {
         PluginSource::Local(path) => ArtifactOrigin::Local(absolute_local(PathBuf::from(path))?),
         PluginSource::Url(url) => ArtifactOrigin::Url(url),
         PluginSource::Github { owner, repo, rev } => ArtifactOrigin::Github { owner, repo, rev },
+        PluginSource::Bundled { parent } => {
+            return Err(AppDiagnostic::usage(
+                format!("`bundled:{parent}` 随父插件安装，不能单独安装；直接安装 {parent}"),
+                None,
+            )
+            .into());
+        }
     })
 }
 
@@ -1860,6 +2449,7 @@ fn origin_from_source(source: Option<&str>) -> Option<ArtifactOrigin> {
         PluginSource::Local(path) => ArtifactOrigin::Local(PathBuf::from(path)),
         PluginSource::Url(url) => ArtifactOrigin::Url(url),
         PluginSource::Github { owner, repo, rev } => ArtifactOrigin::Github { owner, repo, rev },
+        PluginSource::Bundled { .. } => return None,
     })
 }
 
@@ -1874,6 +2464,16 @@ fn upgrade_from_source(
         // 记录里存的来源读不出来时，把原因带出去：旧版 `git:` 来源需要
         // 用户换 GitHub 链接重装，只说「没有来源」会让他无从下手。
         let detail = match record.source.as_deref().map(PluginSource::parse_record) {
+            Some(Ok(PluginSource::Bundled { parent })) => {
+                return Err(AppDiagnostic::usage(
+                    format!(
+                        "插件 {id} 随插件 {parent} 一起安装，不能单独升级；\
+                         用 `mcsup plugin update {parent}` 升级它"
+                    ),
+                    None,
+                )
+                .into());
+            }
             Some(Err(err)) => format!("：{err}"),
             _ => String::new(),
         };
@@ -2916,6 +3516,8 @@ fn rollback(id: &str, printer: Printer) -> Result<()> {
 fn scan_record(
     service: &PluginService,
     record: &PluginRecord,
+    provided: &BTreeSet<ContractId>,
+    installed: &BTreeMap<PluginId, Version>,
     revocation_unavailable: bool,
 ) -> Vec<Value> {
     let id = record.id.to_string();
@@ -2931,15 +3533,22 @@ fn scan_record(
         return vec![message];
     }
     let mut findings = Vec::new();
-    if let Err(err) = std::fs::read(artifact.join("manifest.json"))
+    match std::fs::read(artifact.join("manifest.json"))
         .map_err(anyhow::Error::from)
         .and_then(|bytes| Manifest::from_json(&bytes).map_err(|err| anyhow!("{err}")))
     {
-        findings.push(json!({
+        Ok(manifest) => findings.extend(dependency_findings(
+            &id,
+            &manifest.requires,
+            &manifest.consumes,
+            provided,
+            installed,
+        )),
+        Err(err) => findings.push(json!({
             "level": "error",
             "id": id,
             "message": format!("manifest 非法: {err}"),
-        }));
+        })),
     }
     if let Err(err) = std::fs::read(artifact.join("descriptor.json"))
         .map_err(anyhow::Error::from)
@@ -2959,6 +3568,65 @@ fn scan_record(
         }));
     }
     findings
+}
+
+/// 检查安装期依赖与跨插件契约
+///
+/// `requires` 是安装期依赖：缺失或版本不符都属于装错了，报 `error`。
+/// `consumes` 是运行期契约：没有已启用插件提供时插件无法工作，报 `warning`
+/// （提供方可能只是暂时停用）。
+fn dependency_findings(
+    id: &str,
+    requires: &[Dependency],
+    consumes: &BTreeSet<ContractId>,
+    provided: &BTreeSet<ContractId>,
+    installed: &BTreeMap<PluginId, Version>,
+) -> Vec<Value> {
+    let mut findings = Vec::new();
+    for issue in dependency::unsatisfied(requires, installed) {
+        let message = match issue {
+            dependency::Unsatisfied::Missing { id: dep, req } => {
+                format!("缺少必需依赖 {dep}（{req}）")
+            }
+            dependency::Unsatisfied::VersionMismatch {
+                id: dep,
+                req,
+                installed,
+            } => format!("依赖 {dep} 需要 {req}，已安装 {installed}"),
+            other => other.to_string(),
+        };
+        findings.push(json!({ "level": "error", "id": id, "message": message }));
+    }
+    for contract in consumes.difference(provided) {
+        findings.push(json!({
+            "level": "warning",
+            "id": id,
+            "message": format!("没有已启用的插件提供契约 {contract}"),
+        }));
+    }
+    findings
+}
+
+/// 已安装插件的版本表；版本读不懂的记录跳过（其产物扫描会另行报错）
+fn installed_versions(records: &[PluginRecord]) -> BTreeMap<PluginId, Version> {
+    records
+        .iter()
+        .filter_map(|record| {
+            Version::parse(&record.version)
+                .ok()
+                .map(|version| (record.id.clone(), version))
+        })
+        .collect()
+}
+
+/// 所有已启用插件提供的契约
+fn provided_contracts(records: &[PluginRecord]) -> BTreeSet<ContractId> {
+    records
+        .iter()
+        .filter(|record| record.enabled)
+        .flat_map(|record| record.manifest.provides.iter())
+        .filter_map(|raw| ContractId::parse(raw).ok())
+        .collect()
 }
 
 /// 机器密钥不可用时密钥只能靠 0600 文件权限保护。这是安全降级，必须让用户
@@ -2997,8 +3665,16 @@ fn doctor(printer: Printer, json: bool) -> Result<()> {
     if let Some(finding) = secret_protection_finding(protection) {
         findings.push(finding);
     }
+    let provided = provided_contracts(&records);
+    let installed = installed_versions(&records);
     for record in &records {
-        findings.extend(scan_record(&service, record, revocation_error.is_some()));
+        findings.extend(scan_record(
+            &service,
+            record,
+            &provided,
+            &installed,
+            revocation_error.is_some(),
+        ));
     }
     let host = plugin_host::available();
     if !host {
@@ -3474,5 +4150,62 @@ mod tests {
 
         let base = std::env::temp_dir();
         assert_eq!(absolute_local(base.clone()).expect("absolute"), base);
+    }
+
+    /// `--dep id=source` 解析成覆盖表；坏形状、重复 id、非法 id 都是用法错误
+    #[test]
+    fn dep_overrides_parse_and_reject_bad_forms() {
+        let overrides = parse_dep_overrides(&[
+            "bridge=https://example.com/bridge.zip".to_owned(),
+            "corelib=/tmp/corelib".to_owned(),
+        ])
+        .expect("overrides");
+        assert_eq!(overrides.len(), 2);
+        assert_eq!(
+            overrides.get(&PluginId::parse("bridge").expect("id")),
+            Some(&ArtifactOrigin::Url(
+                "https://example.com/bridge.zip".to_owned()
+            ))
+        );
+
+        for bad in ["bridge", "=https://example.com/x.zip", "B=/tmp/x"] {
+            let err = parse_dep_overrides(&[bad.to_owned()]).expect_err(bad);
+            assert!(err.to_string().contains("--dep"), "{bad}: {err}");
+        }
+        let duplicate = parse_dep_overrides(&[
+            "bridge=https://example.com/a.zip".to_owned(),
+            "bridge=https://example.com/b.zip".to_owned(),
+        ])
+        .expect_err("duplicate");
+        assert!(duplicate.to_string().contains("重复"), "{duplicate}");
+    }
+
+    /// 依赖图错误要翻译成可操作提示，而不是把领域错误原样抛给用户
+    #[test]
+    fn resolve_errors_carry_actionable_hints() {
+        let id = PluginId::parse("bridge").expect("id");
+        let parent = PluginId::parse("app").expect("id");
+        let missing = resolve_error(&ResolveError::Missing {
+            id: id.clone(),
+            required_by: parent.clone(),
+        });
+        assert!(missing.to_string().contains("--dep"), "{missing}");
+
+        let conflict = resolve_error(&ResolveError::VersionConflict {
+            id,
+            required_by: parent,
+            req: "^1".to_owned(),
+            available: "0.3.0".to_owned(),
+        });
+        assert!(conflict.to_string().contains("--dep"), "{conflict}");
+
+        let cycle = resolve_error(&ResolveError::Cycle {
+            ids: vec![
+                PluginId::parse("aa").expect("id"),
+                PluginId::parse("bb").expect("id"),
+                PluginId::parse("aa").expect("id"),
+            ],
+        });
+        assert!(cycle.to_string().contains("成环"), "{cycle}");
     }
 }

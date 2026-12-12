@@ -14,6 +14,7 @@
 
 pub mod capability;
 pub mod contract;
+pub mod dependency;
 pub mod descriptor;
 pub mod error;
 pub mod event;

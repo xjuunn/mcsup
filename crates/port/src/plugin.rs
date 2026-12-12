@@ -1004,17 +1004,6 @@ pub enum ArtifactOrigin {
     },
 }
 
-impl From<domain::plugin::source::PluginSource> for ArtifactOrigin {
-    fn from(source: domain::plugin::source::PluginSource) -> Self {
-        use domain::plugin::source::PluginSource;
-        match source {
-            PluginSource::Local(path) => Self::Local(PathBuf::from(path)),
-            PluginSource::Url(url) => Self::Url(url),
-            PluginSource::Github { owner, repo, rev } => Self::Github { owner, repo, rev },
-        }
-    }
-}
-
 impl From<&ArtifactOrigin> for domain::plugin::source::PluginSource {
     fn from(origin: &ArtifactOrigin) -> Self {
         use domain::plugin::source::PluginSource;

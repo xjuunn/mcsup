@@ -389,6 +389,7 @@ mod tests {
                 subscriptions: Vec::new(),
                 provides: provides.iter().map(|raw| (*raw).to_owned()).collect(),
                 consumes: Vec::new(),
+                requires: Vec::new(),
                 resources: None,
                 publisher: None,
                 license: "MIT".to_owned(),

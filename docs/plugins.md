@@ -1153,6 +1153,7 @@ Java 能力的帧方法：
 | `subscriptions` | string[] | 否 | 事件类别，≤ 32 项 |
 | `provides` | string[] | 否 | 契约标识，必须属于闭集 |
 | `consumes` | string[] | 否 | 契约标识，必须属于闭集 |
+| `requires` | object[] / string[] | 否 | 安装期依赖：插件 id + 版本要求，见 10.4 |
 | `resources` | object | 否 | `{recommended_memory_mb, recommended_cpu_percent}`，仅声明 |
 | `publisher` | object | 否 | `{name, url}`，市场审核用 |
 | `license` | string | 是 | SPDX 标识 |
@@ -1184,6 +1185,10 @@ Java 能力的帧方法：
   "subscriptions": ["chat:message", "server:crashed"],
   "provides": ["chat.publish@1", "chat.ask@1"],
   "consumes": ["incident.report@1"],
+  "requires": [
+    { "id": "qq-bridge", "version": "^1.2" },
+    { "id": "webhook-relay" }
+  ],
   "resources": { "recommended_memory_mb": 128, "recommended_cpu_percent": 10 },
   "publisher": { "name": "Example", "url": "https://example.com" },
   "license": "MIT"
@@ -1209,10 +1214,54 @@ Java 能力的帧方法：
 12. `resources` 只做范围检查（1..=65536 MB），不强制。
 13. `license` 是合法 SPDX；市场来源必须有。
 14. `scope=server` 时不得 `provides` 需要跨服语义的契约（见 12.4）。
-15. 未知顶层字段拒绝（防止旧宿主忽略新语义）。
+15. `requires` 每项 id 合法、非自身，版本要求是合法 SemVer 范围；同一 id 只能出现一次。
+16. 未知顶层字段拒绝（防止旧宿主忽略新语义）。
 
 `[禁止]` 忽略未知能力或未知契约。旧宿主遇到新能力必须拒绝安装，而不是
 装上一个永远不可用的插件。
+
+## 10.4 安装期依赖 `requires`
+
+`requires` 与 `provides` / `consumes` 分属两层，不能混用：
+
+| 字段 | 时机 | 语义 |
+| --- | --- | --- |
+| `requires` | 安装时 | 装这个插件前必须先装上哪些插件，版本要满足要求 |
+| `provides` / `consumes` | 运行时 | 谁能提供契约、谁要调用契约；缺失只在运行时体现 |
+
+声明形式有两种，等价，序列化统一成对象：
+
+```json
+"requires": ["qq-bridge", "webhook-relay@^1.2"]
+```
+
+```json
+"requires": [
+  { "id": "qq-bridge" },
+  { "id": "webhook-relay", "version": "^1.2" },
+  { "id": "metrics-sink", "version": "~0.4", "optional": true }
+]
+```
+
+| 键 | 必填 | 说明 |
+| --- | --- | --- |
+| `id` | 是 | 依赖的插件 id |
+| `version` | 否 | 版本要求；缺省为任意版本。支持 `1.2.3`、`^1.2`、`~1.2`、`>=1.2,<2` 这类范围 |
+| `optional` | 否 | 默认 `false`；`true` 时缺失不阻止安装，装得上就复用 |
+
+安装器按以下顺序为每个依赖找来源，找到即用：
+
+1. `--dep <id>=<来源>` 显式指定；
+2. 已安装且版本满足要求（复用，不重装）；
+3. 父产物内的 `dependencies/<id>/`（随插件一起分发）；
+4. 已安装但版本不满足 → 报冲突，交给用户换版本；
+5. 都没有 → 必需依赖报缺失，可选依赖跳过。
+
+拓扑排序、版本匹配、环 / 缺失 / 冲突的判定都在 `domain::plugin::dependency`，
+CLI 只负责取来源与落盘。依赖先于父插件安装，因此父插件启动时依赖一定已就绪。
+
+`[禁止]` 在插件进程里运行时拉取并安装依赖。安装期依赖只在这一步解析，
+产物必须自包含；运行期动态装包会绕过能力授权与撤销检查。
 
 ---
 
@@ -2089,6 +2138,11 @@ GitHub 来源定位（不执行任何代码）：
 可能变化（压缩实现、时间戳），所以它主要用于 `--url`。要固定内容请改用
 commit（`--ref <sha>`）或 `--from`。
 
+安装期依赖（见 10.4）默认自动解析：先装依赖、再装父插件。需要指定某个依赖
+的来源时用 `--dep <id>=<来源>`（可重复），来源写法与主来源一致（本地目录、
+`--from` 路径、URL、GitHub 链接）。只想校验已装依赖而不自动安装时用
+`--no-deps`：已安装依赖仍按版本要求校验，不满足直接报错。
+
 ## 15.2 产物
 
 ```
@@ -2102,9 +2156,16 @@ chat-bridge-0.3.1/
 │   └── win32-x64/chat-bridge.exe
 ├── dist/                    # Node / TS 插件：编译产物
 ├── node_modules/            # Node / TS 插件：运行时依赖，必须自备
+├── dependencies/            # 可选：随插件分发的安装期依赖（见 10.4）
+│   └── qq-bridge/           # 每个子目录是一份完整产物（manifest.json 等）
 ├── LICENSE
 └── README.md                # 可选
 ```
+
+`dependencies/<id>/` 里每个子目录都是一份完整产物（自带 `manifest.json`），
+安装器按 10.4 的顺序取用：它只是依赖的分发载体，装完后依赖与普通插件一样有
+自己的记录、能力授权与安装目录。`dependencies/` 计入解包后的体积与文件数上限，
+同样禁止符号链接。
 
 **产物必须自带运行时依赖。** 插件装到 `{data_dir}/mcsup/plugins/<id>/<version>/`
 之后，作者的工程目录不在旁边，`node_modules` 解析不到任何东西：进程会以
@@ -2180,6 +2241,8 @@ GitHub 归档额外多一层 `<repo>-<SHA>/` 顶层目录；128 MiB 的压缩包
 ```
 解析来源 → 下载 → 校验摘要 → 解包到临时目录
 → 校验 manifest → 校验 descriptor（含 setup 解析）→ 计算能力清单
+→ 解析 requires 并展示计划（依赖在前，已装且满足的复用）
+→ 按依赖顺序逐个安装（各自走完整流水线，含授权与向导）→ 安装父插件
 → 原子移动到 plugins/<id>/<version>/
 → 写安装记录 → 状态 disabled / pending_approval
 → （交互）列出能力并确认授权 → 逐项填写 setup（交互式字段拉起插件）→ enable + start
@@ -2199,6 +2262,9 @@ GitHub 归档额外多一层 `<repo>-<SHA>/` 顶层目录；128 MiB 的压缩包
 - 已运行旧版本时，升级先停旧进程，等新版本启动（含握手）成功后由服务层重新
   拉起；失败自动切回旧版本并重新启动。CLI 的 `plugin install` / `plugin update`
   因此不会再多重启一次。
+- 依赖安装不是整体事务：每装完一个依赖就写入记录。父插件安装失败时已装依赖
+  保留（它们本身可用）；向导中途取消则按相反顺序回退本次装上的全部插件，
+  回到安装前的记录状态。
 
 ## 15.5 授权展示
 
@@ -2446,6 +2512,7 @@ GitHub 归档额外多一层 `<repo>-<SHA>/` 顶层目录；128 MiB 的压缩包
 ```
 mcsup plugin list [--json]
 mcsup plugin install <source> [--from|--url] [--ref <tag|sha|branch>] [--sha256 <hex>]
+                              [--dep <id>=<source>]... [--no-deps]
                               [--yes] [--no-setup] [--json]
 mcsup plugin update <id> [--to <version>] [--prune] [--yes] [--no-setup]
 mcsup plugin setup <id>                  # 已安装插件重跑安装向导（沿用现有值）
@@ -2477,6 +2544,12 @@ mcsup __plugin-host --data-dir <path> [--idle-timeout <secs>]   # 隐藏
 约定：
 
 - `install` 的 `<source>` 可省略，由 `--from` / `--url` 指定；三者互斥。
+- `install` 先解析安装期依赖（见 10.4）并展示计划：依赖在前，已装且满足的
+  标为「复用」。整张计划一次确认；依赖逐个安装并走各自的授权与向导，最后装
+  父插件。`--dep <id>=<来源>` 指定依赖来源（可重复），`--no-deps` 只校验已装
+  依赖、不自动安装。依赖来源随父产物分发时，安装记录来源写
+  `bundled:<父 id>`；`plugin update <依赖>` 会提示改更新父插件，而不是自己去
+  拉依赖。
 - `call` 的 `--input` 缺省为 `{}`；`-` 表示从 stdin 读 JSON。
 - `--output json` 时 stdout 只含一行 JSON；进度与提示走 stderr。
 - `--yes` 跳过确认式提问，不跳过必填参数补参；安装向导里视为同意能力授权。
@@ -2676,6 +2749,7 @@ ClientSecret: ••••••••
 | 事件不来 | `resident` 是否为真；订阅是否正确；宿主是否存活 |
 | Web 无界面 | descriptor 是否存在且通过校验；`plugin ops` 是否为空 |
 | 配置不生效 | `revision` 是否推进；插件是否回了 `result` 错误 |
+| 依赖缺失 / 版本不符 | `plugin doctor`：`requires` 报 error，`consumes` 无提供方报 warning |
 
 # 20. 测试要求
 

@@ -1076,6 +1076,10 @@ pub(crate) enum PluginAction {
         reference: Option<String>,
         #[arg(long, value_name = "HEX", help = crate::meta::plugin_sha256_arg())]
         sha256: Option<String>,
+        #[arg(long, value_name = "ID=SOURCE", help = crate::meta::plugin_dep_arg())]
+        dep: Vec<String>,
+        #[arg(long = "no-deps", help = crate::meta::plugin_no_deps_arg())]
+        no_deps: bool,
         #[arg(long, help = crate::meta::plugin_yes_arg())]
         yes: bool,
         /// 跳过安装向导（不询问授权、不填写配置、不自动启动）
