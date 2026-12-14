@@ -70,10 +70,17 @@ jobs:
           # 只出安装器（deb/rpm/pkg/msi），不再出 tar.gz/zip。
           # Linux 只用 musl 静态变体：单架构单包、无 glibc 依赖、可移植。
           # Windows arm64 暂无可用的 MSI 支持，先不产出（隐藏）。
+          # Linux x86_64 产物必须钉 `x86-64-v2`（SSE4.2/POPCNT）基线：
+          # 不要用 `target-cpu=native` / `x86-64-v3`，否则会带 AVX2/BMI1，
+          # 在 Ivy Bridge 等老 CPU 上执行 `andn` 会触发 SIGILL（表现为
+          # `remote serve start` 报 15s 未就绪且日志为空）。
+          # v2 覆盖 Nehalem(2009) 及以后，性能损失很小（TLS/加密由 ring
+          # 运行时 CPUID 分派，不受此影响）。
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             musl: true
             native: true
+            rustflags: "-C target-cpu=x86-64-v2"
           - os: ubuntu-latest
             target: aarch64-unknown-linux-musl
             musl: true
@@ -122,6 +129,8 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          # 仅 x86_64-musl 在 matrix 里给了值；其余目标为空串，等价于不设。
+          RUSTFLAGS: ${{ matrix.rustflags }}
         run: cargo build --release --locked --target ${{ matrix.target }} -p cli
       - name: build mcsup (cross)
         if: matrix.target == 'aarch64-unknown-linux-musl'
