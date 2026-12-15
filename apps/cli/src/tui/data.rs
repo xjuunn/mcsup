@@ -83,6 +83,8 @@ pub(crate) trait DataSource {
     fn send_command(&self, _server: &str, _command: &str) -> Result<String, String> {
         Err("当前数据源不支持控制台命令".to_owned())
     }
+    /// 异步刷新某服务器的控制台日志尾部（默认：数据源不提供异步刷新）
+    fn request_console(&self, _server: Option<&str>) {}
 
     /// 分析某服务器的 mod 问题（异步：结果经消息回填）
     fn mod_fix_plan(&self, _server: &str, _from_log: bool) {}

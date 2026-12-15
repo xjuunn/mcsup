@@ -194,6 +194,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
   `remote.ping` 后台 ping、`remote.reconnect` 后台重连远端页选中远端。
 - 控制台：`l` / `o` / `Enter` 聚焦控制台时直接进入 Insert，输入行在控制台底部回显字符，
   `Enter` 经 `lifecycle.send_line` 发送（远端按来源路由），发送的命令回显到日志区；`Esc` 回 Normal。
+  Servers 页每约 1 秒后台刷新当前服务器日志尾部（`request_console`），发送命令后可见服务端响应。
 - 远端服务器：列表使用限定名 `远端/名称` 并标注来源，控制台历史走 `LogsTail` 路由读取对端日志。
 - `server.props` 用只读信息浮层展示 `server.properties` 原文；`workspace.init` 经 `Form` 填名称/目录
   初始化工作区；`workspace.doctor` 后台体检并用信息浮层列出发现。

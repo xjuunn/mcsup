@@ -166,6 +166,27 @@ impl DataSource for LiveSource {
             .collect()
     }
 
+    fn request_console(&self, server: Option<&str>) {
+        let Some(server) = server.map(str::to_owned) else {
+            return;
+        };
+        let mc = Arc::clone(&self.mc);
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let lines = mc.lifecycle.log_tail(&server, 300).ok().map(|lines| {
+                lines
+                    .into_iter()
+                    .map(|line| ConsoleLine {
+                        time: String::new(),
+                        level: LogLevel::parse(&line),
+                        text: line,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let _ = tx.send(Msg::Console { server, lines });
+        });
+    }
+
     fn tab_rows(&self, tab: Tab, server: Option<&str>) -> Vec<RowItem> {
         match tab {
             Tab::Servers | Tab::Help => Vec::new(),

@@ -226,6 +226,7 @@ enum TextTarget {
 }
 
 /// 应用状态
+#[allow(clippy::struct_excessive_bools)] // 交互状态开关各自独立，合并成枚举反而失真
 pub(crate) struct App {
     /// 工作区视图（服务器列表 + 选中项）
     pub(crate) view: WorkspaceView,
@@ -247,6 +248,10 @@ pub(crate) struct App {
     pub(crate) selection: BTreeSet<usize>,
     /// 控制台滚动：距底部行数
     pub(crate) console_scroll: usize,
+    /// 控制台日志后台刷新是否在途
+    console_loading: bool,
+    /// 控制台刷新节拍计数
+    console_tick: u32,
     /// 控制台输入缓冲
     pub(crate) input: String,
     /// `:` 命令缓冲
@@ -313,6 +318,8 @@ impl App {
             prefix: Vec::new(),
             selection: BTreeSet::new(),
             console_scroll: 0,
+            console_loading: false,
+            console_tick: 0,
             input: String::new(),
             command_line: String::new(),
             search: String::new(),
@@ -345,6 +352,14 @@ impl App {
                     if tab == self.tab {
                         self.tab_rows = rows;
                         self.clamp_row_selected();
+                    }
+                }
+                Msg::Console { server, lines } => {
+                    self.console_loading = false;
+                    if self.view.current().map(|s| s.name.as_str()) == Some(server.as_str())
+                        && let Some(lines) = lines
+                    {
+                        self.console = lines;
                     }
                 }
                 Msg::Info { title, body, error } => match error {
@@ -420,6 +435,15 @@ impl App {
                     error,
                 ),
             }
+        }
+        self.console_tick = self.console_tick.wrapping_add(1);
+        if self.tab == Tab::Servers
+            && !self.console_loading
+            && self.console_tick.is_multiple_of(8)
+            && let Some(server) = self.view.current().map(|s| s.name.clone())
+        {
+            self.console_loading = true;
+            self.source.request_console(Some(&server));
         }
     }
 
@@ -579,6 +603,7 @@ impl App {
                             text: format!("› {command}"),
                         });
                         self.console_scroll = 0;
+                        self.console_tick = 7;
                         self.toast = Some(msg);
                     }
                     Err(err) => self.toast = Some(err),
@@ -2156,6 +2181,7 @@ impl App {
     /// 刷新控制台历史（切换服务器 / 接真实数据时调用）
     pub(crate) fn reload_console(&mut self) {
         self.console_scroll = 0;
+        self.console_loading = false;
         self.console = self
             .view
             .current()
@@ -3320,6 +3346,36 @@ mod tests {
         a.apply(Action::Tab(5));
         a.apply(Action::Run("remote.reconnect"));
         assert!(a.toast.as_deref().unwrap_or_default().contains("正在重连"));
+    }
+
+    #[test]
+    fn console_refresh_message_updates_current_server_only() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        tx.send(Msg::Console {
+            server: "survival".to_owned(),
+            lines: Some(vec![ConsoleLine {
+                time: String::new(),
+                level: LogLevel::Info,
+                text: "fresh line".to_owned(),
+            }]),
+        })
+        .expect("send");
+        a.tick();
+        assert!(a.console.iter().any(|line| line.text == "fresh line"));
+        // 切换到另一台后，旧服务器的回填不能覆盖当前控制台
+        a.apply(Action::MoveDown);
+        tx.send(Msg::Console {
+            server: "survival".to_owned(),
+            lines: Some(vec![ConsoleLine {
+                time: String::new(),
+                level: LogLevel::Info,
+                text: "stale line".to_owned(),
+            }]),
+        })
+        .expect("send");
+        a.tick();
+        assert!(a.console.iter().all(|line| line.text != "stale line"));
     }
 
     #[test]

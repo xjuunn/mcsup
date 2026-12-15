@@ -55,13 +55,14 @@ impl Chord {
         let mut mods = event.modifiers;
         let mut code = event.code;
         match code {
-            // 部分终端把 Shift+Tab 发成 BackTab+SHIFT，或 Tab+SHIFT：
+            // 部分终端把 Shift+Tab 发成 BackTab(+SHIFT/ALT) 或 Tab+SHIFT：
             // 统一归一成无修饰的 BackTab，才能命中 PrevTab 绑定
             KeyCode::Tab if mods.contains(KeyModifiers::SHIFT) => {
                 code = KeyCode::BackTab;
-                mods.remove(KeyModifiers::SHIFT);
+                mods = KeyModifiers::empty();
             }
-            KeyCode::BackTab | KeyCode::Char(_) => mods.remove(KeyModifiers::SHIFT),
+            KeyCode::BackTab => mods = KeyModifiers::empty(),
+            KeyCode::Char(_) => mods.remove(KeyModifiers::SHIFT),
             _ => {}
         }
         Self { code, mods }

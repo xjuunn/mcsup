@@ -3,7 +3,7 @@
 //! TUI 事件循环是阻塞的，异步 service（mods.list、安装、备份…）在后台 tokio 任务里
 //! 跑，完成后通过 [`std::sync::mpsc`] 发一条 [`Msg`]，主循环每次 `tick` 排空。
 
-use super::model::{ChoiceItem, RowItem};
+use super::model::{ChoiceItem, ConsoleLine, RowItem};
 use super::tab::Tab;
 
 /// 一条后台消息
@@ -17,6 +17,13 @@ pub(crate) enum Msg {
     },
     /// 后台动作完成（备份 / 校验等），回填一条提示并刷新当前页
     Toast(String),
+    /// 控制台日志刷新（`lines` 为 `None` 表示读取失败，保留旧内容）
+    Console {
+        /// 服务器名（与当前选中比较，避免切换后串台）
+        server: String,
+        /// 最新日志尾部
+        lines: Option<Vec<ConsoleLine>>,
+    },
     /// 后台读取完成的长文本，打开只读信息浮层（`error` 非空时只提示）
     Info {
         /// 标题
