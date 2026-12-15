@@ -493,6 +493,18 @@ pub(crate) static BINDINGS: &[Binding] = &[
     ),
     bind!(
         Normal,
+        [SPACE, k('P'), k('u')],
+        Action::Run("plugin.update"),
+        "插件：更新"
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('k')],
+        Action::Run("plugin.rollback"),
+        "插件：回滚"
+    ),
+    bind!(
+        Normal,
         [SPACE, k('P'), k('e')],
         Action::Run("plugin.enable"),
         "插件：启用"

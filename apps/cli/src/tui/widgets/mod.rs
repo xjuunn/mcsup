@@ -509,6 +509,40 @@ pub(crate) fn confirm_modal(
     );
 }
 
+/// 只读文本信息浮层：标题 + 可滚动正文，居中弹出
+pub(crate) fn info_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    title: &str,
+    body: &str,
+    scroll: u16,
+) {
+    let width = area.width.saturating_sub(4).min(76);
+    let height = area.height.saturating_sub(4).min(22);
+    let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
+    let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
+    let popup = vertical.split(area)[0];
+    let popup = horizontal.split(popup)[0];
+    frame.render_widget(Clear, popup);
+    let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(popup);
+    let block = panel(theme, title, true);
+    frame.render_widget(
+        Paragraph::new(body.to_owned())
+            .block(block)
+            .wrap(Wrap { trim: false })
+            .scroll((scroll, 0)),
+        rows[0],
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            " j/k 滚动 · PgUp/PgDn 翻页 · Esc/q 关闭",
+            Style::default().fg(theme.dim),
+        ))),
+        rows[1],
+    );
+}
+
 /// 单步表单模态：一次显示一项（自动聚焦文本 / 左右切选项）+ 操作提示，居中弹出
 pub(crate) fn form_modal(
     frame: &mut Frame<'_>,

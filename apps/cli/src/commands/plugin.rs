@@ -263,7 +263,7 @@ fn pending_of(record: &PluginRecord) -> Vec<Capability> {
 }
 
 /// 能力的中英说明：授权清单里让用户知道自己在同意什么
-fn capability_summary(cap: Capability) -> (&'static str, &'static str) {
+pub(crate) fn capability_summary(cap: Capability) -> (&'static str, &'static str) {
     match cap.as_str() {
         "events" => ("接收服务器事件", "receive server events"),
         "storage:kv" => (

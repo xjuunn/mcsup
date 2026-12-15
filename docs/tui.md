@@ -153,16 +153,48 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 上下移动选中 | `↓` / `↑`（或 `Tab` / `Shift+Tab`） |
 | 跳到首 / 末 | `Home` / `End` |
 | 选中 | `Enter` |
+| 远端搜索（整合包项目列表） | 过滤非空时 `Enter` |
 | 取消 | `Esc` |
 
 加载态：拉取版本等异步列表时，弹窗**不关闭**，原地显示「加载中…」，就绪后在同一
 弹窗内显示列表；失败时在弹窗内显示错误（`Esc` 取消）。
+
+整合包项目列表额外开启「回车检索」：过滤框非空时 `Enter` 用该关键词重新拉取，
+结果就绪后清空过滤；清空过滤后 `Enter` 才选中当前项。其余列表 `Enter` 始终选中。
 
 ### 使用位置
 
 - 服务设置（`Space S`）：Java 大版本、内存、自启，单步填写后经 `ServerSettingsService` 落盘。
 - 新建服务器（`Space N` / `:server create`）：与 CLI 同序 —— `Picker` 选变体（选中后弹窗
   原地转「加载中」）→ 版本就绪后同弹窗 `Picker` 选版本 → `Form` 输入名称 → 后台登记并下载核心。
+  选中的变体若为整合包（`modrinth` / `curseforge`），改为：`Picker` 搜索整合包项目（可回车
+  换关键词）→ `Picker` 选版本 → `Form` 输入名称，后台先按清单登记并装固定版本加载器，再铺文件。
+- 删除服务器（`Space d` / `:server remove`）：`Picker` 选「仅注销」或「注销并删除磁盘数据」
+  → `Confirm` 输入服务器名确认 → 同步执行；运行中的服务器由 service 拒绝删除。
+- Mod 修复（`Space m f` / `:server mod fix`）：`Picker` 选「按元数据检查」或「按启动日志归因」
+  → 后台分析 → `Confirm` 展示计划摘要 → 后台执行（计划含 Java 切换时先安装并绑定 Java）。
+- 插件安装 / 更新 / 回滚（`Space P i` / `u` / `k`）：安装经 `Form` 输入来源（GitHub 链接 / URL /
+  本地路径）并确认后后台安装；更新按记录里的安装来源重新拉取；回滚切到上一版本。安装 / 更新后
+  若申请了需授权能力，弹 `Confirm` 列出能力并一次性授权；TUI 不执行安装配置向导、不自动启动，
+  声明了配置的插件需用 `mcsup plugin setup <id>` 补全。
+- 远端连接（`Space r c` / `:remote connect`）：`Form` 填地址 `host[:port]`、名称（可留空自动命名）、
+  配对码与是否只读 → 后台探测 → `Confirm` 展示对端信息与证书指纹 → 后台配对、保存凭证与配置并
+  预热缓存（TUI 仅支持直连，SSH 目标请用 CLI）。
+- 服务器核心与信息：`server.install` 确认后按注册的变体/版本重装核心；`server.version` 提示版本与
+  核心状态；`server.logs` 打开控制台日志；`server.send` 聚焦控制台输入。
+- Mod 页动作（选中行作用于当前服务器的 `mods/`）：`server.mod.disable` 停用（移入停用目录）、
+  `server.mod.remove` 确认后移入回收站、`server.mod.update` 检查更新 → 确认计划 → 执行、
+  `server.mod.outdated` 仅提示可更新项。
+- 插件管理（插件页选中行）：`plugin.remove` 输入插件 id 确认后卸载；`plugin.grant` / `plugin.revoke`
+  用 `Picker` 选能力并确认授予 / 撤销。
+- `config.show` 切到配置页；`config.set` / `config.unset` 用 `Picker` 选配置键 → `Form` 填值 / `Confirm` 重置。
+- `server.set` 打开服务设置表单；`server.link` 经 `Form` 填目录路径与名称后注册外部目录。
+- `workspace.list` / `workspace.use` 用 `Picker` 列出工作区并切换当前工作区。
+- `plugin.verify` 后台校验选中插件产物；`plugin.logs` 后台读取日志并用只读信息浮层展示；
+  `remote.ping` 后台 ping、`remote.reconnect` 后台重连远端页选中远端。
+- `server.props` 用只读信息浮层展示 `server.properties` 原文；`workspace.init` 经 `Form` 填名称/目录
+  初始化工作区；`workspace.doctor` 后台体检并用信息浮层列出发现。
+- 信息浮层（`Modal::Info`）：`j`/`k` 滚动、`PgUp`/`PgDn` 翻页、`Esc`/`q`/`Enter` 关闭。
 - EULA：启动遇 `EulaRequired` 时弹 `Confirm`「接受 Mojang EULA」，`y` 接受并重试启动。
 
 ## `:` 命令模式
@@ -343,17 +375,30 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 - 页签栏（顶部，`1-8` / `Tab` 切换）。
 - 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
   （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）、
-  新建（`registry.create` + `lifecycle.install_jar_checked`，变体/版本选择器 + 名称表单，异步）、
+  新建（`registry.create` + `lifecycle.install_jar_checked`，变体/版本选择器 + 名称表单，异步；
+  整合包走「项目搜索 + 版本」选择器，按清单固定加载器版本后再布置文件）、
+  删除（`lifecycle.remove_server`，注销 / 连磁盘数据一起删，需输入服务器名确认）、
+  重装核心（按已注册变体/版本 `install_jar_checked`）、版本信息（注册表 + 核心状态）、
+  链接外部目录（`registry.link`）、查看属性（`ServerPropsService::read` → 信息浮层）、
   启动 EULA 确认（`EulaRequired` → 接受并重试）。
 - Java：运行时列表（`java.list`）、扫描（`java.scan`，异步）、安装
   （`java.install`，表单选大版本/包类型，异步）、注销/卸载（`java.uninstall`，经确认浮层）。
-- Mod：列表（`mods.list`，异步：后台 tokio 任务读取，经消息通道回填 UI）。
+- Mod：列表（`mods.list`，异步：后台 tokio 任务读取，经消息通道回填 UI）；
+  停用（`mods.disable`）、移除（`mods.remove`，确认后移入回收站）、更新
+  （`mods.plan_update` → 确认 → `apply_update`）、可更新项（`mods.plan_update` 仅提示）；
+  修复（`mods.plan_fix` / `plan_fix_from_log` → 确认 → `apply_fix`，含 Java 切换与安装）。
 - 备份：选中服务器的快照列表（`backup.list`）；创建 / 删除 / 校验 / 清理 / 原地恢复
   （`backup.create/delete/verify/prune/restore`，异步：`spawn_blocking` 后台执行，
   删除 / 恢复经确认浮层并需输入快照 id）。
 - 插件：已安装插件列表（`plugins.list`）、启用 / 停用 / 启动 / 停止 / 状态
-  （`plugins.enable/disable/start/stop/status`，作用于插件页选中行）。
-- 远端 / 配置：读平台配置（`config.toml` 的 `remotes` 与基础项）。
+  （`plugins.enable/disable/start/stop/status`，作用于插件页选中行）；安装（来源表单 +
+  待授权能力确认）、更新（按记录来源）、回滚（确认）、卸载（输入 id 确认）、
+  能力授予 / 撤销（选择器 + 确认）、校验产物（`PluginArtifactVerifier::verify_installed`）、
+  查看日志（`plugins.logs` → 信息浮层）。
+- 远端 / 配置：读平台配置（`config.toml` 的 `remotes` 与基础项）；连接（探测 → 指纹确认 →
+  配对，保存凭证与配置，仅直连）、ping（探测 + 认证 Ping）、reconnect（校验指纹 → 认证 → 同步）；
+  配置项设置 / 重置（`Config::set/unset` 原子写盘）；工作区列表、切换、初始化与体检
+  （`workspaces.list` / `set_current` / `init`、`DoctorService::run`）。
 - 本地交互：主题（`:theme` / `Space v t`）、排序（`:sort` / `Space v s`）、
   `:echo` / `:clear` / `:reload`、which-key、命令补全、多选、帮助 / 键位浏览器。
 
@@ -361,9 +406,9 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧 `App::tick` 排空并刷新。
 `run` 用 `tokio::runtime::Handle::current().spawn` 调度，不阻塞 UI。
 
-**待接线（写动作）**：插件安装/更新/回滚、mod fix、
-modpack、远端 connect、整合包搜索、服务删除。这些多为异步/多步，
-复用同一异步桥 + 表单/确认/向导浮层逐步接入。
+**待接线**：其余 `:` 命令仍为接线中（如 `server mod add`、`workspace remove`、
+`config edit`、`plugin setup/call`、`remote disconnect/revoke`）。
+写动作继续复用同一异步桥 + 表单 / 确认 / 信息浮层逐步接入。
 
 接法固定：读走 `tui/live.rs` 的 `tab_rows`，动作在 `app::run_id` 加分派；新增
 快捷键仍是往 `keys::BINDINGS` 加一行。

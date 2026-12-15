@@ -101,6 +101,13 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         Some(crate::tui::app::Modal::Picker { picker, .. }) => {
             widgets::picker_modal(frame, area, theme, picker);
         }
+        Some(crate::tui::app::Modal::Info {
+            title,
+            body,
+            scroll,
+        }) => {
+            widgets::info_modal(frame, area, theme, title, body, *scroll);
+        }
         None => {}
     }
 }

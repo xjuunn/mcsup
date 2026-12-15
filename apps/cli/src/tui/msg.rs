@@ -3,7 +3,7 @@
 //! TUI 事件循环是阻塞的，异步 service（mods.list、安装、备份…）在后台 tokio 任务里
 //! 跑，完成后通过 [`std::sync::mpsc`] 发一条 [`Msg`]，主循环每次 `tick` 排空。
 
-use super::model::RowItem;
+use super::model::{ChoiceItem, RowItem};
 use super::tab::Tab;
 
 /// 一条后台消息
@@ -17,6 +17,15 @@ pub(crate) enum Msg {
     },
     /// 后台动作完成（备份 / 校验等），回填一条提示并刷新当前页
     Toast(String),
+    /// 后台读取完成的长文本，打开只读信息浮层（`error` 非空时只提示）
+    Info {
+        /// 标题
+        title: String,
+        /// 正文
+        body: String,
+        /// 失败原因
+        error: Option<String>,
+    },
     /// 新建 / 安装服务器完成：回填提示并重新读取服务器列表
     Created(String),
     /// 建服：某变体的版本列表就绪（`error` 非空表示拉取失败）
@@ -25,6 +34,80 @@ pub(crate) enum Msg {
         variant: String,
         /// 版本 id 列表
         versions: Vec<String>,
+        /// 失败原因
+        error: Option<String>,
+    },
+    /// 建服：整合包搜索结果就绪（`error` 非空表示拉取失败）
+    Modpacks {
+        /// 整合包来源名
+        source: String,
+        /// 搜索关键词（`None` 表示推荐列表）
+        keyword: Option<String>,
+        /// 结果项
+        items: Vec<ChoiceItem>,
+        /// 失败原因
+        error: Option<String>,
+    },
+    /// 建服：整合包版本列表就绪
+    ModpackVersions {
+        /// 整合包来源名
+        source: String,
+        /// 项目 ID
+        project: String,
+        /// 版本选项
+        items: Vec<ChoiceItem>,
+        /// 失败原因
+        error: Option<String>,
+    },
+    /// Mod 修复计划就绪（`error` 非空表示分析失败）
+    ModFixPlanned {
+        /// 服务器名
+        server: String,
+        /// 计划摘要（确认浮层展示）
+        summary: String,
+        /// 失败原因
+        error: Option<String>,
+    },
+    /// Mod 更新计划就绪（`error` 非空表示检查失败）
+    ModUpdatePlanned {
+        /// 服务器名
+        server: String,
+        /// 计划摘要（确认浮层展示）
+        summary: String,
+        /// 失败原因
+        error: Option<String>,
+    },
+    /// 插件安装 / 更新完成（`error` 非空表示失败）
+    PluginInstalled {
+        /// 插件 id
+        id: String,
+        /// 当前版本
+        version: String,
+        /// 待授权能力（展示标签 + 能力名 id）
+        pending: Vec<ChoiceItem>,
+        /// 动作：`安装` / `更新`
+        verb: &'static str,
+        /// 插件是否声明了安装向导配置（TUI 不执行 setup，需提示用户）
+        setup: bool,
+        /// 失败原因
+        error: Option<String>,
+    },
+    /// 远端探测完成（确认指纹前）
+    RemoteProbed {
+        /// 归一后的目标地址
+        target: String,
+        /// 解析后的远端名
+        name: String,
+        /// 配对码
+        code: String,
+        /// 是否只读
+        read_only: bool,
+        /// 证书指纹
+        fingerprint: String,
+        /// 对端名称
+        server_name: String,
+        /// 对端版本
+        agent_version: String,
         /// 失败原因
         error: Option<String>,
     },

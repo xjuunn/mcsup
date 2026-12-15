@@ -43,7 +43,7 @@ use serde::Serialize;
 ///
 /// 一次崩溃的栈通常几十行，但前面还有大量加载日志；取 500 行足够覆盖
 /// 「最后一次启动」的全部输出，又不会把上一次启动的遗留栈也读进来。
-const LOG_TAIL_LINES: usize = 500;
+pub(crate) const LOG_TAIL_LINES: usize = 500;
 
 /// 子命令入口
 pub(crate) async fn run(action: ModAction, printer: Printer) -> Result<()> {

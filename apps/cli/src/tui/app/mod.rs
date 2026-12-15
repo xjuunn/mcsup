@@ -13,7 +13,7 @@ use super::command::{self, LocalCmd, Parsed};
 use super::data::{DataSource, StartResult};
 use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
-use super::model::{ConsoleLine, RowItem, WorkspaceView};
+use super::model::{ChoiceItem, ConsoleLine, RowItem, WorkspaceView};
 use super::msg::Msg;
 use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
@@ -41,15 +41,55 @@ pub(crate) enum Modal {
         /// 选中后推进的步骤
         purpose: PickerPurpose,
     },
+    /// 只读文本信息（属性文件 / 日志 / 体检报告）
+    Info {
+        /// 标题
+        title: String,
+        /// 正文（按行显示，可滚动）
+        body: String,
+        /// 已向下滚动的行数
+        scroll: u16,
+    },
 }
 
 /// 选择器选中后的用途
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum PickerPurpose {
-    /// 建服：选变体（选中后拉取版本列表）
+    /// 建服：选变体（选中后拉取版本列表 / 打开整合包搜索）
     CreateVariant,
     /// 建服：选版本（选中后进入名称输入）
     CreateVersion,
+    /// 建服：选整合包项目（选中后拉取版本列表）
+    CreateModpackProject,
+    /// 建服：选整合包版本（选中后进入名称输入）
+    CreateModpackVersion,
+    /// 删除服务器：选是否连磁盘数据一起删
+    RemoveServer {
+        /// 目标服务器名
+        name: String,
+    },
+    /// 修复 Mod：选分析来源
+    ModFix {
+        /// 目标服务器名
+        server: String,
+    },
+    /// 插件能力：选择要授予的能力
+    PluginGrant {
+        /// 插件 id
+        id: String,
+    },
+    /// 插件能力：选择要撤销的能力
+    PluginRevoke {
+        /// 插件 id
+        id: String,
+    },
+    /// 配置：选择配置键（`unset` 为真表示重置）
+    ConfigKey {
+        /// 是否重置
+        unset: bool,
+    },
+    /// 工作区：选择要切换的工作区
+    WorkspaceUse,
 }
 
 /// 表单提交后的用途
@@ -60,6 +100,19 @@ pub(crate) enum FormPurpose {
     JavaInstall,
     /// 新建服务器（name / version / variant）
     ServerCreate,
+    /// 连接远端（`target` / `name` / `code` / `read_only`）
+    RemoteConnect,
+    /// 安装插件（source）
+    PluginInstall,
+    /// 链接外部服务器目录（path / name）
+    ServerLink,
+    /// 设置配置项（value）
+    ConfigSet {
+        /// 配置键名
+        key: String,
+    },
+    /// 初始化工作区（name / dir）
+    WorkspaceInit,
 }
 
 /// 确认后要执行的动作（携带确认时已选定的目标）
@@ -74,6 +127,82 @@ pub(crate) enum Pending {
     JavaUninstall(String),
     /// 接受 EULA 后重新启动
     AcceptEula(String),
+    /// 删除服务器（是否连磁盘数据）
+    RemoveServer {
+        /// 服务器名
+        name: String,
+        /// 是否删除磁盘数据
+        purge: bool,
+    },
+    /// 执行 Mod 修复计划
+    ModFixApply(String),
+    /// 移除 Mod 文件
+    ModRemove {
+        /// 服务器名
+        server: String,
+        /// 文件名
+        file: String,
+    },
+    /// 执行 Mod 更新计划
+    ModUpdateApply(String),
+    /// 重新安装服务器核心
+    ServerInstall(String),
+    /// 回滚插件
+    PluginRollback(String),
+    /// 按记录来源更新插件
+    PluginUpdate(String),
+    /// 安装插件（来源文本）
+    PluginInstall(String),
+    /// 卸载插件
+    PluginRemove(String),
+    /// 撤销插件已授权能力
+    PluginRevoke {
+        /// 插件 id
+        id: String,
+        /// 能力名
+        cap: String,
+    },
+    /// 授予插件待确认能力
+    PluginGrant {
+        /// 插件 id
+        id: String,
+        /// 待授权能力（`id` 为能力名）
+        caps: Vec<ChoiceItem>,
+    },
+    /// 重置配置项
+    ConfigUnset(String),
+    /// 确认指纹后配对远端
+    RemoteConnect {
+        /// 归一后的目标地址
+        target: String,
+        /// 远端名
+        name: String,
+        /// 证书指纹
+        fingerprint: String,
+        /// 配对码
+        code: String,
+        /// 是否只读
+        read_only: bool,
+    },
+}
+
+/// 删除服务器时磁盘数据的处理方式
+#[derive(Clone, Copy)]
+enum RemoveChoice {
+    /// 仅注销，保留磁盘数据
+    Unregister,
+    /// 注销并删除磁盘数据
+    Purge,
+}
+
+impl RemoveChoice {
+    /// 选择器展示文本
+    fn label(self) -> &'static str {
+        match self {
+            Self::Unregister => "仅注销（保留磁盘数据）",
+            Self::Purge => "注销并删除磁盘数据（危险）",
+        }
+    }
 }
 
 /// 当前聚焦的区块
@@ -144,6 +273,14 @@ pub(crate) struct App {
     create_variant: Option<String>,
     /// 建服向导已选版本
     create_version: Option<String>,
+    /// 建服向导：整合包来源名（`None` 表示普通变体流程）
+    create_source: Option<String>,
+    /// 建服向导：整合包项目 ID
+    create_modpack_project: Option<String>,
+    /// 建服向导：整合包标题（命名步骤展示用）
+    create_modpack_title: Option<String>,
+    /// 当前选择器候选项的 id 映射（标签 → 目标）
+    pending_choices: Vec<ChoiceItem>,
     /// 后台任务回填消息
     rx: Receiver<Msg>,
     /// 数据来源
@@ -189,6 +326,10 @@ impl App {
             sort_key: "name",
             create_variant: None,
             create_version: None,
+            create_source: None,
+            create_modpack_project: None,
+            create_modpack_title: None,
+            pending_choices: Vec::new(),
             rx,
             source,
         };
@@ -206,9 +347,17 @@ impl App {
                         self.clamp_row_selected();
                     }
                 }
+                Msg::Info { title, body, error } => match error {
+                    Some(err) => self.toast = Some(err),
+                    None => self.open_info(title, body),
+                },
                 Msg::Toast(text) => {
                     self.toast = Some(text);
                     self.refresh_tab();
+                    if self.tab == Tab::Mods {
+                        let server = self.view.current().map(|s| s.name.clone());
+                        self.source.request_mods(server.as_deref());
+                    }
                 }
                 Msg::Created(text) => {
                     self.toast = Some(text);
@@ -221,6 +370,55 @@ impl App {
                     versions,
                     error,
                 } => self.on_versions(&variant, versions, error),
+                Msg::Modpacks {
+                    source,
+                    keyword,
+                    items,
+                    error,
+                } => self.on_modpacks(&source, keyword, items, error),
+                Msg::ModpackVersions {
+                    source,
+                    project,
+                    items,
+                    error,
+                } => self.on_modpack_versions(&source, &project, items, error),
+                Msg::ModFixPlanned {
+                    server,
+                    summary,
+                    error,
+                } => self.on_mod_fix_planned(server, &summary, error),
+                Msg::ModUpdatePlanned {
+                    server,
+                    summary,
+                    error,
+                } => self.on_mod_update_planned(server, &summary, error),
+                Msg::PluginInstalled {
+                    id,
+                    version,
+                    pending,
+                    verb,
+                    setup,
+                    error,
+                } => self.on_plugin_installed(&id, &version, pending, verb, setup, error),
+                Msg::RemoteProbed {
+                    target,
+                    name,
+                    code,
+                    read_only,
+                    fingerprint,
+                    server_name,
+                    agent_version,
+                    error,
+                } => self.on_remote_probed(
+                    &target,
+                    &name,
+                    &code,
+                    read_only,
+                    &fingerprint,
+                    &server_name,
+                    &agent_version,
+                    error,
+                ),
             }
         }
     }
@@ -250,6 +448,11 @@ impl App {
                         FormPurpose::Settings => self.submit_settings(&pairs),
                         FormPurpose::JavaInstall => self.submit_java_install(&pairs),
                         FormPurpose::ServerCreate => self.submit_server_create(&pairs),
+                        FormPurpose::RemoteConnect => self.submit_remote_connect(&pairs),
+                        FormPurpose::PluginInstall => self.submit_plugin_install(&pairs),
+                        FormPurpose::ServerLink => self.submit_server_link(&pairs),
+                        FormPurpose::ConfigSet { key } => self.submit_config_set(&key, &pairs),
+                        FormPurpose::WorkspaceInit => self.submit_workspace_init(&pairs),
                     },
                 },
                 Modal::Confirm {
@@ -270,12 +473,19 @@ impl App {
                         self.modal = Some(Modal::Picker { picker, purpose });
                     }
                     PickerOutcome::Cancel => {
-                        self.create_variant = None;
-                        self.create_version = None;
+                        self.reset_create_state();
                         self.toast = Some("已取消".to_owned());
                     }
                     PickerOutcome::Choose(choice) => self.on_pick(picker, purpose, choice),
+                    PickerOutcome::Search(keyword) => {
+                        self.on_picker_search(picker, purpose, &keyword);
+                    }
                 },
+                Modal::Info {
+                    title,
+                    body,
+                    scroll,
+                } => self.handle_info_modal(title, body, scroll, chord),
             }
             return;
         }
@@ -285,6 +495,26 @@ impl App {
             Mode::Search => self.text_input(chord, TextTarget::Search),
             Mode::Normal | Mode::Select => self.normal_key(chord),
         }
+    }
+
+    /// 信息浮层按键：滚动或关闭
+    fn handle_info_modal(&mut self, title: String, body: String, scroll: u16, chord: Chord) {
+        let scroll = match chord.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
+                self.modal = None;
+                return;
+            }
+            KeyCode::Char('j') | KeyCode::Down => scroll.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
+            KeyCode::PageDown => scroll.saturating_add(10),
+            KeyCode::PageUp => scroll.saturating_sub(10),
+            _ => scroll,
+        };
+        self.modal = Some(Modal::Info {
+            title,
+            body,
+            scroll,
+        });
     }
 
     fn normal_key(&mut self, chord: Chord) {
@@ -421,10 +651,21 @@ impl App {
 
     /// 分派备份 / Java / 插件动作；命中返回 `true`（已处理并设置提示 / 浮层）
     fn dispatch_action(&mut self, id: &str) -> bool {
+        if self.server_tools_action(id) {
+            return true;
+        }
         let name = self.view.current().map(|s| s.name.clone());
         match id {
-            "server.create" => {
-                self.open_server_create();
+            "server.create" => self.open_server_create(),
+            "server.remove" => self.open_remove_selected(),
+            "remote.connect" => self.open_remote_connect(),
+            "config.show" => self.show_config(),
+            "config.set" | "config.unset" => self.open_config_key_picker(id == "config.unset"),
+            "workspace.list" | "workspace.use" => self.open_workspace_picker(),
+            "workspace.init" => self.open_workspace_init(),
+            "workspace.doctor" => {
+                self.toast = Some("正在体检工作区…".to_owned());
+                self.source.workspace_doctor();
             }
             "server.backup.create" => {
                 let Some(n) = name else {
@@ -491,6 +732,358 @@ impl App {
                 self.refresh_tab();
                 self.toast = Some("已刷新备份".to_owned());
             }
+            "java.list" | "java.scan" | "java.install" | "java.uninstall" => {
+                self.java_action(id);
+            }
+            "plugin.enable" | "plugin.disable" | "plugin.start" | "plugin.stop"
+            | "plugin.status" => {
+                self.plugin_action(id);
+            }
+            "plugin.install" | "plugin.update" | "plugin.rollback" => {
+                self.plugin_write_action(id);
+            }
+            "plugin.remove" | "plugin.grant" | "plugin.revoke" | "plugin.verify"
+            | "plugin.logs" => {
+                self.plugin_admin_action(id);
+            }
+            "remote.ping" => self.remote_ping_action(),
+            "remote.reconnect" => self.remote_reconnect_action(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// 服务器核心 / 版本 / 日志 / 输入 / 设置 / 链接 / Mod 动作
+    fn server_tools_action(&mut self, id: &str) -> bool {
+        match id {
+            "server.install" => self.open_server_install(),
+            "server.version" => self.show_server_version(),
+            "server.logs" => self.open_logs(),
+            "server.send" => self.focus_console_input(),
+            "server.set" => self.open_settings(),
+            "server.link" => self.open_server_link(),
+            "server.props" => self.show_server_props(),
+            "server.mod.fix" => self.open_mod_fix(),
+            "server.mod.disable"
+            | "server.mod.remove"
+            | "server.mod.update"
+            | "server.mod.outdated" => self.mod_action(id),
+            _ => return false,
+        }
+        true
+    }
+
+    /// 服务器核心安装 / 版本 / 日志 / 发送命令
+    fn open_server_install(&mut self) {
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.toast = Some("未选择服务器".to_owned());
+            return;
+        };
+        self.open_confirm(
+            Confirm::new(
+                format!("安装核心 · {server}"),
+                "按已注册的变体与版本重新下载并安装核心文件？",
+            ),
+            Pending::ServerInstall(server),
+        );
+    }
+
+    fn show_server_version(&mut self) {
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.toast = Some("未选择服务器".to_owned());
+            return;
+        };
+        match self.source.server_version(&server) {
+            Ok(msg) => self.toast = Some(msg),
+            Err(err) => self.toast = Some(err),
+        }
+    }
+
+    fn open_logs(&mut self) {
+        self.pane = Pane::Console;
+        self.reload_console();
+        self.toast = Some("已打开控制台（日志尾部）".to_owned());
+    }
+
+    fn focus_console_input(&mut self) {
+        self.pane = Pane::Console;
+        self.mode = Mode::Insert;
+        self.input.clear();
+        self.toast = Some("输入控制台命令并回车发送".to_owned());
+    }
+
+    /// Mod 页动作：停用 / 移除 / 更新 / 过时
+    fn mod_action(&mut self, id: &str) {
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.toast = Some("未选择服务器".to_owned());
+            return;
+        };
+        match id {
+            "server.mod.disable" => {
+                let Some(file) = self.selected_id(Tab::Mods) else {
+                    self.toast = Some("请先在「Mod」页选择文件".to_owned());
+                    return;
+                };
+                let result = self.source.mod_disable(&server, &file);
+                self.finish_mods(result);
+            }
+            "server.mod.remove" => {
+                let Some(file) = self.selected_id(Tab::Mods) else {
+                    self.toast = Some("请先在「Mod」页选择文件".to_owned());
+                    return;
+                };
+                self.open_confirm(
+                    Confirm::new(
+                        format!("移除 Mod {file}"),
+                        format!("移入回收站，可恢复；确认移除 {file}？"),
+                    ),
+                    Pending::ModRemove { server, file },
+                );
+            }
+            "server.mod.update" => {
+                self.toast = Some(format!("正在检查 {server} 的 Mod 更新…"));
+                self.source.mod_update_plan(&server);
+            }
+            "server.mod.outdated" => {
+                self.toast = Some(format!("正在检查 {server} 的 Mod 更新…"));
+                self.source.mod_outdated(&server);
+            }
+            _ => {}
+        }
+    }
+
+    /// 插件管理动作：卸载 / 授予能力 / 撤销能力
+    fn plugin_admin_action(&mut self, id: &str) {
+        let Some(pid) = self.selected_id(Tab::Plugins) else {
+            self.toast = Some("请先在「插件」页选择插件".to_owned());
+            return;
+        };
+        match id {
+            "plugin.remove" => {
+                self.open_confirm(
+                    Confirm::typed(
+                        format!("卸载插件 {pid}"),
+                        "将删除产物、记录、日志与数据，不可恢复；输入插件 id 确认",
+                        pid.clone(),
+                    ),
+                    Pending::PluginRemove(pid),
+                );
+            }
+            "plugin.verify" => {
+                self.toast = Some(format!("正在校验插件 {pid}…"));
+                self.source.plugin_verify(&pid);
+            }
+            "plugin.logs" => {
+                self.toast = Some(format!("正在读取插件 {pid} 的日志…"));
+                self.source.plugin_logs(&pid);
+            }
+            "plugin.grant" | "plugin.revoke" => {
+                let granted = id == "plugin.revoke";
+                let choices = match self.source.plugin_capability_choices(&pid, granted) {
+                    Ok(choices) => choices,
+                    Err(err) => {
+                        self.toast = Some(err);
+                        return;
+                    }
+                };
+                if choices.is_empty() {
+                    self.toast = Some(if granted {
+                        "该插件没有已授权能力".to_owned()
+                    } else {
+                        "该插件没有待授权能力".to_owned()
+                    });
+                    return;
+                }
+                let labels: Vec<String> = choices.iter().map(|item| item.label.clone()).collect();
+                self.pending_choices = choices;
+                let purpose = if granted {
+                    PickerPurpose::PluginRevoke { id: pid }
+                } else {
+                    PickerPurpose::PluginGrant { id: pid }
+                };
+                self.modal = Some(Modal::Picker {
+                    picker: Picker::new(
+                        if granted {
+                            "选择要撤销的能力"
+                        } else {
+                            "选择要授予的能力"
+                        },
+                        labels,
+                    ),
+                    purpose,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// 打开链接外部目录表单
+    fn open_server_link(&mut self) {
+        use super::form::Field;
+        let fields = vec![
+            Field::text("path", "目录路径", ""),
+            Field::text("name", "服务器名（留空自动取名）", ""),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new("链接服务器目录", fields),
+            purpose: FormPurpose::ServerLink,
+        });
+    }
+
+    /// 提交链接目录表单
+    fn submit_server_link(&mut self, pairs: &[(String, String)]) {
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let path = get("path");
+        let name = get("name");
+        if path.is_empty() {
+            self.toast = Some("目录路径不能为空".to_owned());
+            return;
+        }
+        match self.source.server_link(&path, &name) {
+            Ok(msg) => {
+                self.toast = Some(msg);
+                self.reload_workspace();
+                self.reload_console();
+                self.refresh_tab();
+            }
+            Err(err) => self.toast = Some(err),
+        }
+    }
+
+    /// 选择配置键（设置或重置）
+    fn open_config_key_picker(&mut self, unset: bool) {
+        let choices = self.source.config_keys();
+        if choices.is_empty() {
+            self.toast = Some("没有可用的配置项".to_owned());
+            return;
+        }
+        let labels: Vec<String> = choices.iter().map(|item| item.label.clone()).collect();
+        self.pending_choices = choices;
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new(
+                if unset {
+                    "重置配置项"
+                } else {
+                    "设置配置项"
+                },
+                labels,
+            ),
+            purpose: PickerPurpose::ConfigKey { unset },
+        });
+    }
+
+    /// 提交配置项设置表单
+    fn submit_config_set(&mut self, key: &str, pairs: &[(String, String)]) {
+        let value = pairs
+            .iter()
+            .find(|(k, _)| k == "value")
+            .map(|(_, v)| v.trim().to_owned())
+            .unwrap_or_default();
+        let result = self.source.config_set(key, &value);
+        self.finish_sync(result);
+    }
+
+    /// 读取并展示 server.properties 原文
+    fn show_server_props(&mut self) {
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.toast = Some("未选择服务器".to_owned());
+            return;
+        };
+        match self.source.server_props(&server) {
+            Ok(body) => self.open_info(format!("server.properties · {server}"), body),
+            Err(err) => self.toast = Some(err),
+        }
+    }
+
+    /// 打开初始化工作区表单
+    fn open_workspace_init(&mut self) {
+        use super::form::Field;
+        let fields = vec![
+            Field::text("name", "工作区名称（目录留空时必填）", ""),
+            Field::text("dir", "目录路径（留空用数据目录）", ""),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new("初始化工作区", fields),
+            purpose: FormPurpose::WorkspaceInit,
+        });
+    }
+
+    /// 提交初始化工作区表单
+    fn submit_workspace_init(&mut self, pairs: &[(String, String)]) {
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let name = get("name");
+        let dir = get("dir");
+        if name.is_empty() && dir.is_empty() {
+            self.toast = Some("工作区名称或目录至少填一项".to_owned());
+            return;
+        }
+        match self.source.workspace_init(&name, &dir) {
+            Ok(msg) => {
+                self.toast = Some(msg);
+                self.reload_workspace();
+                self.reload_console();
+                self.refresh_tab();
+            }
+            Err(err) => self.toast = Some(err),
+        }
+    }
+
+    /// 重连远端页选中的远端
+    fn remote_reconnect_action(&mut self) {
+        let Some(name) = self.selected_id(Tab::Remotes) else {
+            self.toast = Some("请先在「远端」页选择远端".to_owned());
+            return;
+        };
+        self.toast = Some(format!("正在重连 {name}…"));
+        self.source.remote_reconnect(&name);
+    }
+
+    /// 打开工作区切换选择器
+    fn open_workspace_picker(&mut self) {
+        let choices = match self.source.workspace_choices() {
+            Ok(choices) => choices,
+            Err(err) => {
+                self.toast = Some(err);
+                return;
+            }
+        };
+        if choices.is_empty() {
+            self.toast = Some("暂无工作区".to_owned());
+            return;
+        }
+        let labels: Vec<String> = choices.iter().map(|item| item.label.clone()).collect();
+        self.pending_choices = choices;
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new("切换工作区", labels),
+            purpose: PickerPurpose::WorkspaceUse,
+        });
+    }
+
+    /// ping 远端页选中的远端
+    fn remote_ping_action(&mut self) {
+        let Some(name) = self.selected_id(Tab::Remotes) else {
+            self.toast = Some("请先在「远端」页选择远端".to_owned());
+            return;
+        };
+        self.toast = Some(format!("正在 ping {name}…"));
+        self.source.remote_ping(&name);
+    }
+
+    /// Java 列表 / 扫描 / 安装 / 卸载
+    fn java_action(&mut self, id: &str) {
+        match id {
             "java.list" => {
                 self.refresh_tab();
                 self.toast = Some("已刷新 Java".to_owned());
@@ -505,20 +1098,15 @@ impl App {
             "java.uninstall" => {
                 let Some(path) = self.selected_id(Tab::Java) else {
                     self.toast = Some("请先在「Java」页选择运行时".to_owned());
-                    return true;
+                    return;
                 };
                 self.open_confirm(
                     Confirm::new("卸载 Java", format!("注销并删除运行时？\n{path}")),
                     Pending::JavaUninstall(path),
                 );
             }
-            "plugin.enable" | "plugin.disable" | "plugin.start" | "plugin.stop"
-            | "plugin.status" => {
-                self.plugin_action(id);
-            }
-            _ => return false,
+            _ => {}
         }
-        true
     }
 
     /// 对插件页选中插件执行启用 / 停用 / 启动 / 停止 / 状态
@@ -535,6 +1123,86 @@ impl App {
             _ => self.source.plugin_status(&pid),
         };
         self.finish_sync(result);
+    }
+
+    /// 插件安装 / 更新 / 回滚
+    fn plugin_write_action(&mut self, id: &str) {
+        match id {
+            "plugin.install" => self.open_plugin_install(),
+            "plugin.update" => {
+                let Some(pid) = self.selected_id(Tab::Plugins) else {
+                    self.toast = Some("请先在「插件」页选择插件".to_owned());
+                    return;
+                };
+                self.open_confirm(
+                    Confirm::new(
+                        format!("更新插件 {pid}"),
+                        "按记录里的安装来源重新拉取并升级？",
+                    ),
+                    Pending::PluginUpdate(pid),
+                );
+            }
+            "plugin.rollback" => {
+                let Some(pid) = self.selected_id(Tab::Plugins) else {
+                    self.toast = Some("请先在「插件」页选择插件".to_owned());
+                    return;
+                };
+                self.open_confirm(
+                    Confirm::new(format!("回滚插件 {pid}"), "切换到上一版本？"),
+                    Pending::PluginRollback(pid),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// 打开插件安装表单
+    fn open_plugin_install(&mut self) {
+        use super::form::Field;
+        let fields = vec![Field::text(
+            "source",
+            "来源（GitHub 链接 / URL / 本地路径）",
+            "",
+        )];
+        self.modal = Some(Modal::Form {
+            form: Form::new("安装插件", fields),
+            purpose: FormPurpose::PluginInstall,
+        });
+    }
+
+    /// 打开远端连接表单
+    fn open_remote_connect(&mut self) {
+        use super::form::Field;
+        let fields = vec![
+            Field::text("target", "远端地址 host[:port]", ""),
+            Field::text("name", "名称（留空自动命名）", ""),
+            Field::text("code", "配对码（对端 serve 屏幕显示）", ""),
+            Field::choice(
+                "read_only",
+                "只读",
+                "false",
+                vec!["false".to_owned(), "true".to_owned()],
+            ),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new("连接远端", fields),
+            purpose: FormPurpose::RemoteConnect,
+        });
+    }
+
+    /// 打开 Mod 修复来源选择
+    fn open_mod_fix(&mut self) {
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.toast = Some("未选择服务器".to_owned());
+            return;
+        };
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new(
+                format!("修复 Mod · {server}"),
+                vec!["按元数据检查".to_owned(), "按启动日志归因".to_owned()],
+            ),
+            purpose: PickerPurpose::ModFix { server },
+        });
     }
 
     /// 应用一个语义动作
@@ -737,6 +1405,15 @@ impl App {
         }
     }
 
+    /// 打开只读文本信息浮层
+    fn open_info(&mut self, title: impl Into<String>, body: impl Into<String>) {
+        self.modal = Some(Modal::Info {
+            title: title.into(),
+            body: body.into(),
+            scroll: 0,
+        });
+    }
+
     /// 打开确认浮层
     fn open_confirm(&mut self, dialog: Confirm, pending: Pending) {
         self.modal = Some(Modal::Confirm { dialog, pending });
@@ -767,37 +1444,245 @@ impl App {
             self.toast = Some("没有可用的服务端变体".to_owned());
             return;
         }
-        self.create_variant = None;
-        self.create_version = None;
+        self.reset_create_state();
         self.modal = Some(Modal::Picker {
             picker: Picker::new("选择变体", variants),
             purpose: PickerPurpose::CreateVariant,
         });
     }
 
-    /// 选择器选中：按步骤推进建服向导
+    /// 删除当前选中服务器：先选是否连磁盘数据一起删
+    fn open_remove_selected(&mut self) {
+        let Some(name) = self.view.current().map(|s| s.name.clone()) else {
+            self.toast = Some("未选择服务器".to_owned());
+            return;
+        };
+        self.open_remove_server(name);
+    }
+
+    /// 打开删除服务器：先选是否连磁盘数据一起删
+    fn open_remove_server(&mut self, name: String) {
+        self.reset_create_state();
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new(
+                format!("删除服务器 · {name}"),
+                vec![
+                    RemoveChoice::Unregister.label().to_owned(),
+                    RemoveChoice::Purge.label().to_owned(),
+                ],
+            ),
+            purpose: PickerPurpose::RemoveServer { name },
+        });
+    }
+
+    /// 清空建服 / 选择器中间状态
+    fn reset_create_state(&mut self) {
+        self.create_variant = None;
+        self.create_version = None;
+        self.create_source = None;
+        self.create_modpack_project = None;
+        self.create_modpack_title = None;
+        self.pending_choices.clear();
+    }
+
+    /// 按展示标签取回候选项（选择器只回传标签）
+    fn take_choice(&self, label: &str) -> Option<ChoiceItem> {
+        self.pending_choices
+            .iter()
+            .find(|item| item.label == label)
+            .cloned()
+    }
+
+    /// 选择器选中：按步骤推进建服 / 删除向导
     fn on_pick(&mut self, mut picker: Picker, purpose: PickerPurpose, choice: String) {
         match purpose {
             PickerPurpose::CreateVariant => {
-                // 弹窗不关闭：原地切到「加载中」，版本就绪后在同一个弹窗里显示
-                self.create_variant = Some(choice.clone());
-                picker.begin_loading(format!("选择 {choice} 版本"));
-                self.modal = Some(Modal::Picker {
-                    picker,
-                    purpose: PickerPurpose::CreateVersion,
-                });
-                self.source.request_versions(&choice);
+                if let Some(source) = self.source.modpack_source_of(&choice) {
+                    // 整合包：原地转入整合包搜索，选中项目后再拉版本
+                    self.create_variant = Some(choice.clone());
+                    self.create_source = Some(source.clone());
+                    self.pending_choices.clear();
+                    picker.begin_loading(format!("搜索「{choice}」整合包"));
+                    picker.search_on_enter = true;
+                    self.modal = Some(Modal::Picker {
+                        picker,
+                        purpose: PickerPurpose::CreateModpackProject,
+                    });
+                    self.source.request_modpacks(&source, None);
+                } else {
+                    // 普通变体：原地切到「加载中」，版本就绪后在同一个弹窗里显示
+                    self.create_variant = Some(choice.clone());
+                    picker.begin_loading(format!("选择 {choice} 版本"));
+                    self.modal = Some(Modal::Picker {
+                        picker,
+                        purpose: PickerPurpose::CreateVersion,
+                    });
+                    self.source.request_versions(&choice);
+                }
             }
             PickerPurpose::CreateVersion => {
                 self.create_version = Some(choice);
                 self.open_create_name_form();
             }
+            PickerPurpose::CreateModpackProject => {
+                let Some(item) = self.take_choice(&choice) else {
+                    self.toast = Some("无效选择".to_owned());
+                    return;
+                };
+                let Some(source) = self.create_source.clone() else {
+                    self.toast = Some("整合包来源丢失，请重新创建".to_owned());
+                    return;
+                };
+                self.create_modpack_project = Some(item.id.clone());
+                self.create_modpack_title = Some(item.label.clone());
+                self.pending_choices.clear();
+                picker.begin_loading(format!("选择「{}」版本", item.label));
+                picker.search_on_enter = false;
+                self.modal = Some(Modal::Picker {
+                    picker,
+                    purpose: PickerPurpose::CreateModpackVersion,
+                });
+                self.source.request_modpack_versions(&source, &item.id);
+            }
+            PickerPurpose::CreateModpackVersion => {
+                let Some(item) = self.take_choice(&choice) else {
+                    self.toast = Some("无效选择".to_owned());
+                    return;
+                };
+                self.create_version = Some(item.id);
+                self.open_create_name_form();
+            }
+            PickerPurpose::RemoveServer { name } => {
+                let purge = choice == RemoveChoice::Purge.label();
+                let message = if purge {
+                    "将永久删除所有存档、备份与磁盘数据，无法恢复；输入服务器名确认"
+                } else {
+                    "将注销该服务器，磁盘数据保留；输入服务器名确认"
+                };
+                self.open_confirm(
+                    Confirm::typed(format!("删除服务器 {name}"), message, name.clone()),
+                    Pending::RemoveServer { name, purge },
+                );
+            }
+            PickerPurpose::ModFix { server } => {
+                let from_log = choice == "按启动日志归因";
+                self.toast = Some(format!("正在分析 {server} 的 Mod…"));
+                self.source.mod_fix_plan(&server, from_log);
+            }
+            PickerPurpose::PluginGrant { id } => {
+                self.on_pick_capability(&choice, id, true);
+            }
+            PickerPurpose::PluginRevoke { id } => {
+                self.on_pick_capability(&choice, id, false);
+            }
+            PickerPurpose::ConfigKey { unset } => self.on_pick_config_key(&choice, unset),
+            PickerPurpose::WorkspaceUse => self.on_pick_workspace(&choice),
+        }
+    }
+
+    /// 配置键选择：重置走确认，设置进入值表单
+    fn on_pick_config_key(&mut self, choice: &str, unset: bool) {
+        let Some(item) = self.take_choice(choice) else {
+            self.toast = Some("无效选择".to_owned());
+            return;
+        };
+        if unset {
+            self.open_confirm(
+                Confirm::new(
+                    format!("重置配置项 {}", item.id),
+                    "清除显式设置并恢复平台缺省？",
+                ),
+                Pending::ConfigUnset(item.id),
+            );
+            return;
+        }
+        let current = match self.source.config_value(&item.id) {
+            Ok(value) => value,
+            Err(err) => {
+                self.toast = Some(err);
+                return;
+            }
+        };
+        let label = format!("{} 的值", item.id);
+        let fields = vec![super::form::Field::text("value", &label, current)];
+        self.modal = Some(Modal::Form {
+            form: Form::new(format!("设置配置项 · {}", item.id), fields),
+            purpose: FormPurpose::ConfigSet { key: item.id },
+        });
+    }
+
+    /// 工作区选择：切换当前工作区并重读视图
+    fn on_pick_workspace(&mut self, choice: &str) {
+        let Some(item) = self.take_choice(choice) else {
+            self.toast = Some("无效选择".to_owned());
+            return;
+        };
+        match self.source.workspace_use(&item.id) {
+            Ok(msg) => {
+                self.toast = Some(msg);
+                self.reload_workspace();
+                self.reload_console();
+                self.refresh_tab();
+            }
+            Err(err) => self.toast = Some(err),
+        }
+    }
+
+    /// 插件能力选择：授予 / 撤销前再确认一次
+    fn on_pick_capability(&mut self, choice: &str, id: String, grant: bool) {
+        let Some(item) = self.take_choice(choice) else {
+            self.toast = Some("无效选择".to_owned());
+            return;
+        };
+        if grant {
+            self.open_confirm(
+                Confirm::new(
+                    format!("授予插件 {id} 能力"),
+                    format!("授予能力 {}？", item.label),
+                ),
+                Pending::PluginGrant {
+                    id,
+                    caps: vec![item],
+                },
+            );
+        } else {
+            self.open_confirm(
+                Confirm::new(
+                    format!("撤销插件 {id} 能力"),
+                    format!("撤销能力 {}？", item.label),
+                ),
+                Pending::PluginRevoke { id, cap: item.id },
+            );
+        }
+    }
+
+    /// 切到配置页
+    fn show_config(&mut self) {
+        self.set_tab(Tab::Config);
+        self.toast = Some("配置".to_owned());
+    }
+
+    /// 整合包搜索框回车：用当前过滤文本重新检索
+    fn on_picker_search(&mut self, mut picker: Picker, purpose: PickerPurpose, keyword: &str) {
+        match purpose {
+            PickerPurpose::CreateModpackProject => {
+                let Some(source) = self.create_source.clone() else {
+                    self.toast = Some("整合包来源丢失，请重新创建".to_owned());
+                    return;
+                };
+                self.pending_choices.clear();
+                picker.begin_loading(format!("搜索「{keyword}」整合包"));
+                self.modal = Some(Modal::Picker { picker, purpose });
+                self.source.request_modpacks(&source, Some(keyword));
+            }
+            // 其余选择器不支持远端搜索：保持原样，不吞掉按键
+            _ => self.modal = Some(Modal::Picker { picker, purpose }),
         }
     }
 
     /// 版本列表就绪：就地更新仍处于加载态的版本选择弹窗
     fn on_versions(&mut self, variant: &str, versions: Vec<String>, error: Option<String>) {
-        if self.create_variant.as_deref() != Some(variant) {
+        if self.create_variant.as_deref() != Some(variant) || self.create_source.is_some() {
             return;
         }
         let Some(Modal::Picker { picker, .. }) = self.modal.as_mut() else {
@@ -813,12 +1698,184 @@ impl App {
         }
     }
 
+    /// 整合包搜索结果就绪：就地填入仍处于加载态的项目选择弹窗
+    fn on_modpacks(
+        &mut self,
+        source: &str,
+        _keyword: Option<String>,
+        items: Vec<ChoiceItem>,
+        error: Option<String>,
+    ) {
+        if self.create_source.as_deref() != Some(source) {
+            return;
+        }
+        let Some(Modal::Picker { picker, purpose }) = self.modal.as_mut() else {
+            return;
+        };
+        if !matches!(purpose, PickerPurpose::CreateModpackProject) || !picker.loading {
+            return;
+        }
+        match error {
+            Some(err) => picker.set_error(format!("搜索失败：{err}")),
+            None if items.is_empty() => picker.set_error("没有匹配的整合包，输入关键词后回车重试"),
+            None => {
+                let (labels, items) = label_choices(items);
+                self.pending_choices = items;
+                picker.set_items(labels);
+            }
+        }
+    }
+
+    /// 整合包版本列表就绪：就地填入版本选择弹窗
+    fn on_modpack_versions(
+        &mut self,
+        source: &str,
+        project: &str,
+        items: Vec<ChoiceItem>,
+        error: Option<String>,
+    ) {
+        if self.create_source.as_deref() != Some(source)
+            || self.create_modpack_project.as_deref() != Some(project)
+        {
+            return;
+        }
+        let Some(Modal::Picker { picker, purpose }) = self.modal.as_mut() else {
+            return;
+        };
+        if !matches!(purpose, PickerPurpose::CreateModpackVersion) || !picker.loading {
+            return;
+        }
+        match error {
+            Some(err) => picker.set_error(format!("加载失败：{err}")),
+            None if items.is_empty() => picker.set_error("该整合包没有可用版本"),
+            None => {
+                let (labels, items) = label_choices(items);
+                self.pending_choices = items;
+                picker.set_items(labels);
+            }
+        }
+    }
+
+    /// Mod 修复计划就绪：展示摘要并请求确认
+    fn on_mod_fix_planned(&mut self, server: String, summary: &str, error: Option<String>) {
+        if let Some(err) = error {
+            self.toast = Some(format!("分析失败：{err}"));
+            return;
+        }
+        self.open_confirm(
+            Confirm::new(
+                format!("修复 Mod · {server}"),
+                format!("{summary}\n\n按此计划执行修复？"),
+            ),
+            Pending::ModFixApply(server),
+        );
+    }
+
+    /// Mod 更新计划就绪：展示摘要并请求确认
+    fn on_mod_update_planned(&mut self, server: String, summary: &str, error: Option<String>) {
+        if let Some(err) = error {
+            self.toast = Some(format!("检查更新失败：{err}"));
+            return;
+        }
+        self.open_confirm(
+            Confirm::new(
+                format!("更新 Mod · {server}"),
+                format!("{summary}\n\n按以上计划执行更新？"),
+            ),
+            Pending::ModUpdateApply(server),
+        );
+    }
+
+    /// 插件安装 / 更新完成：有待授权能力时弹确认，否则提示
+    fn on_plugin_installed(
+        &mut self,
+        id: &str,
+        version: &str,
+        pending: Vec<ChoiceItem>,
+        verb: &str,
+        setup: bool,
+        error: Option<String>,
+    ) {
+        if let Some(err) = error {
+            self.toast = Some(err);
+            return;
+        }
+        let setup_toast = if setup {
+            format!("；可运行 `mcsup plugin setup {id}` 补全配置")
+        } else {
+            String::new()
+        };
+        if pending.is_empty() {
+            self.toast = Some(format!("已{verb}插件 {id} {version}{setup_toast}"));
+            self.refresh_tab();
+            return;
+        }
+        let lines: Vec<String> = pending
+            .iter()
+            .map(|item| format!("- {}", item.label))
+            .collect();
+        let setup_note = if setup {
+            format!("\n\n注意：该插件声明了安装配置，授权后可用 `mcsup plugin setup {id}` 补全。")
+        } else {
+            String::new()
+        };
+        let message = format!(
+            "插件 {id} {version} 申请以下权限：\n{}\n\n授予以上权限？{setup_note}",
+            lines.join("\n")
+        );
+        self.open_confirm(
+            Confirm::new("授予插件权限", message),
+            Pending::PluginGrant {
+                id: id.to_owned(),
+                caps: pending,
+            },
+        );
+    }
+
+    /// 远端探测完成：展示指纹并请求确认
+    #[allow(clippy::too_many_arguments)]
+    fn on_remote_probed(
+        &mut self,
+        target: &str,
+        name: &str,
+        code: &str,
+        read_only: bool,
+        fingerprint: &str,
+        server_name: &str,
+        agent_version: &str,
+        error: Option<String>,
+    ) {
+        if let Some(err) = error {
+            self.toast = Some(err);
+            return;
+        }
+        let message = format!(
+            "首次连接 {name}（{target}）\n对端：{server_name}（{agent_version}）\n指纹：{fingerprint}\n\n确认信任这台机器并配对？"
+        );
+        self.open_confirm(
+            Confirm::new("确认远端指纹", message),
+            Pending::RemoteConnect {
+                target: target.to_owned(),
+                name: name.to_owned(),
+                fingerprint: fingerprint.to_owned(),
+                code: code.to_owned(),
+                read_only,
+            },
+        );
+    }
+
     /// 建服最后一步：输入名称
     fn open_create_name_form(&mut self) {
         use super::form::Field;
         let fields = vec![Field::text("name", "服务器名", "")];
+        let title = self
+            .create_modpack_title
+            .as_deref()
+            .map_or("新建服务器 · 命名".to_owned(), |title| {
+                format!("新建服务器 · {title}")
+            });
         self.modal = Some(Modal::Form {
-            form: Form::new("新建服务器 · 命名", fields),
+            form: Form::new(title, fields),
             purpose: FormPurpose::ServerCreate,
         });
     }
@@ -872,6 +1929,74 @@ impl App {
             Pending::AcceptEula(name) => {
                 self.handle_start(name, true);
             }
+            Pending::RemoveServer { name, purge } => {
+                match self.source.remove_server(&name, purge) {
+                    Ok(msg) => {
+                        self.toast = Some(msg);
+                        // 列表里已经少了一台，必须重读工作区而不是只刷新当前页
+                        self.reload_workspace();
+                        self.reload_console();
+                        self.refresh_tab();
+                    }
+                    Err(err) => self.toast = Some(err),
+                }
+            }
+            Pending::ModFixApply(server) => {
+                self.toast = Some(format!("正在执行 {server} 的修复…"));
+                self.source.mod_fix_apply(&server);
+            }
+            Pending::ModRemove { server, file } => {
+                let result = self.source.mod_remove(&server, &file);
+                self.finish_mods(result);
+            }
+            Pending::ModUpdateApply(server) => {
+                self.toast = Some(format!("正在更新 {server} 的 Mod…"));
+                self.source.mod_update_apply(&server);
+            }
+            Pending::ServerInstall(server) => {
+                self.toast = Some(format!("正在安装 {server} 的核心…"));
+                self.source.server_install(&server);
+            }
+            Pending::PluginRemove(id) => {
+                let result = self.source.plugin_remove(&id);
+                self.finish_sync(result);
+            }
+            Pending::PluginRevoke { id, cap } => {
+                let result = self.source.plugin_revoke(&id, &cap);
+                self.finish_sync(result);
+            }
+            Pending::PluginRollback(id) => {
+                let result = self.source.plugin_rollback(&id);
+                self.finish_sync(result);
+            }
+            Pending::PluginUpdate(id) => {
+                self.toast = Some(format!("正在更新插件 {id}…"));
+                self.source.plugin_update(&id);
+            }
+            Pending::PluginInstall(source) => {
+                self.toast = Some("正在安装插件…".to_owned());
+                self.source.plugin_install(&source);
+            }
+            Pending::PluginGrant { id, caps } => {
+                let names: Vec<String> = caps.iter().map(|cap| cap.id.clone()).collect();
+                let result = self.source.plugin_grant_all(&id, &names);
+                self.finish_sync(result);
+            }
+            Pending::ConfigUnset(key) => {
+                let result = self.source.config_unset(&key);
+                self.finish_sync(result);
+            }
+            Pending::RemoteConnect {
+                target,
+                name,
+                fingerprint,
+                code,
+                read_only,
+            } => {
+                self.toast = Some(format!("正在配对 {name}…"));
+                self.source
+                    .remote_enroll(&target, &name, &fingerprint, &code, read_only);
+            }
         }
     }
 
@@ -881,6 +2006,19 @@ impl App {
             Ok(msg) => {
                 self.toast = Some(msg);
                 self.refresh_tab();
+            }
+            Err(err) => self.toast = Some(err),
+        }
+    }
+
+    /// Mod 页同步动作结果 → 提示并重新拉取当前服务器的 Mod 列表
+    fn finish_mods(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(msg) => {
+                self.toast = Some(msg);
+                self.refresh_tab();
+                let server = self.view.current().map(|s| s.name.clone());
+                self.source.request_mods(server.as_deref());
             }
             Err(err) => self.toast = Some(err),
         }
@@ -937,10 +2075,63 @@ impl App {
             self.toast = Some("未选择版本".to_owned());
             return;
         };
-        self.create_variant = None;
-        self.create_version = None;
-        self.toast = Some(format!("正在创建 {name}（{variant} {version}）…"));
-        self.source.server_create(&name, &version, &variant);
+        let source = self.create_source.clone();
+        let project = self.create_modpack_project.clone();
+        let title = self
+            .create_modpack_title
+            .clone()
+            .unwrap_or_else(|| variant.clone());
+        self.reset_create_state();
+        if let (Some(source), Some(project)) = (source, project) {
+            self.toast = Some(format!("正在创建 {name}（{title} {version}）…"));
+            self.source
+                .server_create_modpack(&name, &source, &project, &version);
+        } else {
+            self.toast = Some(format!("正在创建 {name}（{variant} {version}）…"));
+            self.source.server_create(&name, &version, &variant);
+        }
+    }
+
+    /// 提交远端连接表单：先探测，确认指纹后再配对
+    fn submit_remote_connect(&mut self, pairs: &[(String, String)]) {
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let target = get("target");
+        let name = get("name");
+        let code = get("code");
+        let read_only = get("read_only").eq_ignore_ascii_case("true");
+        if target.is_empty() {
+            self.toast = Some("远端地址不能为空".to_owned());
+            return;
+        }
+        if code.is_empty() {
+            self.toast = Some("配对码不能为空".to_owned());
+            return;
+        }
+        self.toast = Some(format!("正在探测 {target}…"));
+        self.source.remote_probe(&target, &name, &code, read_only);
+    }
+
+    /// 提交插件安装表单：先确认来源，再后台安装
+    fn submit_plugin_install(&mut self, pairs: &[(String, String)]) {
+        let source = pairs
+            .iter()
+            .find(|(k, _)| k == "source")
+            .map(|(_, v)| v.trim().to_owned())
+            .unwrap_or_default();
+        if source.is_empty() {
+            self.toast = Some("插件来源不能为空".to_owned());
+            return;
+        }
+        self.open_confirm(
+            Confirm::new("安装插件", format!("确认安装插件？\n来源：{source}")),
+            Pending::PluginInstall(source),
+        );
     }
 
     /// 刷新控制台历史（切换服务器 / 接真实数据时调用）
@@ -1051,6 +2242,29 @@ impl App {
         }
         true
     }
+}
+
+/// 为候选项生成唯一展示标签，并保证标签 → 项的回查不歧义
+///
+/// 选择器只回传标签；同名项目（不同 id）会让回查命中第一个。重名时追加 id
+/// 后缀，使每个标签在本次列表内唯一。
+fn label_choices(mut items: Vec<ChoiceItem>) -> (Vec<String>, Vec<ChoiceItem>) {
+    let mut seen = std::collections::HashSet::new();
+    for item in &mut items {
+        if seen.insert(item.label.clone()) {
+            continue;
+        }
+        let base = item.label.clone();
+        let mut candidate = format!("{base} · {}", item.id);
+        let mut n = 2;
+        while !seen.insert(candidate.clone()) {
+            candidate = format!("{base} · {} ({n})", item.id);
+            n += 1;
+        }
+        item.label = candidate;
+    }
+    let labels = items.iter().map(|item| item.label.clone()).collect();
+    (labels, items)
 }
 
 /// 排序用的状态序（运行优先）
@@ -1386,6 +2600,695 @@ mod tests {
         a.handle_chord(chord(KeyCode::Enter)); // 最后一项 → 提交
         assert!(a.modal.is_none());
         assert!(a.toast.as_deref().unwrap_or_default().contains("正在创建"));
+    }
+
+    #[test]
+    fn server_remove_confirms_with_typed_name_then_unregisters() {
+        let mut a = app();
+        a.apply(Action::Run("server.remove"));
+        // 先选处理方式：默认「仅注销」
+        match &a.modal {
+            Some(Modal::Picker { purpose, .. }) => {
+                assert!(matches!(
+                    purpose,
+                    PickerPurpose::RemoveServer { name } if name == "survival"
+                ));
+            }
+            _ => panic!("expected remove picker"),
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        match &a.modal {
+            Some(Modal::Confirm { dialog, .. }) => {
+                assert_eq!(dialog.expect.as_deref(), Some("survival"));
+            }
+            _ => panic!("expected typed confirm"),
+        }
+        for c in "survival".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_none());
+        assert!(a.toast.as_deref().unwrap_or_default().contains("已注销"));
+    }
+
+    #[test]
+    fn server_remove_purge_selects_dangerous_branch() {
+        let mut a = app();
+        a.apply(Action::Run("server.remove"));
+        a.handle_chord(chord(KeyCode::Down));
+        a.handle_chord(chord(KeyCode::Enter));
+        match &a.modal {
+            Some(Modal::Confirm { pending, .. }) => {
+                assert!(matches!(pending, Pending::RemoveServer { purge: true, .. }));
+            }
+            _ => panic!("expected typed confirm"),
+        }
+    }
+
+    #[test]
+    fn server_create_modpack_walks_project_and_version() {
+        let mut a = app();
+        a.apply(Action::Run("server.create"));
+        for _ in 0..3 {
+            a.handle_chord(chord(KeyCode::Down)); // vanilla → modrinth
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert_eq!(a.create_source.as_deref(), Some("modrinth"));
+        match &a.modal {
+            Some(Modal::Picker { picker, purpose }) => {
+                assert!(matches!(purpose, PickerPurpose::CreateModpackProject));
+                assert!(picker.loading);
+                assert!(picker.search_on_enter);
+            }
+            _ => panic!("expected modpack project picker"),
+        }
+        a.on_modpacks(
+            "modrinth",
+            None,
+            vec![ChoiceItem {
+                id: "abc".to_owned(),
+                label: "Fabulously Optimized".to_owned(),
+            }],
+            None,
+        );
+        a.handle_chord(chord(KeyCode::Enter));
+        assert_eq!(a.create_modpack_project.as_deref(), Some("abc"));
+        match &a.modal {
+            Some(Modal::Picker { picker, purpose }) => {
+                assert!(matches!(purpose, PickerPurpose::CreateModpackVersion));
+                assert!(picker.loading);
+                assert!(!picker.search_on_enter);
+            }
+            _ => panic!("expected modpack version picker"),
+        }
+        a.on_modpack_versions(
+            "modrinth",
+            "abc",
+            vec![ChoiceItem {
+                id: "v1".to_owned(),
+                label: "1.0.0 · release · 服务端".to_owned(),
+            }],
+            None,
+        );
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Form {
+                purpose: FormPurpose::ServerCreate,
+                ..
+            })
+        ));
+        for c in "pack1".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_none());
+        let toast = a.toast.as_deref().unwrap_or_default();
+        assert!(toast.contains("正在创建"));
+        assert!(toast.contains("Fabulously Optimized"));
+    }
+
+    #[test]
+    fn modpack_project_enter_with_filter_searches() {
+        let mut a = app();
+        a.apply(Action::Run("server.create"));
+        for _ in 0..3 {
+            a.handle_chord(chord(KeyCode::Down));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        a.on_modpacks(
+            "modrinth",
+            None,
+            vec![ChoiceItem {
+                id: "abc".to_owned(),
+                label: "Alpha".to_owned(),
+            }],
+            None,
+        );
+        for c in "opt".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        match &a.modal {
+            Some(Modal::Picker { picker, purpose }) => {
+                assert!(matches!(purpose, PickerPurpose::CreateModpackProject));
+                assert!(picker.loading, "回车应发起远端搜索");
+                assert_eq!(picker.title, "搜索「opt」整合包");
+            }
+            _ => panic!("expected modpack project picker"),
+        }
+    }
+
+    #[test]
+    fn duplicate_choice_labels_are_disambiguated() {
+        let items = vec![
+            ChoiceItem {
+                id: "1".to_owned(),
+                label: "Same".to_owned(),
+            },
+            ChoiceItem {
+                id: "2".to_owned(),
+                label: "Same".to_owned(),
+            },
+        ];
+        let (labels, items) = label_choices(items);
+        assert_eq!(labels, vec!["Same".to_owned(), "Same · 2".to_owned()]);
+        assert_eq!(items[1].id, "2");
+    }
+
+    #[test]
+    fn server_remove_reloads_workspace() {
+        struct RemoveSource {
+            removed: std::cell::RefCell<Option<String>>,
+        }
+        impl DataSource for RemoveSource {
+            fn workspace(&self) -> WorkspaceView {
+                let mut view = WorkspaceView::sample();
+                if let Some(name) = self.removed.borrow().as_deref() {
+                    view.servers.retain(|s| s.name != name);
+                }
+                view
+            }
+            fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+                Vec::new()
+            }
+            fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+                Vec::new()
+            }
+            fn remove_server(&self, name: &str, _purge: bool) -> Result<String, String> {
+                *self.removed.borrow_mut() = Some(name.to_owned());
+                Ok(format!("已注销 {name}"))
+            }
+        }
+        let mut a = App::new(Box::new(RemoveSource {
+            removed: std::cell::RefCell::new(None),
+        }));
+        a.apply(Action::Run("server.remove"));
+        a.handle_chord(chord(KeyCode::Enter));
+        for c in "survival".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.view.servers.iter().all(|s| s.name != "survival"));
+    }
+
+    #[test]
+    fn remote_connect_probes_then_confirms_fingerprint() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let pairs = vec![
+            ("target".to_owned(), "127.0.0.1".to_owned()),
+            ("name".to_owned(), String::new()),
+            ("code".to_owned(), "1234-5678".to_owned()),
+            ("read_only".to_owned(), "false".to_owned()),
+        ];
+        a.submit_remote_connect(&pairs);
+        assert!(a.toast.as_deref().unwrap_or_default().contains("正在探测"));
+        tx.send(Msg::RemoteProbed {
+            target: "127.0.0.1:7681".to_owned(),
+            name: "r1".to_owned(),
+            code: "1234-5678".to_owned(),
+            read_only: false,
+            fingerprint: "ab:cd".to_owned(),
+            server_name: "peer".to_owned(),
+            agent_version: "0.1.0".to_owned(),
+            error: None,
+        })
+        .expect("send");
+        a.tick();
+        match &a.modal {
+            Some(Modal::Confirm { pending, .. }) => {
+                assert!(matches!(pending, Pending::RemoteConnect { name, .. } if name == "r1"));
+            }
+            _ => panic!("expected fingerprint confirm"),
+        }
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(a.modal.is_none());
+        assert!(a.toast.as_deref().unwrap_or_default().contains("正在配对"));
+    }
+
+    #[test]
+    fn remote_connect_requires_target_and_code() {
+        let mut a = app();
+        a.submit_remote_connect(&[
+            ("target".to_owned(), String::new()),
+            ("code".to_owned(), "1234".to_owned()),
+        ]);
+        assert_eq!(a.toast.as_deref(), Some("远端地址不能为空"));
+        a.submit_remote_connect(&[
+            ("target".to_owned(), "127.0.0.1".to_owned()),
+            ("code".to_owned(), String::new()),
+        ]);
+        assert_eq!(a.toast.as_deref(), Some("配对码不能为空"));
+    }
+
+    #[test]
+    fn plugin_install_grants_pending_capabilities() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        a.submit_plugin_install(&[("source".to_owned(), "github.com/o/r".to_owned())]);
+        match &a.modal {
+            Some(Modal::Confirm { pending, .. }) => {
+                assert!(matches!(pending, Pending::PluginInstall(_)));
+            }
+            _ => panic!("expected install confirm"),
+        }
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(a.modal.is_none());
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("正在安装插件")
+        );
+        tx.send(Msg::PluginInstalled {
+            id: "demo".to_owned(),
+            version: "1.0.0".to_owned(),
+            pending: vec![ChoiceItem {
+                id: "files:write".to_owned(),
+                label: "files:write（写入服务器文件）".to_owned(),
+            }],
+            verb: "安装",
+            setup: false,
+            error: None,
+        })
+        .expect("send");
+        a.tick();
+        match &a.modal {
+            Some(Modal::Confirm { pending, .. }) => {
+                assert!(matches!(pending, Pending::PluginGrant { id, .. } if id == "demo"));
+            }
+            _ => panic!("expected grant confirm"),
+        }
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(a.modal.is_none());
+        assert!(a.toast.as_deref().unwrap_or_default().contains("已授权"));
+    }
+
+    #[test]
+    fn plugin_rollback_requires_plugin_tab_then_confirms() {
+        let mut a = app();
+        a.apply(Action::Run("plugin.rollback"));
+        assert!(a.toast.as_deref().unwrap_or_default().contains("插件"));
+        a.apply(Action::Tab(6));
+        assert_eq!(a.tab, Tab::Plugins);
+        a.apply(Action::Run("plugin.rollback"));
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(a.modal.is_none());
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已回滚插件")
+        );
+    }
+
+    #[test]
+    fn mod_fix_plans_then_confirms_and_applies() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        a.apply(Action::Run("server.mod.fix"));
+        match &a.modal {
+            Some(Modal::Picker { purpose, .. }) => {
+                assert!(matches!(
+                    purpose,
+                    PickerPurpose::ModFix { server } if server == "survival"
+                ));
+            }
+            _ => panic!("expected fix source picker"),
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_none());
+        assert!(a.toast.as_deref().unwrap_or_default().contains("正在分析"));
+        tx.send(Msg::ModFixPlanned {
+            server: "survival".to_owned(),
+            summary: "补装 1 项：foo".to_owned(),
+            error: None,
+        })
+        .expect("send");
+        a.tick();
+        match &a.modal {
+            Some(Modal::Confirm { pending, .. }) => {
+                assert!(matches!(pending, Pending::ModFixApply(server) if server == "survival"));
+            }
+            _ => panic!("expected fix confirm"),
+        }
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(a.modal.is_none());
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("正在执行 survival 的修复")
+        );
+    }
+
+    #[test]
+    fn server_version_and_install_and_console_actions() {
+        let mut a = app();
+        a.apply(Action::Run("server.version"));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("survival：vanilla 1.20.1")
+        );
+        a.apply(Action::Run("server.install"));
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("正在安装 survival 的核心")
+        );
+        a.apply(Action::Run("server.logs"));
+        assert_eq!(a.pane, Pane::Console);
+        a.apply(Action::Run("server.send"));
+        assert_eq!(a.mode, Mode::Insert);
+        assert_eq!(a.pane, Pane::Console);
+        assert!(a.input.is_empty());
+    }
+
+    #[test]
+    fn mod_disable_and_remove_use_selected_row() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        a.apply(Action::Run("server.mod.disable"));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("请先在「Mod」页选择文件")
+        );
+        a.apply(Action::Tab(3));
+        tx.send(Msg::Rows {
+            tab: Tab::Mods,
+            rows: vec![RowItem {
+                title: "foo.jar".to_owned(),
+                detail: String::new(),
+                id: Some("foo.jar".to_owned()),
+            }],
+        })
+        .expect("send");
+        a.tick();
+        a.apply(Action::Run("server.mod.disable"));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已停用 foo.jar")
+        );
+        tx.send(Msg::Rows {
+            tab: Tab::Mods,
+            rows: vec![RowItem {
+                title: "foo.jar".to_owned(),
+                detail: String::new(),
+                id: Some("foo.jar".to_owned()),
+            }],
+        })
+        .expect("send");
+        a.tick();
+        a.apply(Action::Run("server.mod.remove"));
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已移除 foo.jar")
+        );
+    }
+
+    #[test]
+    fn mod_update_plans_then_confirms_and_applies() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        a.apply(Action::Run("server.mod.update"));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("正在检查 survival 的 Mod 更新")
+        );
+        tx.send(Msg::ModUpdatePlanned {
+            server: "survival".to_owned(),
+            summary: "更新 1 项：foo.jar（1.0 → 2.0）".to_owned(),
+            error: None,
+        })
+        .expect("send");
+        a.tick();
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(a.modal.is_none());
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("正在更新 survival 的 Mod")
+        );
+    }
+
+    #[test]
+    fn plugin_grant_revoke_and_remove_flow() {
+        let mut a = app();
+        a.apply(Action::Tab(6));
+        a.apply(Action::Run("plugin.grant"));
+        match &a.modal {
+            Some(Modal::Picker { purpose, .. }) => {
+                assert!(matches!(purpose, PickerPurpose::PluginGrant { .. }));
+            }
+            _ => panic!("expected grant picker"),
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已授权插件")
+        );
+        a.apply(Action::Run("plugin.revoke"));
+        a.handle_chord(chord(KeyCode::Enter));
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已撤销插件")
+        );
+        a.apply(Action::Run("plugin.remove"));
+        match &a.modal {
+            Some(Modal::Confirm { dialog, .. }) => {
+                assert!(dialog.expect.is_some());
+            }
+            _ => panic!("expected typed remove confirm"),
+        }
+        for c in "插件".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(a.modal.is_none());
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已卸载插件")
+        );
+    }
+
+    #[test]
+    fn config_show_switches_to_config_tab() {
+        let mut a = app();
+        a.apply(Action::Run("config.show"));
+        assert_eq!(a.tab, Tab::Config);
+        assert!(a.toast.is_some());
+    }
+
+    #[test]
+    fn server_set_and_link_actions() {
+        let mut a = app();
+        a.apply(Action::Run("server.set"));
+        assert_eq!(a.toast.as_deref(), Some("当前数据源不支持设置"));
+        a.apply(Action::Run("server.link"));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Form {
+                purpose: FormPurpose::ServerLink,
+                ..
+            })
+        ));
+        a.submit_server_link(&[
+            ("path".to_owned(), "/tmp/foo".to_owned()),
+            ("name".to_owned(), "foo".to_owned()),
+        ]);
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已链接 foo")
+        );
+    }
+
+    #[test]
+    fn config_set_and_unset_flow() {
+        let mut a = app();
+        a.apply(Action::Run("config.set"));
+        match &a.modal {
+            Some(Modal::Picker { purpose, .. }) => {
+                assert!(matches!(purpose, PickerPurpose::ConfigKey { unset: false }));
+            }
+            _ => panic!("expected config key picker"),
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Form {
+                purpose: FormPurpose::ConfigSet { .. },
+                ..
+            })
+        ));
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已设置 download-concurrency = 24")
+        );
+        a.apply(Action::Run("config.unset"));
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已重置 download-concurrency")
+        );
+    }
+
+    #[test]
+    fn workspace_picker_switches_current() {
+        let mut a = app();
+        a.apply(Action::Run("workspace.list"));
+        match &a.modal {
+            Some(Modal::Picker { purpose, .. }) => {
+                assert!(matches!(purpose, PickerPurpose::WorkspaceUse));
+            }
+            _ => panic!("expected workspace picker"),
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("当前工作区已切换为 main")
+        );
+    }
+
+    #[test]
+    fn plugin_verify_and_remote_ping_actions() {
+        let mut a = app();
+        a.apply(Action::Tab(6));
+        a.apply(Action::Run("plugin.verify"));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("正在校验插件")
+        );
+        a.apply(Action::Tab(5));
+        a.apply(Action::Run("remote.ping"));
+        assert!(a.toast.as_deref().unwrap_or_default().contains("正在 ping"));
+    }
+
+    #[test]
+    fn server_props_opens_scrollable_info_modal() {
+        let mut a = app();
+        a.apply(Action::Run("server.props"));
+        match &a.modal {
+            Some(Modal::Info {
+                title,
+                body,
+                scroll,
+            }) => {
+                assert!(title.contains("server.properties"));
+                assert!(body.contains("server-name=survival"));
+                assert_eq!(*scroll, 0);
+            }
+            _ => panic!("expected info modal"),
+        }
+        a.handle_chord(chord(KeyCode::Char('j')));
+        match &a.modal {
+            Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 1),
+            _ => panic!("expected info modal after scroll"),
+        }
+        a.handle_chord(chord(KeyCode::Char('q')));
+        assert!(a.modal.is_none());
+    }
+
+    #[test]
+    fn workspace_init_and_doctor_actions() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        a.apply(Action::Run("workspace.init"));
+        assert!(matches!(
+            a.modal,
+            Some(Modal::Form {
+                purpose: FormPurpose::WorkspaceInit,
+                ..
+            })
+        ));
+        a.submit_workspace_init(&[
+            ("name".to_owned(), "ws2".to_owned()),
+            ("dir".to_owned(), String::new()),
+        ]);
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已创建并注册工作区 ws2")
+        );
+        a.apply(Action::Run("workspace.doctor"));
+        assert!(a.toast.as_deref().unwrap_or_default().contains("正在体检"));
+        tx.send(Msg::Info {
+            title: "工作区体检".to_owned(),
+            body: "检查通过".to_owned(),
+            error: None,
+        })
+        .expect("send");
+        a.tick();
+        assert!(matches!(a.modal, Some(Modal::Info { .. })));
+        a.handle_chord(chord(KeyCode::Esc));
+        assert!(a.modal.is_none());
+    }
+
+    #[test]
+    fn plugin_logs_and_remote_reconnect_actions() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        a.apply(Action::Tab(6));
+        a.apply(Action::Run("plugin.logs"));
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("正在读取插件")
+        );
+        tx.send(Msg::Info {
+            title: "插件日志 · 插件".to_owned(),
+            body: "line1".to_owned(),
+            error: None,
+        })
+        .expect("send");
+        a.tick();
+        assert!(matches!(a.modal, Some(Modal::Info { .. })));
+        a.handle_chord(chord(KeyCode::Esc));
+        a.apply(Action::Tab(5));
+        a.apply(Action::Run("remote.reconnect"));
+        assert!(a.toast.as_deref().unwrap_or_default().contains("正在重连"));
     }
 
     #[test]

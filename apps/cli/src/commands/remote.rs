@@ -936,6 +936,215 @@ fn probe_state(
     }
 }
 
+/// TUI 探测远端后的摘要（阻塞网络调用）
+pub(crate) struct RemoteProbeSummary {
+    /// 归一后的目标地址
+    pub(crate) target: String,
+    /// 解析后的远端名
+    pub(crate) name: String,
+    /// 证书指纹
+    pub(crate) fingerprint: String,
+    /// 对端名称
+    pub(crate) server_name: String,
+    /// 对端版本
+    pub(crate) agent_version: String,
+}
+
+/// TUI 用：探测远端并解析缺省名称（不做交互提问）
+///
+/// 只做 TLS 探测与命名校验，不认证；用户确认指纹后才调用 [`enroll_for_tui`]。
+pub(crate) fn probe_for_tui(
+    raw_target: &str,
+    raw_name: &str,
+) -> Result<RemoteProbeSummary, String> {
+    let raw = raw_target.trim();
+    if raw.is_empty() {
+        return Err("远端地址不能为空".to_owned());
+    }
+    if raw.contains('@') {
+        return Err("TUI 暂不支持 SSH 目标；请用 `mcsup remote connect user@host`".to_owned());
+    }
+    let target = normalize_target(raw);
+    let probe = Client::probe(&target).map_err(|err| format!("连接 {target} 失败：{err}"))?;
+    let file = ConfigFile::locate(None);
+    let cfg = file.load().map_err(|err| err.to_string())?;
+    let name = if raw_name.trim().is_empty() {
+        cfg.remotes
+            .iter()
+            .find(|(_, record)| record.target == target)
+            .map_or_else(
+                || peer::next_remote_name(cfg.remote_names()),
+                |(name, _)| name.clone(),
+            )
+    } else {
+        raw_name.trim().to_owned()
+    };
+    let parsed_name =
+        crate::commands::origin::remote_name(&name, Lang::En).map_err(|err| err.to_string())?;
+    if let Some(record) = cfg.remote(&parsed_name)
+        && record.target != target
+    {
+        return Err(format!(
+            "远端名 {name} 已用于 {}；换一个名称，或先断开该远端",
+            record.target
+        ));
+    }
+    Ok(RemoteProbeSummary {
+        target,
+        name,
+        fingerprint: probe.fingerprint.as_str().to_owned(),
+        server_name: probe.greeting.server_name.clone(),
+        agent_version: probe.greeting.agent_version.clone(),
+    })
+}
+
+/// TUI 用：确认指纹后配对、保存凭证与配置并预热缓存
+///
+/// 逻辑与 [`connect`] 的直连路径一致：enroll → 凭证 → 配置 → 同步缓存。
+pub(crate) fn enroll_for_tui(
+    target: &str,
+    name: &str,
+    fingerprint: &str,
+    code: &str,
+    read_only: bool,
+) -> Result<String, String> {
+    let code = code.trim();
+    if code.is_empty() {
+        return Err("配对码不能为空（对端 `mcsup remote serve` 屏幕上显示）".to_owned());
+    }
+    let fingerprint =
+        Fingerprint::parse(fingerprint).map_err(|err| format!("证书指纹非法：{err}"))?;
+    let file = ConfigFile::locate(None);
+    let name =
+        crate::commands::origin::remote_name(name, Lang::En).map_err(|err| err.to_string())?;
+    let cfg = file.load().map_err(|err| err.to_string())?;
+    if let Some(record) = cfg.remote(&name)
+        && record.target != target
+    {
+        return Err(format!(
+            "远端名 {name} 已用于 {}；换一个名称，或先断开该远端",
+            record.target
+        ));
+    }
+    let client = Client::new(target, fingerprint.clone());
+    let enrolled = client
+        .enroll(code, &client_display_name(), read_only)
+        .map_err(|err| format!("配对失败：{err}"))?;
+
+    let credentials = credential_store();
+    credentials
+        .put(
+            name.as_str(),
+            &StoredCredential {
+                token: enrolled.token.clone(),
+                client_id: enrolled.client_id.as_str().to_owned(),
+                role: enrolled.role.to_string(),
+            },
+        )
+        .map_err(|err| format!("保存凭证失败：{err}"))?;
+
+    let mut cfg = file.load().map_err(|err| err.to_string())?;
+    cfg.put_remote(
+        &name,
+        RemoteRecord {
+            target: target.to_owned(),
+            via: RemoteVia::Direct,
+            read_only,
+            added_at: unix_now(),
+            fingerprint: Some(fingerprint.as_str().to_owned()),
+            credential: Some(credentials.describe()),
+        },
+    );
+    file.save(&cfg)
+        .map_err(|err| format!("保存配置失败：{err}"))?;
+
+    let client = Client::new(target, fingerprint.clone()).with_token(enrolled.token);
+    let workspaces = count(&client, &Request::WorkspaceList).map_err(|err| err.to_string())?;
+    let servers = count(&client, &Request::ServerList).map_err(|err| err.to_string())?;
+    let java = count(&client, &Request::JavaList).map_err(|err| err.to_string())?;
+    seed_cache(&name, target, &fingerprint).map_err(|err| err.to_string())?;
+    Ok(format!(
+        "已连接 {name}（同步 {workspaces} 工作区、{servers} 台服务器、{java} 个 Java 运行时）"
+    ))
+}
+
+/// TUI 用：重连已配对远端（校验指纹 → 认证 → 同步计数与缓存）
+pub(crate) fn reconnect_for_tui(name: &str) -> Result<String, String> {
+    let file = ConfigFile::locate(None);
+    let remote_name =
+        crate::commands::origin::remote_name(name, Lang::En).map_err(|err| err.to_string())?;
+    let cfg = file.load().map_err(|err| err.to_string())?;
+    let record = cfg
+        .remote(&remote_name)
+        .ok_or_else(|| format!("远端 {name} 未配对"))?;
+    let fingerprint_text = record
+        .fingerprint
+        .as_deref()
+        .ok_or_else(|| format!("远端 {name} 缺少指纹，请重新 connect"))?;
+    let fingerprint = Fingerprint::parse(fingerprint_text).map_err(|err| err.to_string())?;
+    let credential = credential_store()
+        .get(remote_name.as_str())
+        .map_err(|err| err.to_string())?;
+    let endpoint = crate::ssh::endpoint(record, Lang::En).map_err(|err| err.to_string())?;
+    let probe = Client::probe(&endpoint).map_err(|err| err.to_string())?;
+    if probe.fingerprint != fingerprint {
+        return Err(format!(
+            "远端 {name} 的证书指纹已变化（{fingerprint} → {}）；请重新运行 remote connect",
+            probe.fingerprint
+        ));
+    }
+    let client = Client::new(&endpoint, fingerprint.clone()).with_token(credential.token);
+    client
+        .call(&Request::Ping)
+        .map_err(|err| format!("认证失败：{err}"))?;
+    let workspaces = count(&client, &Request::WorkspaceList).map_err(|err| err.to_string())?;
+    let servers = count(&client, &Request::ServerList).map_err(|err| err.to_string())?;
+    let java = count(&client, &Request::JavaList).map_err(|err| err.to_string())?;
+    seed_cache(&remote_name, &endpoint, &fingerprint).map_err(|err| err.to_string())?;
+    Ok(format!(
+        "已重连 {remote_name}（同步 {workspaces} 工作区、{servers} 台服务器、{java} 个 Java 运行时）"
+    ))
+}
+
+/// TUI 用：ping 已配对远端（探测 + 认证 Ping）
+pub(crate) fn ping_for_tui(name: &str) -> Result<String, String> {
+    let file = ConfigFile::locate(None);
+    let remote_name =
+        crate::commands::origin::remote_name(name, Lang::En).map_err(|err| err.to_string())?;
+    let cfg = file.load().map_err(|err| err.to_string())?;
+    let record = cfg
+        .remote(&remote_name)
+        .ok_or_else(|| format!("远端 {name} 未配对"))?;
+    let fingerprint_text = record
+        .fingerprint
+        .as_deref()
+        .ok_or_else(|| format!("远端 {name} 缺少指纹"))?;
+    let fingerprint = Fingerprint::parse(fingerprint_text).map_err(|err| err.to_string())?;
+    let credential = credential_store()
+        .get(remote_name.as_str())
+        .map_err(|err| err.to_string())?;
+    let endpoint = crate::ssh::endpoint(record, Lang::En).map_err(|err| err.to_string())?;
+    let probe = Client::probe(&endpoint).map_err(|err| err.to_string())?;
+    let client = Client::new(&endpoint, fingerprint).with_token(credential.token);
+    match client.call(&Request::Ping).map_err(|err| err.to_string())? {
+        Response::Pong {
+            agent_version,
+            uptime_secs,
+        } => {
+            let capabilities: Vec<&str> = Capability::ALL
+                .iter()
+                .filter(|cap| probe.greeting.capabilities.has(**cap))
+                .map(|cap| capability_name(*cap))
+                .collect();
+            Ok(format!(
+                "远端 {remote_name} 可达（agent {agent_version}，运行 {uptime_secs} 秒，能力 {}）",
+                capabilities.join(", ")
+            ))
+        }
+        _ => Err("对端返回了非预期帧".to_owned()),
+    }
+}
+
 /// 供 `--origin` 解析使用的来源文本（测试与提示共用）
 #[allow(dead_code)]
 fn origin_label(origin: &Origin) -> String {

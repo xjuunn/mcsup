@@ -4,7 +4,7 @@
 //! 测试与无后端场景。界面只依赖本 trait，换数据源不动组件。
 
 use super::form::Field;
-use super::model::{ConsoleLine, RowItem, WorkspaceView};
+use super::model::{ChoiceItem, ConsoleLine, RowItem, WorkspaceView};
 use super::tab::Tab;
 
 /// 启动结果：区分「需要同意 EULA」以便界面弹窗确认
@@ -59,10 +59,91 @@ pub(crate) trait DataSource {
     fn variant_choices(&self) -> Vec<String> {
         Vec::new()
     }
+    /// 变体标签对应的整合包来源名；非整合包返回 `None`
+    fn modpack_source_of(&self, _variant: &str) -> Option<String> {
+        None
+    }
     /// 拉取某变体的版本列表（异步：结果经消息回填）
     fn request_versions(&self, _variant: &str) {}
+    /// 拉取整合包列表（异步：结果经消息回填；`keyword` 为空即推荐列表）
+    fn request_modpacks(&self, _source: &str, _keyword: Option<&str>) {}
+    /// 拉取某整合包的版本列表（异步）
+    fn request_modpack_versions(&self, _source: &str, _project: &str) {}
     /// 新建服务器（异步：登记 + 下载核心，结果经消息回填）
     fn server_create(&self, _name: &str, _version: &str, _variant: &str) {}
+    /// 用整合包新建服务器（异步：取回清单 + 装加载器 + 铺文件，结果经消息回填）
+    fn server_create_modpack(&self, _name: &str, _source: &str, _project: &str, _version: &str) {}
+
+    /// 删除服务器：`purge` 为真时连同磁盘数据一起删（异步不适用，service 同步）
+    fn remove_server(&self, _name: &str, _purge: bool) -> Result<String, String> {
+        Err("当前数据源不支持删除服务器".to_owned())
+    }
+
+    /// 分析某服务器的 mod 问题（异步：结果经消息回填）
+    fn mod_fix_plan(&self, _server: &str, _from_log: bool) {}
+    /// 执行上次分析出的 mod 修复计划（异步：结果经消息回填）
+    fn mod_fix_apply(&self, _server: &str) {}
+    /// 停用 mod 文件（移入停用目录，可恢复）
+    fn mod_disable(&self, _server: &str, _file: &str) -> Result<String, String> {
+        Err("当前数据源不支持 Mod 操作".to_owned())
+    }
+    /// 移除 mod 文件（移入回收站，可恢复）
+    fn mod_remove(&self, _server: &str, _file: &str) -> Result<String, String> {
+        Err("当前数据源不支持 Mod 操作".to_owned())
+    }
+    /// 检查 Mod 更新并生成计划（异步：结果经消息回填）
+    fn mod_update_plan(&self, _server: &str) {}
+    /// 执行上次生成的 Mod 更新计划（异步）
+    fn mod_update_apply(&self, _server: &str) {}
+    /// 只查看可更新的 Mod（异步：结果经消息提示）
+    fn mod_outdated(&self, _server: &str) {}
+
+    /// 服务器版本与核心信息（同步）
+    fn server_version(&self, _name: &str) -> Result<String, String> {
+        Err("当前数据源不支持读取版本信息".to_owned())
+    }
+    /// 重新安装当前注册版本的核心（异步）
+    fn server_install(&self, _name: &str) {}
+    /// 注册 / 链接外部服务器目录（同步）
+    fn server_link(&self, _path: &str, _name: &str) -> Result<String, String> {
+        Err("当前数据源不支持链接目录".to_owned())
+    }
+    /// 读取 server.properties 原文
+    fn server_props(&self, _name: &str) -> Result<String, String> {
+        Err("当前数据源不支持读取属性".to_owned())
+    }
+
+    /// 可设置的配置键列表（`id` 为键名）
+    fn config_keys(&self) -> Vec<ChoiceItem> {
+        Vec::new()
+    }
+    /// 配置键当前生效值
+    fn config_value(&self, _key: &str) -> Result<String, String> {
+        Err("当前数据源不支持配置操作".to_owned())
+    }
+    /// 设置配置项
+    fn config_set(&self, _key: &str, _value: &str) -> Result<String, String> {
+        Err("当前数据源不支持配置操作".to_owned())
+    }
+    /// 重置配置项回平台缺省
+    fn config_unset(&self, _key: &str) -> Result<String, String> {
+        Err("当前数据源不支持配置操作".to_owned())
+    }
+
+    /// 工作区列表（`id` 为工作区名，当前项带标记）
+    fn workspace_choices(&self) -> Result<Vec<ChoiceItem>, String> {
+        Err("当前数据源不支持工作区操作".to_owned())
+    }
+    /// 切换当前工作区
+    fn workspace_use(&self, _name: &str) -> Result<String, String> {
+        Err("当前数据源不支持工作区操作".to_owned())
+    }
+    /// 初始化并注册工作区（`dir` 为空时用数据目录下的默认路径）
+    fn workspace_init(&self, _name: &str, _dir: &str) -> Result<String, String> {
+        Err("当前数据源不支持工作区操作".to_owned())
+    }
+    /// 工作区体检（异步：结果经信息浮层回填）
+    fn workspace_doctor(&self) {}
 
     /// 创建备份（异步：后台执行，结果经消息回填）
     fn backup_create(&self, _server: &str) {}
@@ -103,6 +184,55 @@ pub(crate) trait DataSource {
     fn plugin_status(&self, _id: &str) -> Result<String, String> {
         Err("当前数据源不支持插件操作".to_owned())
     }
+    /// 安装插件（异步：来源为 GitHub 链接 / URL / 本地路径）
+    fn plugin_install(&self, _source: &str) {}
+    /// 按记录里的来源升级插件（异步）
+    fn plugin_update(&self, _id: &str) {}
+    /// 回滚插件到上一版本
+    fn plugin_rollback(&self, _id: &str) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 一次授予插件待确认能力
+    fn plugin_grant_all(&self, _id: &str, _caps: &[String]) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 撤销插件已授权能力
+    fn plugin_revoke(&self, _id: &str, _cap: &str) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 卸载插件（删除产物、记录、日志与数据）
+    fn plugin_remove(&self, _id: &str) -> Result<String, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 列出插件可授予 / 已授权的能力（`granted` 为真表示已授权）
+    fn plugin_capability_choices(
+        &self,
+        _id: &str,
+        _granted: bool,
+    ) -> Result<Vec<ChoiceItem>, String> {
+        Err("当前数据源不支持插件操作".to_owned())
+    }
+    /// 校验已安装插件产物（异步：结果经消息提示）
+    fn plugin_verify(&self, _id: &str) {}
+    /// 读取插件日志（异步：结果经信息浮层回填）
+    fn plugin_logs(&self, _id: &str) {}
+
+    /// 探测远端并解析缺省名称（异步；确认指纹前不认证）
+    fn remote_probe(&self, _target: &str, _name: &str, _code: &str, _read_only: bool) {}
+    /// 确认指纹后配对并保存凭证与配置（异步）
+    fn remote_enroll(
+        &self,
+        _target: &str,
+        _name: &str,
+        _fingerprint: &str,
+        _code: &str,
+        _read_only: bool,
+    ) {
+    }
+    /// ping 已配对远端（异步：结果经消息提示）
+    fn remote_ping(&self, _name: &str) {}
+    /// 重连已配对远端（异步：结果经消息提示）
+    fn remote_reconnect(&self, _name: &str) {}
 }
 
 /// 骨架 / 测试用的示例数据源
@@ -143,6 +273,108 @@ impl DataSource for SampleSource {
             "vanilla".to_owned(),
             "paper".to_owned(),
             "fabric".to_owned(),
+            "modrinth".to_owned(),
         ]
+    }
+
+    fn modpack_source_of(&self, variant: &str) -> Option<String> {
+        (variant == "modrinth").then(|| "modrinth".to_owned())
+    }
+
+    fn remove_server(&self, name: &str, _purge: bool) -> Result<String, String> {
+        Ok(format!("已注销 {name}"))
+    }
+
+    fn plugin_rollback(&self, id: &str) -> Result<String, String> {
+        Ok(format!("已回滚插件 {id}"))
+    }
+
+    fn plugin_grant_all(&self, id: &str, _caps: &[String]) -> Result<String, String> {
+        Ok(format!("已授权插件 {id}"))
+    }
+
+    fn plugin_revoke(&self, id: &str, cap: &str) -> Result<String, String> {
+        Ok(format!("已撤销插件 {id} 的能力 {cap}"))
+    }
+
+    fn plugin_remove(&self, id: &str) -> Result<String, String> {
+        Ok(format!("已卸载插件 {id}"))
+    }
+
+    fn plugin_capability_choices(
+        &self,
+        _id: &str,
+        granted: bool,
+    ) -> Result<Vec<ChoiceItem>, String> {
+        let (id, label) = if granted {
+            ("files:read", "files:read（读取服务器文件）")
+        } else {
+            ("files:write", "files:write（写入服务器文件）")
+        };
+        Ok(vec![ChoiceItem {
+            id: id.to_owned(),
+            label: label.to_owned(),
+        }])
+    }
+
+    fn mod_disable(&self, _server: &str, file: &str) -> Result<String, String> {
+        Ok(format!("已停用 {file}"))
+    }
+
+    fn mod_remove(&self, _server: &str, file: &str) -> Result<String, String> {
+        Ok(format!("已移除 {file}"))
+    }
+
+    fn server_version(&self, name: &str) -> Result<String, String> {
+        Ok(format!("{name}：vanilla 1.20.1 · 核心已安装"))
+    }
+
+    fn server_link(&self, _path: &str, name: &str) -> Result<String, String> {
+        Ok(format!(
+            "已链接 {}",
+            if name.is_empty() {
+                "新服务器"
+            } else {
+                name
+            }
+        ))
+    }
+
+    fn config_keys(&self) -> Vec<ChoiceItem> {
+        vec![ChoiceItem {
+            id: "download-concurrency".to_owned(),
+            label: "download-concurrency — 批量下载并发文件数".to_owned(),
+        }]
+    }
+
+    fn config_value(&self, _key: &str) -> Result<String, String> {
+        Ok("24".to_owned())
+    }
+
+    fn config_set(&self, key: &str, value: &str) -> Result<String, String> {
+        Ok(format!("已设置 {key} = {value}"))
+    }
+
+    fn config_unset(&self, key: &str) -> Result<String, String> {
+        Ok(format!("已重置 {key}"))
+    }
+
+    fn workspace_choices(&self) -> Result<Vec<ChoiceItem>, String> {
+        Ok(vec![ChoiceItem {
+            id: "main".to_owned(),
+            label: "main（当前）".to_owned(),
+        }])
+    }
+
+    fn workspace_use(&self, name: &str) -> Result<String, String> {
+        Ok(format!("当前工作区已切换为 {name}"))
+    }
+
+    fn workspace_init(&self, name: &str, _dir: &str) -> Result<String, String> {
+        Ok(format!("已创建并注册工作区 {name}"))
+    }
+
+    fn server_props(&self, name: &str) -> Result<String, String> {
+        Ok(format!("server-name={name}\nonline-mode=false"))
     }
 }

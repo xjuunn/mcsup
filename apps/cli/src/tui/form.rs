@@ -197,6 +197,8 @@ pub(crate) struct Picker {
     pub(crate) loading: bool,
     /// 加载失败原因
     pub(crate) error: Option<String>,
+    /// 过滤框非空时回车改为触发远端搜索（整合包等需要联网检索的列表）
+    pub(crate) search_on_enter: bool,
 }
 
 /// 选择结果
@@ -207,6 +209,8 @@ pub(crate) enum PickerOutcome {
     Cancel,
     /// 选中某项
     Choose(String),
+    /// 用当前过滤文本发起远端搜索
+    Search(String),
 }
 
 impl Picker {
@@ -219,6 +223,7 @@ impl Picker {
             selected: 0,
             loading: false,
             error: None,
+            search_on_enter: false,
         }
     }
 
@@ -288,6 +293,13 @@ impl Picker {
                 PickerOutcome::None
             }
             KeyCode::Enter => {
+                // 需要远端搜索时，过滤框非空即按它检索；清空过滤后回车才是选中
+                if self.search_on_enter {
+                    let keyword = self.filter.trim();
+                    if !keyword.is_empty() {
+                        return PickerOutcome::Search(keyword.to_owned());
+                    }
+                }
                 let chosen = self.filtered().get(self.selected).map(|s| (*s).clone());
                 chosen.map_or(PickerOutcome::None, PickerOutcome::Choose)
             }
@@ -509,6 +521,25 @@ mod tests {
         let filtered = p.filtered();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0], "1.21.1");
+    }
+
+    #[test]
+    fn picker_search_on_enter_uses_filter_until_cleared() {
+        let mut p = Picker::new("t", vec![]);
+        p.search_on_enter = true;
+        for c in "opt".chars() {
+            p.handle(chord(KeyCode::Char(c)));
+        }
+        match p.handle(chord(KeyCode::Enter)) {
+            PickerOutcome::Search(keyword) => assert_eq!(keyword, "opt"),
+            _ => panic!("expected search"),
+        }
+        // 无输入时回车仍是选中（空列表 → None，不误触发搜索）
+        p.filter.clear();
+        assert!(matches!(
+            p.handle(chord(KeyCode::Enter)),
+            PickerOutcome::None
+        ));
     }
 
     #[test]

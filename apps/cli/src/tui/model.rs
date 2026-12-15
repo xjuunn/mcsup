@@ -225,3 +225,15 @@ impl RowItem {
         }
     }
 }
+
+/// 选择器候选项：展示标签 + 动作目标 id
+///
+/// 浮层只显示 [`Self::label`]；选中后按标签回查 id，避免把 id 拼进用户可见文本
+/// 再解析回来。整合包项目 / 版本列表都复用它。
+#[derive(Debug, Clone)]
+pub(crate) struct ChoiceItem {
+    /// 动作目标（整合包项目 ID / 版本 ID）
+    pub(crate) id: String,
+    /// 展示标签
+    pub(crate) label: String,
+}
