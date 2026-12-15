@@ -79,6 +79,11 @@ pub(crate) trait DataSource {
         Err("当前数据源不支持删除服务器".to_owned())
     }
 
+    /// 向控制台注入一行命令（本地 / 远端由 service 按来源路由）
+    fn send_command(&self, _server: &str, _command: &str) -> Result<String, String> {
+        Err("当前数据源不支持控制台命令".to_owned())
+    }
+
     /// 分析某服务器的 mod 问题（异步：结果经消息回填）
     fn mod_fix_plan(&self, _server: &str, _from_log: bool) {}
     /// 执行上次分析出的 mod 修复计划（异步：结果经消息回填）
@@ -376,5 +381,9 @@ impl DataSource for SampleSource {
 
     fn server_props(&self, name: &str) -> Result<String, String> {
         Ok(format!("server-name={name}\nonline-mode=false"))
+    }
+
+    fn send_command(&self, _server: &str, command: &str) -> Result<String, String> {
+        Ok(format!("已发送：{command}"))
     }
 }

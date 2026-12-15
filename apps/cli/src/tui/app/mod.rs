@@ -13,7 +13,7 @@ use super::command::{self, LocalCmd, Parsed};
 use super::data::{DataSource, StartResult};
 use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
-use super::model::{ChoiceItem, ConsoleLine, RowItem, WorkspaceView};
+use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
 use super::msg::Msg;
 use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
@@ -562,10 +562,27 @@ impl App {
     fn commit_text(&mut self, target: TextTarget) {
         match target {
             TextTarget::Console => {
-                if !self.input.trim().is_empty() {
-                    self.toast = Some(format!("已输入命令：{}", self.input.trim()));
-                }
+                let command = self.input.trim().to_owned();
                 self.input.clear();
+                if command.is_empty() {
+                    return;
+                }
+                let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+                    self.toast = Some("未选择服务器".to_owned());
+                    return;
+                };
+                match self.source.send_command(&server, &command) {
+                    Ok(msg) => {
+                        self.console.push(ConsoleLine {
+                            time: String::new(),
+                            level: LogLevel::Other,
+                            text: format!("› {command}"),
+                        });
+                        self.console_scroll = 0;
+                        self.toast = Some(msg);
+                    }
+                    Err(err) => self.toast = Some(err),
+                }
             }
             TextTarget::Command => {
                 let line = std::mem::take(&mut self.command_line);
@@ -1242,8 +1259,7 @@ impl App {
             Action::MoveTop => self.on_move(0, true),
             Action::MoveBottom => self.on_move(0, false),
             Action::Confirm => self.on_confirm(),
-            Action::OpenConsole => self.pane = Pane::Console,
-            Action::FocusInput => {
+            Action::OpenConsole | Action::FocusInput => {
                 self.pane = Pane::Console;
                 self.mode = Mode::Insert;
             }
@@ -1338,7 +1354,10 @@ impl App {
 
     fn on_confirm(&mut self) {
         match self.pane {
-            Pane::List => self.pane = Pane::Console,
+            Pane::List => {
+                self.pane = Pane::Console;
+                self.mode = Mode::Insert;
+            }
             Pane::Console => self.mode = Mode::Insert,
         }
     }
@@ -2365,6 +2384,18 @@ mod tests {
         a.handle_chord(chord(KeyCode::Enter));
         assert!(a.toast.as_deref().unwrap_or_default().contains("say hi"));
         assert!(a.input.is_empty());
+        assert!(
+            a.console.iter().any(|line| line.text.contains("say hi")),
+            "发送的命令应回显在控制台"
+        );
+    }
+
+    #[test]
+    fn opening_console_enters_insert_mode() {
+        let mut a = app();
+        a.apply(Action::OpenConsole);
+        assert_eq!(a.pane, Pane::Console);
+        assert_eq!(a.mode, Mode::Insert);
     }
 
     #[test]

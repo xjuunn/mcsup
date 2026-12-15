@@ -53,13 +53,18 @@ impl Chord {
     /// `Shift+r`（`Char('R')+SHIFT`）与 `Char('R')` 两种形态匹配不上。
     pub(crate) fn from_event(event: KeyEvent) -> Self {
         let mut mods = event.modifiers;
-        if matches!(event.code, KeyCode::Char(_)) {
-            mods.remove(KeyModifiers::SHIFT);
+        let mut code = event.code;
+        match code {
+            // 部分终端把 Shift+Tab 发成 BackTab+SHIFT，或 Tab+SHIFT：
+            // 统一归一成无修饰的 BackTab，才能命中 PrevTab 绑定
+            KeyCode::Tab if mods.contains(KeyModifiers::SHIFT) => {
+                code = KeyCode::BackTab;
+                mods.remove(KeyModifiers::SHIFT);
+            }
+            KeyCode::BackTab | KeyCode::Char(_) => mods.remove(KeyModifiers::SHIFT),
+            _ => {}
         }
-        Self {
-            code: event.code,
-            mods,
-        }
+        Self { code, mods }
     }
 
     /// 面向用户的按键文案（帮助 / which-key）
@@ -772,6 +777,23 @@ mod tests {
         assert!(items.iter().any(|(k, d)| *k == c('s') && *d == "启动"));
         assert!(items.iter().any(|(k, d)| *k == c('m') && *d == "Mod"));
         assert!(items.iter().any(|(k, d)| *k == c('B') && *d == "备份"));
+    }
+
+    #[test]
+    fn shift_tab_normalizes_to_backtab() {
+        // 终端常见两种形态：BackTab(+SHIFT) 与 Tab+SHIFT
+        for event in [
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT),
+        ] {
+            let chord = Chord::from_event(event);
+            assert_eq!(chord.code, KeyCode::BackTab);
+            assert_eq!(
+                resolve(Mode::Normal, &[], chord),
+                Resolve::Execute(Action::PrevTab)
+            );
+        }
     }
 
     #[test]

@@ -107,14 +107,23 @@ impl DataSource for LiveSource {
         let servers = self
             .mc
             .registry
-            .list()
+            .list_sourced()
             .unwrap_or_default()
             .into_iter()
-            .map(|srv| {
-                let key = srv.meta.name.as_str().to_owned();
+            .map(|sourced| {
+                let origin = sourced.origin;
+                let srv = sourced.value;
+                let bare = srv.meta.name.as_str().to_owned();
+                let origin_label = origin.as_str().to_owned();
+                // 远端条目用限定名（origin/name），后续控制台 / 操作才能消歧并路由到对端
+                let key = if origin.is_local() {
+                    bare.clone()
+                } else {
+                    origin.qualify(&bare)
+                };
                 let live = statuses
                     .as_ref()
-                    .and_then(|m| m.get(&key))
+                    .and_then(|m| m.get(&bare))
                     .and_then(|r| r.as_ref().ok())
                     .and_then(|o| o.as_ref());
                 let (status, uptime) = match live {
@@ -132,7 +141,7 @@ impl DataSource for LiveSource {
                     uptime,
                     memory: "—".to_owned(),
                     players: "—".to_owned(),
-                    origin: "local".to_owned(),
+                    origin: origin_label,
                 }
             })
             .collect();
@@ -146,8 +155,7 @@ impl DataSource for LiveSource {
     fn console(&self, server: &str) -> Vec<ConsoleLine> {
         self.mc
             .lifecycle
-            .log_watch_tail(server, 300)
-            .map(|(history, _watch)| history)
+            .log_tail(server, 300)
             .unwrap_or_default()
             .into_iter()
             .map(|line| ConsoleLine {
@@ -544,6 +552,14 @@ impl DataSource for LiveSource {
         } else {
             format!("已注销（磁盘数据保留） {}", srv.meta.name)
         })
+    }
+
+    fn send_command(&self, server: &str, command: &str) -> Result<String, String> {
+        self.mc
+            .lifecycle
+            .send_line(server, command)
+            .map(|()| format!("已发送：{command}"))
+            .map_err(|err| err.to_string())
     }
 
     fn mod_fix_plan(&self, server: &str, from_log: bool) {

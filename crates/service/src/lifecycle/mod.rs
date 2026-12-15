@@ -810,15 +810,15 @@ impl ServerLifecycleService {
     /// 读取失败（非「不存在」）
     pub fn log_tail(&self, name: &str, lines: usize) -> Result<Vec<String>, LifecycleError> {
         let lines = domain::limits::log_lines(lines);
-        let server = self.registry.get(name)?;
-        if server.is_remote() {
+        let sourced = self.registry.get_sourced(name)?;
+        if !sourced.origin.is_local() {
             return self
                 .backend
                 .supervisor()
-                .logs_tail(&server.remote_ref(), lines)
+                .logs_tail(&sourced.value.remote_ref(), lines)
                 .map_err(LifecycleError::from);
         }
-        Ok(tail_lines(&console_log_path(&server.dir), lines)?)
+        Ok(tail_lines(&console_log_path(&sourced.value.dir), lines)?)
     }
 
     /// 打开 `console.log` 的增量读取器（定位到当前末尾）
@@ -831,11 +831,11 @@ impl ServerLifecycleService {
     ///
     /// 注册表失败、条目是远端镜像，或日志打开失败
     pub fn log_watch(&self, name: &str) -> Result<LogWatch, LifecycleError> {
-        let server = self.registry.get(name)?;
-        if server.is_remote() {
+        let sourced = self.registry.get_sourced(name)?;
+        if !sourced.origin.is_local() {
             return Err(LifecycleError::RemoteLogStream(name.to_owned()));
         }
-        Ok(LogWatch::open(console_log_path(&server.dir)))
+        Ok(LogWatch::open(console_log_path(&sourced.value.dir)))
     }
 
     /// 打开 `console.log` 的增量读取器，同时返回末尾若干行历史（`server console` 附加时用）
@@ -851,12 +851,12 @@ impl ServerLifecycleService {
         name: &str,
         lines: usize,
     ) -> Result<(Vec<String>, LogWatch), LifecycleError> {
-        let server = self.registry.get(name)?;
-        if server.is_remote() {
+        let sourced = self.registry.get_sourced(name)?;
+        if !sourced.origin.is_local() {
             return Err(LifecycleError::RemoteLogStream(name.to_owned()));
         }
         let (watch, history) = LogWatch::open_tail(
-            console_log_path(&server.dir),
+            console_log_path(&sourced.value.dir),
             domain::limits::log_lines(lines),
         )?;
         Ok((history, watch))

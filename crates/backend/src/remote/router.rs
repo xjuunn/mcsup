@@ -206,6 +206,14 @@ impl SupervisorPort for RoutingSupervisor {
         self.resolve(server.id)?.send_line(server, line)
     }
 
+    fn logs_tail(
+        &self,
+        server: &ServerRef<'_>,
+        lines: usize,
+    ) -> Result<Vec<String>, SupervisorError> {
+        self.resolve(server.id)?.logs_tail(server, lines)
+    }
+
     fn shutdown(&self, server: &ServerRef<'_>) -> Result<(), SupervisorError> {
         self.resolve(server.id)?.shutdown(server)
     }
