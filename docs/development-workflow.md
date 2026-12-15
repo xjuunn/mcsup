@@ -25,8 +25,10 @@ worktree 的建立与复用：
 1. 按上述规则确定在哪个 worktree 工作。确定前先执行「开工前必须执行的判定」
    （见 `AGENTS.md`），并在回复里写明当前所在的 worktree 与分支。
 2. 开工后先 `git fetch`，并在做任何改动前把 `origin/master` 并入 worktree。
-3. 完成后运行 `scripts/check.sh`，测试必须完全通过。
-4. 经用户明确同意后，才提交并合入 master；合入前如有冲突，先解决冲突。
+3. 完成后运行一次 `scripts/check.sh`，测试必须完全通过（这是本任务的门禁；合入阶段不重跑）。
+4. 提交后，经用户明确同意才合入 master；合入前如有冲突，先解决冲突。无冲突的合入
+   只是移动引用（fast-forward / merge），不再运行 `scripts/check.sh`；仅当解决冲突
+   改动了代码时，才重跑门禁。
 5. 任务结束时调用 `dev-tools` 的 `send_notification` 通知用户。title 写当前
    worktree 的功能名，内容写为什么通知（已完成 / 需要用户确认 / 受阻待决策），
    title 与内容都简短。调用失败时在回复中说明。
@@ -148,11 +150,14 @@ worktree 遗留的孤儿缓存作为兜底；钩子未生效时手动跑一次�
 
 # 代码质量门禁
 
-每次完成一个功能后执行：
+每次完成一个功能后执行一次：
 
 ```
 scripts/check.sh
 ```
+
+合入 master 不重复运行门禁：待合入提交就是已通过门禁的同一份代码。只有合入冲突
+解决后产生了新的代码改动，才需要再跑一次 `scripts/check.sh`。
 
 它依次运行 architecture / fmt / check / clippy / test / e2e / doc / feature
 powerset / deny。fmt 只检查不修改（`cargo fmt --all -- --check`）；
