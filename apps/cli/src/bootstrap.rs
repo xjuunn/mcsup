@@ -1,6 +1,7 @@
 use crate::config::{self, ConfigFile};
 use crate::locale::Lang;
 use anyhow::{Context, Result, anyhow};
+use mcsup::auth::{CredentialError, CredentialStore, CredentialVault, StoredCredential};
 use mcsup::backend::remote::{
     CombinedJavaRepository, CombinedServerRepository, CombinedWorkspaceRepository, RemoteLink,
     RemoteMember, RemoteMembers,
@@ -324,7 +325,20 @@ pub(crate) fn join_variants(available: &[ServerVariant], lang: Lang) -> String {
 /// 延迟解析器，真正发帧时才读（见 [`RemoteLink::deferred`]）。只读命令
 /// （`server ls`）因此完全不碰钥匙串。
 pub(crate) fn remote_members(cfg: &mcsup::service::Config) -> RemoteMembers {
-    let credentials: Arc<dyn mcsup::auth::CredentialStore> = Arc::new(credential_store());
+    remote_members_inner(cfg, true)
+}
+
+/// 只装配缓存成员，不拉起后台刷新（TUI 等交互入口用）
+///
+/// 后台刷新进程会读取凭证；在 macOS 上读钥匙串可能弹系统密码框，
+/// 打开 TUI 本身不应触发它。
+pub(crate) fn remote_members_cached(cfg: &mcsup::service::Config) -> RemoteMembers {
+    remote_members_inner(cfg, false)
+}
+
+fn remote_members_inner(cfg: &mcsup::service::Config, spawn_refresh: bool) -> RemoteMembers {
+    // 凭证延迟到首次真正发帧时再解封/探测，装配期不碰钥匙串
+    let credentials: Arc<dyn CredentialStore> = Arc::new(LazyCredentialStore::new());
     let mut members = RemoteMembers::empty();
     for (name, record) in &cfg.remotes {
         let Some(member) = build_member(name, record, &credentials) else {
@@ -338,10 +352,47 @@ pub(crate) fn remote_members(cfg: &mcsup::service::Config) -> RemoteMembers {
             Arc::new(crate::remote_cache::cache_for(&member.name)),
         );
         // 缓存过期 / 从未同步：拉起一次后台刷新，前台立刻继续
-        crate::remote_cache::spawn_refresh_if_stale(&member.name);
+        if spawn_refresh {
+            crate::remote_cache::spawn_refresh_if_stale(&member.name);
+        }
         members.push(cached);
     }
     members
+}
+
+/// 延迟构造凭证存储：首次读写时才探测/打开钥匙串
+struct LazyCredentialStore {
+    vault: std::sync::OnceLock<CredentialVault>,
+}
+
+impl LazyCredentialStore {
+    fn new() -> Self {
+        Self {
+            vault: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn vault(&self) -> &CredentialVault {
+        self.vault.get_or_init(credential_store)
+    }
+}
+
+impl CredentialStore for LazyCredentialStore {
+    fn put(&self, name: &str, credential: &StoredCredential) -> Result<(), CredentialError> {
+        self.vault().put(name, credential)
+    }
+
+    fn get(&self, name: &str) -> Result<StoredCredential, CredentialError> {
+        self.vault().get(name)
+    }
+
+    fn remove(&self, name: &str) -> Result<(), CredentialError> {
+        self.vault().remove(name)
+    }
+
+    fn names(&self) -> Result<Vec<String>, CredentialError> {
+        self.vault().names()
+    }
 }
 
 /// 只装配连接、不挂缓存（后台刷新与探针用）
@@ -349,14 +400,14 @@ pub(crate) fn remote_members(cfg: &mcsup::service::Config) -> RemoteMembers {
 /// 刷新本身就是「去问对端」，挂缓存会自我循环；探针要的是真实连通性，读缓存
 /// 等于自问自答。
 pub(crate) fn remote_members_live(cfg: &mcsup::service::Config) -> RemoteMembers {
-    let credentials: Arc<dyn mcsup::auth::CredentialStore> = Arc::new(credential_store());
+    let credentials: Arc<dyn CredentialStore> = Arc::new(LazyCredentialStore::new());
     remote_members_live_with(cfg, &credentials)
 }
 
 /// [`remote_members_live`] 的可注入形态（测试用：证明装配不读凭证）
 fn remote_members_live_with(
     cfg: &mcsup::service::Config,
-    credentials: &Arc<dyn mcsup::auth::CredentialStore>,
+    credentials: &Arc<dyn CredentialStore>,
 ) -> RemoteMembers {
     let mut members = RemoteMembers::empty();
     for (name, record) in &cfg.remotes {
@@ -380,7 +431,7 @@ fn remote_members_live_with(
 fn build_member(
     name: &str,
     record: &mcsup::service::RemoteRecord,
-    credentials: &Arc<dyn mcsup::auth::CredentialStore>,
+    credentials: &Arc<dyn CredentialStore>,
 ) -> Option<RemoteMember> {
     let remote_name = match RemoteName::parse(name) {
         Ok(name) => name,
@@ -437,14 +488,14 @@ fn build_member(
 }
 
 /// 客户端凭证存储：优先系统钥匙串，无钥匙串时退到 `{data_dir}/credentials.toml`
-fn credential_store() -> mcsup::auth::CredentialVault {
+fn credential_store() -> CredentialVault {
     open_credential_store()
 }
 
 /// [`credential_store`] 的公开口径：远端跟随日志等命令要按名读回 token
 ///
 /// 环境变量的读取留在入口层：库不读环境，后端取值必须由 app 决定后传入。
-pub(crate) fn open_credential_store() -> mcsup::auth::CredentialVault {
+pub(crate) fn open_credential_store() -> CredentialVault {
     credential_vault_at(config::platform_data_dir().join("credentials.toml"))
 }
 
@@ -452,8 +503,8 @@ pub(crate) fn open_credential_store() -> mcsup::auth::CredentialVault {
 ///
 /// 取值 `auto`（缺省）/ `file` / `keyring`；无法识别按 `auto` 处理，
 /// 与库侧 `open_with` 的口径一致。
-pub(crate) fn credential_vault_at(path: PathBuf) -> mcsup::auth::CredentialVault {
-    mcsup::auth::CredentialVault::open_with(
+pub(crate) fn credential_vault_at(path: PathBuf) -> CredentialVault {
+    CredentialVault::open_with(
         path,
         std::env::var(mcsup::auth::CREDENTIAL_STORE_ENV)
             .ok()
@@ -466,9 +517,22 @@ pub(crate) fn credential_vault_at(path: PathBuf) -> mcsup::auth::CredentialVault
 /// 供 `McsupBuilder` 的三个仓库注入口使用；无远端时与 [`open_mcsup`]
 /// 完全等价（组合仓库空远端透传，但省掉配置读取更干净）。
 pub(crate) fn open_mcsup_with_remotes() -> Result<Mcsup> {
+    open_mcsup_with_remotes_with(true)
+}
+
+/// TUI 启动用：带远端缓存但不拉起后台刷新、不提前碰钥匙串
+pub(crate) fn open_mcsup_with_remotes_cached() -> Result<Mcsup> {
+    open_mcsup_with_remotes_with(false)
+}
+
+fn open_mcsup_with_remotes_with(spawn_refresh: bool) -> Result<Mcsup> {
     let data_dir = config::platform_data_dir();
     let cfg = ConfigFile::locate(None).load()?;
-    let members = remote_members(&cfg);
+    let members = if spawn_refresh {
+        remote_members(&cfg)
+    } else {
+        remote_members_cached(&cfg)
+    };
     if members.is_empty() {
         return open_mcsup();
     }
@@ -570,51 +634,43 @@ mod remote_tests {
     /// 内存凭证存储：键值固定，避免测试碰真实数据目录
     struct MemCredentials(BTreeMap<String, StoredCredential>);
 
-    impl mcsup::auth::CredentialStore for MemCredentials {
-        fn put(
-            &self,
-            _name: &str,
-            _cred: &StoredCredential,
-        ) -> Result<(), mcsup::auth::CredentialError> {
+    impl CredentialStore for MemCredentials {
+        fn put(&self, _name: &str, _cred: &StoredCredential) -> Result<(), CredentialError> {
             unimplemented!()
         }
-        fn get(&self, name: &str) -> Result<StoredCredential, mcsup::auth::CredentialError> {
+        fn get(&self, name: &str) -> Result<StoredCredential, CredentialError> {
             self.0
                 .get(name)
                 .cloned()
-                .ok_or_else(|| mcsup::auth::CredentialError::NotFound(name.to_owned()))
+                .ok_or_else(|| CredentialError::NotFound(name.to_owned()))
         }
-        fn remove(&self, _name: &str) -> Result<(), mcsup::auth::CredentialError> {
+        fn remove(&self, _name: &str) -> Result<(), CredentialError> {
             unimplemented!()
         }
-        fn names(&self) -> Result<Vec<String>, mcsup::auth::CredentialError> {
+        fn names(&self) -> Result<Vec<String>, CredentialError> {
             Ok(self.0.keys().cloned().collect())
         }
     }
 
     /// 测试用凭证句柄（trait 对象；客户端侧装配只持有这个）
-    fn store(map: BTreeMap<String, StoredCredential>) -> Arc<dyn mcsup::auth::CredentialStore> {
+    fn store(map: BTreeMap<String, StoredCredential>) -> Arc<dyn CredentialStore> {
         Arc::new(MemCredentials(map))
     }
 
     /// 每次读取都失败的凭证存储：证明装配期根本不读凭证
     struct UnreadableCredentials;
 
-    impl mcsup::auth::CredentialStore for UnreadableCredentials {
-        fn put(
-            &self,
-            _name: &str,
-            _cred: &StoredCredential,
-        ) -> Result<(), mcsup::auth::CredentialError> {
+    impl CredentialStore for UnreadableCredentials {
+        fn put(&self, _name: &str, _cred: &StoredCredential) -> Result<(), CredentialError> {
             unimplemented!()
         }
-        fn get(&self, name: &str) -> Result<StoredCredential, mcsup::auth::CredentialError> {
-            Err(mcsup::auth::CredentialError::NotFound(name.to_owned()))
+        fn get(&self, name: &str) -> Result<StoredCredential, CredentialError> {
+            Err(CredentialError::NotFound(name.to_owned()))
         }
-        fn remove(&self, _name: &str) -> Result<(), mcsup::auth::CredentialError> {
+        fn remove(&self, _name: &str) -> Result<(), CredentialError> {
             unimplemented!()
         }
-        fn names(&self) -> Result<Vec<String>, mcsup::auth::CredentialError> {
+        fn names(&self) -> Result<Vec<String>, CredentialError> {
             Ok(Vec::new())
         }
     }
@@ -668,7 +724,7 @@ mod remote_tests {
     /// 只读本地镜像。凭证缺失 / 损坏在第一次发帧时报错，入口提示「未认证」。
     #[test]
     fn missing_credential_still_builds_member() {
-        let creds: Arc<dyn mcsup::auth::CredentialStore> = Arc::new(UnreadableCredentials);
+        let creds: Arc<dyn CredentialStore> = Arc::new(UnreadableCredentials);
         let rec = record("127.0.0.1:7681", Some(FPR));
         let member = build_member("box", &rec, &creds).expect("member");
         assert_eq!(member.name.as_str(), "box");
@@ -703,7 +759,7 @@ mod remote_tests {
         let mut cfg = mcsup::service::Config::default();
         cfg.remotes
             .insert("box".to_owned(), record("127.0.0.1:7681", Some(FPR)));
-        let credentials: Arc<dyn mcsup::auth::CredentialStore> = Arc::new(UnreadableCredentials);
+        let credentials: Arc<dyn CredentialStore> = Arc::new(UnreadableCredentials);
         let members = remote_members_live_with(&cfg, &credentials);
         assert_eq!(members.all().len(), 1, "缺凭证也要能装配出成员");
     }

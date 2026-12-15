@@ -32,8 +32,10 @@ pub(crate) fn render(
         return;
     }
 
-    // 底部固定一行给输入框，中间留给日志
-    let chunks = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+    // 底部留输入框（边框 + 内容两行），中间留给日志
+    let input_height = if inner.height >= 3 { 2 } else { 1 };
+    let chunks =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(input_height)]).split(inner);
     let log_area = chunks[0];
     let input_area = chunks[1];
 
@@ -108,10 +110,13 @@ fn render_input(frame: &mut Frame<'_>, area: Rect, theme: Theme, input: &str, ac
         }
     }
 
-    let para = Paragraph::new(Line::from(spans)).block(
-        Block::default()
+    let para = Paragraph::new(Line::from(spans));
+    if area.height >= 2 {
+        let block = Block::default()
             .borders(Borders::TOP)
-            .border_style(border_style),
-    );
-    frame.render_widget(para, area);
+            .border_style(border_style);
+        frame.render_widget(para.block(block), area);
+    } else {
+        frame.render_widget(para, area);
+    }
 }

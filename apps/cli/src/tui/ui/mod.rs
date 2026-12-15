@@ -5,6 +5,7 @@
 
 mod console;
 mod list;
+mod panes;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -135,47 +136,47 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
     }
 }
 
-/// Servers 页：宽屏左右分栏（列表 + 控制台），窄屏上下堆叠
+/// Servers 页：宽屏左右分栏（列表 + 控制台），窄屏只显示当前聚焦的一栏
 fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
-    let wide = area.width >= 80;
-    let (list_area, console_area) = if wide {
-        let cols = Layout::horizontal([Constraint::Percentage(38), Constraint::Percentage(62)])
-            .split(area);
-        (cols[0], cols[1])
+    let focus = if app.pane == Pane::Console {
+        panes::PaneFocus::Detail
     } else {
-        let rows =
-            Layout::vertical([Constraint::Percentage(45), Constraint::Percentage(55)]).split(area);
-        (rows[0], rows[1])
+        panes::PaneFocus::Primary
     };
+    let layout = panes::responsive_split(area, area.width >= 80, focus, 38, 62);
 
-    if app.view.servers.is_empty() {
-        list::render_empty(frame, list_area, theme, app.pane == Pane::List);
-    } else {
-        list::render(
-            frame,
-            list_area,
-            theme,
-            &app.view,
-            &app.selection,
-            app.pane == Pane::List,
-        );
+    if let Some(list_area) = layout.primary {
+        if app.view.servers.is_empty() {
+            list::render_empty(frame, list_area, theme, app.pane == Pane::List);
+        } else {
+            list::render(
+                frame,
+                list_area,
+                theme,
+                &app.view,
+                &app.selection,
+                app.pane == Pane::List,
+            );
+        }
     }
 
-    let title = app.view.current().map_or_else(
-        || "控制台".to_owned(),
-        |s| format!("控制台 · {} · {} · {}", s.name, s.origin, s.memory),
-    );
-    console::render(
-        frame,
-        console_area,
-        theme,
-        &title,
-        &app.console,
-        app.console_scroll,
-        &app.input,
-        app.mode == Mode::Insert,
-        app.pane == Pane::Console,
-    );
+    if let Some(console_area) = layout.detail {
+        let title = app.view.current().map_or_else(
+            || "控制台".to_owned(),
+            |s| format!("控制台 · {} · {} · {}", s.name, s.origin, s.memory),
+        );
+        console::render(
+            frame,
+            console_area,
+            theme,
+            &title,
+            &app.console,
+            app.console_scroll,
+            &app.input,
+            app.mode == Mode::Insert,
+            app.pane == Pane::Console,
+        );
+    }
 }
 
 /// 通用「主文本 + 说明」列表页（备份 / Java / 插件 / 配置 / 帮助）

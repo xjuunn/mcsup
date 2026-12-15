@@ -569,6 +569,9 @@ impl App {
             KeyCode::Esc => {
                 self.buffer_mut(target).clear();
                 self.mode = Mode::Normal;
+                if matches!(target, TextTarget::Console) {
+                    self.pane = Pane::List;
+                }
             }
             KeyCode::Enter => self.commit_text(target),
             _ => {}
@@ -2430,8 +2433,7 @@ mod tests {
         a.apply(Action::FocusInput);
         a.handle_chord(chord(KeyCode::Esc));
         assert_eq!(a.mode, Mode::Normal);
-        assert_eq!(a.pane, Pane::Console);
-        a.handle_chord(chord(KeyCode::Esc));
+        // 从控制台输入按 Esc 直接回到服务器列表
         assert_eq!(a.pane, Pane::List);
     }
 

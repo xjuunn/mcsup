@@ -39,7 +39,7 @@ mod snapshot_tests;
 ///
 /// 终端初始化或运行失败时返回错误
 pub(crate) fn start(inline: bool) -> anyhow::Result<()> {
-    let mc = std::sync::Arc::new(crate::bootstrap::open_mcsup_with_remotes()?);
+    let mc = std::sync::Arc::new(crate::bootstrap::open_mcsup_with_remotes_cached()?);
     let exe = std::env::current_exe()?;
     let handle = tokio::runtime::Handle::current();
     let (tx, rx) = std::sync::mpsc::channel();

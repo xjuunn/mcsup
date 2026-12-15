@@ -13,10 +13,14 @@ use crate::tui::data::SampleSource;
 use crate::tui::ui;
 
 fn render(width: u16, height: u16) -> Vec<String> {
+    let app = App::new(Box::new(SampleSource::new()));
+    render_app(width, height, &app)
+}
+
+fn render_app(width: u16, height: u16, app: &App) -> Vec<String> {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("terminal");
-    let app = App::new(Box::new(SampleSource::new()));
-    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
+    terminal.draw(|frame| ui::draw(frame, app)).expect("draw");
     let buffer = terminal.backend().buffer().clone();
     let area = Rect::new(0, 0, buffer.area.width, buffer.area.height);
     let mut lines = Vec::new();
@@ -58,11 +62,43 @@ fn wide_layout_has_side_by_side_panels() {
 }
 
 #[test]
-fn narrow_layout_stacks_vertically() {
-    // 窄屏（< 80）上下堆叠，不应 panic，仍能画出两个面板
-    let text = screen_text(60, 30);
-    assert!(text.contains("服"), "窄屏列表面板缺失:\n{text}");
-    assert!(text.contains("控"), "窄屏控制台面板缺失:\n{text}");
+fn narrow_layout_shows_only_focused_pane() {
+    // 窄屏（< 80）只显示当前聚焦的一栏：默认只显示服务器列表
+    let mut app = App::new(Box::new(SampleSource::new()));
+    let text = render_app(60, 30, &app).join("\n");
+    assert!(text.contains("survival"), "窄屏列表面板缺失:\n{text}");
+    assert!(
+        !text.contains("Starting minecraft"),
+        "窄屏默认不应显示控制台:\n{text}"
+    );
+    // 在列表项上回车：隐藏列表，只显示控制台
+    app.apply(crate::tui::keys::Action::Confirm);
+    let text = render_app(60, 30, &app).join("\n");
+    assert!(
+        text.contains("Starting minecraft"),
+        "聚焦后应显示控制台:\n{text}"
+    );
+    assert!(
+        !text.contains("creative"),
+        "聚焦控制台后不应再显示列表:\n{text}"
+    );
+}
+
+#[test]
+fn console_input_shows_typed_value() {
+    use crate::tui::keys::{Action, Chord};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::FocusInput);
+    for c in "say hello".chars() {
+        app.handle_chord(Chord {
+            code: KeyCode::Char(c),
+            mods: KeyModifiers::NONE,
+        });
+    }
+    let text = render_app(100, 30, &app).join("\n");
+    assert!(text.contains("say hello"), "输入行应显示输入值:\n{text}");
 }
 
 #[test]

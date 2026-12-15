@@ -103,12 +103,26 @@ impl DataSource for LiveSource {
             .workspaces
             .current_workspace()
             .map_or_else(|_| "main".to_owned(), |w| w.name.as_str().to_owned());
-        let statuses = self.mc.lifecycle.statuses().ok();
-        let servers = self
-            .mc
-            .registry
-            .list_sourced()
-            .unwrap_or_default()
+        let sourced = self.mc.registry.list_sourced().unwrap_or_default();
+        // 本地实时探测；远端状态读本地缓存，避免打开 TUI 时为远端建连/读钥匙串
+        let local_names: std::collections::HashSet<String> = sourced
+            .iter()
+            .filter(|item| item.origin.is_local())
+            .map(|item| item.value.meta.name.as_str().to_owned())
+            .collect();
+        let local_statuses = self.mc.lifecycle.statuses_for(&local_names).ok();
+        let mut remote_statuses: std::collections::HashMap<
+            String,
+            Option<mcsup::port::SupervisorStatus>,
+        > = std::collections::HashMap::new();
+        for item in &sourced {
+            if let mcsup::port::Origin::Remote(name) = &item.origin {
+                for (bare, status) in crate::remote_cache::cache_for(name).decoded_statuses() {
+                    remote_statuses.entry(bare).or_insert(status);
+                }
+            }
+        }
+        let servers = sourced
             .into_iter()
             .map(|sourced| {
                 let origin = sourced.origin;
@@ -121,11 +135,17 @@ impl DataSource for LiveSource {
                 } else {
                     origin.qualify(&bare)
                 };
-                let live = statuses
-                    .as_ref()
-                    .and_then(|m| m.get(&bare))
-                    .and_then(|r| r.as_ref().ok())
-                    .and_then(|o| o.as_ref());
+                let live = if origin.is_local() {
+                    local_statuses
+                        .as_ref()
+                        .and_then(|m| m.get(&bare))
+                        .and_then(|r| r.as_ref().ok())
+                        .and_then(|o| o.as_ref())
+                } else {
+                    remote_statuses
+                        .get(&bare)
+                        .and_then(|status| status.as_ref())
+                };
                 let (status, uptime) = match live {
                     Some(st) => (
                         map_status(st.status),

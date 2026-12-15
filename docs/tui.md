@@ -192,9 +192,14 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 - `workspace.list` / `workspace.use` 用 `Picker` 列出工作区并切换当前工作区。
 - `plugin.verify` 后台校验选中插件产物；`plugin.logs` 后台读取日志并用只读信息浮层展示；
   `remote.ping` 后台 ping、`remote.reconnect` 后台重连远端页选中远端。
-- 控制台：`l` / `o` / `Enter` 聚焦控制台时直接进入 Insert，输入行在控制台底部回显字符，
-  `Enter` 经 `lifecycle.send_line` 发送（远端按来源路由），发送的命令回显到日志区；`Esc` 回 Normal。
-  Servers 页每约 1 秒后台刷新当前服务器日志尾部（`request_console`），发送命令后可见服务端响应。
+- 控制台：`l` / `o` / `Enter` 聚焦控制台时直接进入 Insert，底部输入框回显用户当前输入值，
+  `Enter` 经 `lifecycle.send_line` 发送（远端按来源路由），发送的命令回显到日志区；`Esc` 退出
+  控制台页面并回到服务器列表。Servers 页每约 1 秒后台刷新当前服务器日志尾部
+  （`request_console`），发送命令后可见服务端响应。
+- 响应式布局组件（`tui/ui/panes.rs`）：宽屏并排显示列表 + 详情；窄屏只显示当前聚焦的一栏。
+  Servers 页默认只显示服务器列表，列表项回车后只显示控制台（自动聚焦输入），`Esc` 回到列表；
+  其他「列表 + 详情」页面复用同一组件。
+- 打开 TUI 不触碰钥匙串、不拉起远端刷新进程：远端状态读本地缓存，凭证延迟到首次实际发帧时再打开。
 - 远端服务器：列表使用限定名 `远端/名称` 并标注来源，控制台历史走 `LogsTail` 路由读取对端日志。
 - `server.props` 用只读信息浮层展示 `server.properties` 原文；`workspace.init` 经 `Form` 填名称/目录
   初始化工作区；`workspace.doctor` 后台体检并用信息浮层列出发现。
