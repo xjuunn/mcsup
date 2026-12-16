@@ -64,6 +64,9 @@ pub(crate) struct LiveSource {
     lang: Lang,
     /// 控制台增量读取器：当前跟随的服务器名 + `LogWatch`（本地日志才支持增量）
     console_watch: Arc<Mutex<Option<(String, LogWatch)>>>,
+    /// 生命周期操作按服务器串行化：启动进行中收到的停止请求排在启动之后执行，
+    /// 避免 supervisor 尚未拉起时停止直接返回「已停止」而启动继续完成。
+    lifecycle_locks: Mutex<std::collections::HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl LiveSource {
@@ -84,6 +87,7 @@ impl LiveSource {
             pending_update: Arc::new(Mutex::new(None)),
             lang,
             console_watch: Arc::new(Mutex::new(None)),
+            lifecycle_locks: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -92,34 +96,70 @@ impl LiveSource {
         pick(self.lang, zh, en)
     }
 
-    fn start_options(&self) -> StartOptions {
-        StartOptions {
-            // TUI 不替用户同意 EULA：缺失时由 service 返回错误，界面据此弹窗确认
-            accept_eula: false,
-            skip_mod_check: false,
-            ram_mib: None,
-            supervisor_exe: self.exe.clone(),
-            supervisor_args: vec![std::ffi::OsString::from("__supervise")],
-        }
+    /// 取某台服务器的生命周期互斥锁（同服务器的启动 / 停止 / 重启按请求顺序串行）
+    fn lifecycle_lock(&self, name: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .lifecycle_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(
+            locks
+                .entry(name.to_owned())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
+}
 
-    /// 启动并返回结构化结果（区分 EULA）
-    fn run_start(&self, name: &str, accept_eula: bool) -> StartResult {
-        let mut opts = self.start_options();
-        opts.accept_eula = accept_eula;
-        match self
-            .mc
-            .lifecycle
-            .start(name, &opts, &mut || {}, &mut |_| {})
-        {
-            Ok(out) => StartResult::Ok(pick(
-                self.lang,
-                format!("已启动 {name}（PID {}）", out.supervisor_pid),
-                format!("started {name} (PID {})", out.supervisor_pid),
-            )),
-            Err(LifecycleError::EulaRequired) => StartResult::EulaRequired,
-            Err(err) => StartResult::Err(err.to_string()),
-        }
+/// 组装启动选项
+fn start_options(exe: &Path) -> StartOptions {
+    StartOptions {
+        // TUI 不替用户同意 EULA：缺失时由 service 返回错误，界面据此弹窗确认
+        accept_eula: false,
+        skip_mod_check: false,
+        ram_mib: None,
+        supervisor_exe: exe.to_path_buf(),
+        supervisor_args: vec![std::ffi::OsString::from("__supervise")],
+    }
+}
+
+/// 启动并返回结构化结果（区分 EULA）
+fn run_start(mc: &Mcsup, exe: &Path, name: &str, accept_eula: bool, lang: Lang) -> StartResult {
+    let mut opts = start_options(exe);
+    opts.accept_eula = accept_eula;
+    match mc.lifecycle.start(name, &opts, &mut || {}, &mut |_| {}) {
+        Ok(out) => StartResult::Ok(pick(
+            lang,
+            format!("已启动 {name}（PID {}）", out.supervisor_pid),
+            format!("started {name} (PID {})", out.supervisor_pid),
+        )),
+        Err(LifecycleError::EulaRequired) => StartResult::EulaRequired,
+        Err(err) => StartResult::Err(err.to_string()),
+    }
+}
+
+/// 停止
+fn run_stop(mc: &Mcsup, name: &str, lang: Lang) -> Result<String, String> {
+    let spec = StopSpec {
+        grace: Duration::from_secs(30),
+        force: false,
+    };
+    mc.lifecycle
+        .stop(name, spec)
+        .map(|_| pick(lang, format!("已停止 {name}"), format!("stopped {name}")))
+        .map_err(|err| err.to_string())
+}
+
+/// 重启：先停再启动
+fn run_restart(mc: &Mcsup, exe: &Path, name: &str, lang: Lang) -> Result<String, String> {
+    run_stop(mc, name, lang)?;
+    match run_start(mc, exe, name, false, lang) {
+        StartResult::Ok(msg) => Ok(msg),
+        StartResult::EulaRequired => Err(pick(
+            lang,
+            "未同意 Mojang EULA",
+            "Mojang EULA is not accepted",
+        )),
+        StartResult::Err(err) => Err(err),
     }
 }
 
@@ -597,30 +637,88 @@ impl DataSource for LiveSource {
     }
 
     fn start_server(&self, name: &str, accept_eula: bool) -> StartResult {
-        self.run_start(name, accept_eula)
+        let lock = self.lifecycle_lock(name);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run_start(&self.mc, &self.exe, name, accept_eula, self.lang)
     }
 
     fn stop_server(&self, name: &str) -> Result<String, String> {
-        let spec = StopSpec {
-            grace: Duration::from_secs(30),
-            force: false,
-        };
-        self.mc
-            .lifecycle
-            .stop(name, spec)
-            .map(|_| self.pick(format!("已停止 {name}"), format!("stopped {name}")))
-            .map_err(|err| err.to_string())
+        let lock = self.lifecycle_lock(name);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run_stop(&self.mc, name, self.lang)
     }
 
     fn restart_server(&self, name: &str) -> Result<String, String> {
-        self.stop_server(name)?;
-        match self.run_start(name, false) {
-            StartResult::Ok(msg) => Ok(msg),
-            StartResult::EulaRequired => {
-                Err(self.pick("未同意 Mojang EULA", "Mojang EULA is not accepted"))
-            }
-            StartResult::Err(err) => Err(err),
-        }
+        let lock = self.lifecycle_lock(name);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run_restart(&self.mc, &self.exe, name, self.lang)
+    }
+
+    fn request_start(&self, name: &str, accept_eula: bool) -> bool {
+        let mc = Arc::clone(&self.mc);
+        let exe = self.exe.clone();
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        let name = name.to_owned();
+        let lock = self.lifecycle_lock(&name);
+        self.handle.spawn_blocking(move || {
+            let _guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = run_start(&mc, &exe, &name, accept_eula, lang);
+            let _ = tx.send(Msg::StartDone {
+                name,
+                restarting: false,
+                result,
+            });
+        });
+        true
+    }
+
+    fn request_stop(&self, name: &str) -> bool {
+        let mc = Arc::clone(&self.mc);
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        let name = name.to_owned();
+        let lock = self.lifecycle_lock(&name);
+        self.handle.spawn_blocking(move || {
+            let _guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = run_stop(&mc, &name, lang);
+            let _ = tx.send(Msg::StopDone { name, result });
+        });
+        true
+    }
+
+    fn request_restart(&self, name: &str) -> bool {
+        let mc = Arc::clone(&self.mc);
+        let exe = self.exe.clone();
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        let name = name.to_owned();
+        let lock = self.lifecycle_lock(&name);
+        self.handle.spawn_blocking(move || {
+            let _guard = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let result = match run_restart(&mc, &exe, &name, lang) {
+                Ok(msg) => StartResult::Ok(msg),
+                Err(err) => StartResult::Err(err),
+            };
+            let _ = tx.send(Msg::StartDone {
+                name,
+                restarting: true,
+                result,
+            });
+        });
+        true
     }
 
     fn variant_choices(&self) -> Vec<String> {

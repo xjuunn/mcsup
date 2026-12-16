@@ -3,6 +3,7 @@
 //! TUI 事件循环是阻塞的，异步 service（mods.list、安装、备份…）在后台 tokio 任务里
 //! 跑，完成后通过 [`std::sync::mpsc`] 发一条 [`Msg`]，主循环每次 `tick` 排空。
 
+use super::data::StartResult;
 use super::model::{ChoiceItem, ConsoleLine, RowItem};
 use super::notice::{Level, Notice};
 use super::tab::Tab;
@@ -149,6 +150,22 @@ pub(crate) enum Msg {
         setup: bool,
         /// 失败原因
         error: Option<String>,
+    },
+    /// 后台启动 / 重启完成
+    StartDone {
+        /// 服务器名
+        name: String,
+        /// 是否重启（决定「正在重启」文案）
+        restarting: bool,
+        /// 启动结果
+        result: StartResult,
+    },
+    /// 后台停止完成
+    StopDone {
+        /// 服务器名
+        name: String,
+        /// 成功提示或失败原因
+        result: Result<String, String>,
     },
     /// 远端探测完成（确认指纹前）
     RemoteProbed {

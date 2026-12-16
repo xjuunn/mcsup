@@ -289,6 +289,9 @@ pub(crate) struct App {
     /// 启动返回 Ok 只代表进程已拉起（尚未就绪）。成功提示要等状态刷新看到
     /// `Running` 才发；中途崩溃 / 退出则报失败。
     pending_start: std::collections::BTreeMap<String, bool>,
+    /// 已请求停止、等待后台停止完成的服务器：期间暂停启动结果判定，
+    /// 避免状态落到 Stopped 时被误报成「启动失败」
+    pending_stop: BTreeSet<String>,
     /// 控制台输入缓冲（带光标位置，可编辑中间字符）
     pub(crate) input: LineEdit,
     /// `:` 命令缓冲
@@ -381,6 +384,7 @@ impl App {
             last_status_refresh: std::time::Instant::now(),
             status_loading: false,
             pending_start: std::collections::BTreeMap::new(),
+            pending_stop: BTreeSet::new(),
             input: LineEdit::new(),
             command_line: LineEdit::new(),
             search: LineEdit::new(),
@@ -551,6 +555,9 @@ impl App {
         }
         let mut resolved: Vec<(String, bool, &'static str)> = Vec::new();
         for (name, seen_starting) in &mut self.pending_start {
+            if self.pending_stop.contains(name) {
+                continue;
+            }
             let Some(srv) = self.view.servers.iter().find(|s| &s.name == name) else {
                 continue;
             };
@@ -652,6 +659,12 @@ impl App {
             Msg::Console { server, lines } => self.on_console(&server, lines),
             Msg::ConsoleAppend { server, lines } => self.on_console_append(&server, lines),
             Msg::Statuses(updates) => self.apply_statuses(updates),
+            Msg::StartDone {
+                name,
+                restarting,
+                result,
+            } => self.on_start_done(&name, restarting, result),
+            Msg::StopDone { name, result } => self.on_stop_done(&name, result),
             Msg::Info { title, body, error } => match error {
                 Some(err) => self.set_toast(err),
                 None => self.open_info(title, body),
@@ -1053,55 +1066,112 @@ impl App {
                 self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                 return;
             };
+            if self.source.request_restart(&n) {
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在重启 {n}…"),
+                    format!("restarting {n}…"),
+                ));
+                return;
+            }
             match self.source.restart_server(&n) {
                 Ok(_) => self.begin_start(&n, true),
                 Err(err) => self.set_toast(err),
             }
             return;
         }
-        let result = match (id, name.as_deref()) {
-            ("server.stop", Some(n)) => self.source.stop_server(n),
-            ("server.stop", None) => Err(pick(self.lang, "未选择服务器", "no server selected")),
-            _ => {
-                let desc = command::desc_of(id, self.lang).unwrap_or(id);
+        if id == "server.stop" {
+            let Some(n) = name else {
+                self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+                return;
+            };
+            if self.source.request_stop(&n) {
+                self.pending_stop.insert(n.clone());
                 self.set_toast(pick(
                     self.lang,
-                    format!("{desc}：功能接线中"),
-                    format!("{desc}: not wired yet"),
+                    format!("正在停止 {n}…"),
+                    format!("stopping {n}…"),
                 ));
                 return;
             }
-        };
-        match result {
-            Ok(msg) => {
-                self.set_toast(msg);
-                self.reload_workspace();
-                self.reload_console();
-                self.refresh_tab();
+            match self.source.stop_server(&n) {
+                Ok(msg) => self.finish_stop(&n, msg),
+                Err(err) => self.set_toast(err),
             }
-            Err(err) => self.set_toast(err),
+            return;
         }
+        let desc = command::desc_of(id, self.lang).unwrap_or(id);
+        self.set_toast(pick(
+            self.lang,
+            format!("{desc}：功能接线中"),
+            format!("{desc}: not wired yet"),
+        ));
     }
 
     /// 处理启动结果：需要 EULA 时弹窗，成功则进入「等待就绪」流程
     fn handle_start(&mut self, name: String, accept_eula: bool) {
+        if self.source.request_start(&name, accept_eula) {
+            self.set_toast(pick(
+                self.lang,
+                format!("正在启动 {name}…"),
+                format!("starting {name}…"),
+            ));
+            return;
+        }
         match self.source.start_server(&name, accept_eula) {
             StartResult::Ok(_msg) => self.begin_start(&name, false),
-            StartResult::EulaRequired => {
-                self.open_confirm(
-                    Confirm::new(
-                        pick(self.lang, "同意 Mojang EULA", "Accept Mojang EULA"),
-                        pick(
-                            self.lang,
-                            format!("{name} 尚未同意 Mojang EULA，接受后才能启动。\n是否接受并启动？"),
-                            format!("{name} has not accepted the Mojang EULA yet; it must be accepted to start.\nAccept and start?"),
-                        ),
-                    ),
-                    Pending::AcceptEula(name),
-                );
-            }
+            StartResult::EulaRequired => self.prompt_eula(name),
             StartResult::Err(err) => self.set_toast(err),
         }
+    }
+
+    /// 弹出接受 Mojang EULA 确认框
+    fn prompt_eula(&mut self, name: String) {
+        self.open_confirm(
+            Confirm::new(
+                pick(self.lang, "同意 Mojang EULA", "Accept Mojang EULA"),
+                pick(
+                    self.lang,
+                    format!("{name} 尚未同意 Mojang EULA，接受后才能启动。\n是否接受并启动？"),
+                    format!("{name} has not accepted the Mojang EULA yet; it must be accepted to start.\nAccept and start?"),
+                ),
+            ),
+            Pending::AcceptEula(name),
+        );
+    }
+
+    /// 后台启动 / 重启完成
+    fn on_start_done(&mut self, name: &str, restarting: bool, result: StartResult) {
+        match result {
+            StartResult::Ok(_msg) => self.begin_start(name, restarting),
+            StartResult::EulaRequired => self.prompt_eula(name.to_owned()),
+            StartResult::Err(err) => self.set_toast(err),
+        }
+    }
+
+    /// 后台停止完成
+    fn on_stop_done(&mut self, name: &str, result: Result<String, String>) {
+        self.pending_stop.remove(name);
+        match result {
+            Ok(msg) => self.finish_stop(name, msg),
+            Err(err) => self.set_toast(err),
+        }
+    }
+
+    /// 停止成功：提示并刷新视图；若之前正在等待启动就绪，取消等待并收尾通知
+    fn finish_stop(&mut self, name: &str, msg: String) {
+        if self.pending_start.remove(name).is_some() {
+            self.notice.finish(
+                &format!("start:{name}"),
+                name,
+                Level::Info,
+                &pick(self.lang, "已停止", "stopped"),
+            );
+        }
+        self.set_toast(msg);
+        self.reload_workspace();
+        self.reload_console();
+        self.refresh_tab();
     }
 
     /// 记录一次启动请求：展示「正在启动」进度，等状态真正到 `Running` 再报成功
@@ -4545,6 +4615,154 @@ mod tests {
         a.refresh_statuses();
         assert!(a.pending_start.is_empty(), "已就绪后清空等待");
         assert_eq!(a.toast.as_deref(), Some("已启动 survival"));
+    }
+
+    #[test]
+    fn async_lifecycle_stop_during_start_does_not_block_or_report_failure() {
+        use crate::tui::theme::StatusKind;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        struct AsyncSource {
+            started: Arc<Mutex<Vec<(String, bool)>>>,
+            stopped: Arc<Mutex<Vec<String>>>,
+            sync_started: Arc<AtomicUsize>,
+        }
+        impl DataSource for AsyncSource {
+            fn workspace(&self) -> WorkspaceView {
+                WorkspaceView::sample()
+            }
+            fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+                Vec::new()
+            }
+            fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+                Vec::new()
+            }
+            fn start_server(&self, _name: &str, _accept: bool) -> StartResult {
+                self.sync_started.fetch_add(1, Ordering::SeqCst);
+                StartResult::Ok(String::new())
+            }
+            fn request_start(&self, name: &str, accept: bool) -> bool {
+                self.started.lock().unwrap().push((name.to_owned(), accept));
+                true
+            }
+            fn request_stop(&self, name: &str) -> bool {
+                self.stopped.lock().unwrap().push(name.to_owned());
+                true
+            }
+        }
+
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let stopped = Arc::new(Mutex::new(Vec::new()));
+        let sync_started = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(
+            Box::new(AsyncSource {
+                started: Arc::clone(&started),
+                stopped: Arc::clone(&stopped),
+                sync_started: Arc::clone(&sync_started),
+            }),
+            rx,
+            Lang::Zh,
+        );
+
+        a.apply(Action::Run("server.start"));
+        assert_eq!(sync_started.load(Ordering::SeqCst), 0, "应走异步启动");
+        assert_eq!(
+            started.lock().unwrap().as_slice(),
+            [("survival".into(), false)]
+        );
+        assert!(
+            a.toast
+                .as_deref()
+                .is_some_and(|toast| toast.contains("正在启动")),
+            "启动请求应立即给出提示"
+        );
+
+        tx.send(Msg::StartDone {
+            name: "survival".to_owned(),
+            restarting: false,
+            result: StartResult::Ok("已启动 survival".to_owned()),
+        })
+        .expect("send");
+        a.tick();
+        assert!(a.pending_start.contains_key("survival"));
+
+        // 启动过程中请求停止：不阻塞，并登记待停止
+        a.apply(Action::Run("server.stop"));
+        assert_eq!(stopped.lock().unwrap().as_slice(), ["survival"]);
+        assert!(a.pending_stop.contains("survival"));
+
+        // 停止途中状态落到 Stopped：不能误报成启动失败
+        tx.send(Msg::Statuses(vec![StatusUpdate {
+            name: "survival".to_owned(),
+            status: StatusKind::Stopped,
+            uptime: String::new(),
+        }]))
+        .expect("send");
+        a.tick();
+        assert!(a.pending_start.contains_key("survival"));
+        assert!(
+            a.toast
+                .as_deref()
+                .is_none_or(|toast| !toast.contains("启动失败"))
+        );
+
+        tx.send(Msg::StopDone {
+            name: "survival".to_owned(),
+            result: Ok("已停止 survival".to_owned()),
+        })
+        .expect("send");
+        a.tick();
+        assert!(!a.pending_start.contains_key("survival"));
+        assert!(!a.pending_stop.contains("survival"));
+        assert_eq!(a.toast.as_deref(), Some("已停止 survival"));
+    }
+
+    #[test]
+    fn async_start_eula_prompt_retries_with_accept() {
+        use std::sync::{Arc, Mutex};
+
+        struct EulaSource {
+            accepted: Arc<Mutex<Vec<bool>>>,
+        }
+        impl DataSource for EulaSource {
+            fn workspace(&self) -> WorkspaceView {
+                WorkspaceView::sample()
+            }
+            fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+                Vec::new()
+            }
+            fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+                Vec::new()
+            }
+            fn request_start(&self, _name: &str, accept: bool) -> bool {
+                self.accepted.lock().unwrap().push(accept);
+                true
+            }
+        }
+
+        let accepted = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(
+            Box::new(EulaSource {
+                accepted: Arc::clone(&accepted),
+            }),
+            rx,
+            Lang::Zh,
+        );
+        a.apply(Action::Run("server.start"));
+        tx.send(Msg::StartDone {
+            name: "survival".to_owned(),
+            restarting: false,
+            result: StartResult::EulaRequired,
+        })
+        .expect("send");
+        a.tick();
+        assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+        a.handle_chord(chord(KeyCode::Char('y')));
+        assert!(a.modal.is_none());
+        assert_eq!(accepted.lock().unwrap().as_slice(), [false, true]);
     }
 
     #[test]
