@@ -129,7 +129,8 @@ impl LiveSource {
 /// - 阶段切换：更新 `stage` 文案并把字节计数归零（换阶段即换进度口径）
 /// - 字节进度：写入 `done` / `total`；总量未知的阶段（安装器）保持 `None`，
 ///   渲染层自动降级为脉冲条
-/// - 高频进度做时间节流：同一条任务每秒最多发一次快照，避免把通道塞满
+/// - 高频进度做时间节流：同一条任务约每 100ms 发一次快照（约 10 次/秒），
+///   让角落进度条动画流畅；具体重绘由看板每帧的平滑过渡再做插值
 struct UiTaskObserver {
     /// 任务标识（`server:<name>` / `create:<name>` …）
     key: String,
@@ -176,7 +177,7 @@ impl UiTaskObserver {
         self
     }
 
-    /// 构造当前快照并发送；`force` 为假时做 1 秒节流
+    /// 构造当前快照并发送；`force` 为假时做约 100ms 节流
     fn emit(&self, force: bool) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -185,7 +186,7 @@ impl UiTaskObserver {
         if !force
             && state
                 .last_sent
-                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(900))
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(100))
         {
             return;
         }
