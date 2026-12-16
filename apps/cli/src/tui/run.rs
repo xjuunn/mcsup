@@ -22,8 +22,8 @@ use super::msg::Msg;
 use super::ui;
 use crate::locale::Lang;
 
-/// 每帧轮询按键的间隔：决定界面刷新粒度（后续接实时数据时也按它做轻量刷新）
-const TICK: std::time::Duration = std::time::Duration::from_millis(120);
+/// 每帧轮询按键的间隔：决定界面刷新粒度（约 20 帧/秒，让动画与进度条更流畅）
+const TICK: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// 一帧内最多处理的事件数：快速滚轮会连发大量事件，先批量消费再重绘一次，
 /// 避免「一个事件一次全屏重绘」造成的积压；上限防止持续输入饿死重绘。

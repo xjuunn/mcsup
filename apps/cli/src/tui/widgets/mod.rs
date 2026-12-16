@@ -16,6 +16,9 @@ use crate::i18n::pick;
 use crate::locale::Lang;
 use crate::tui::tab::Tab;
 
+/// 脉冲条每帧前进的格数：与 50ms 渲染节拍配合约 1.3s 一轮，观感更快更顺
+const PULSE_STEP: u64 = 2;
+
 /// 字符串显示宽度（CJK / 全角记 2 列，制表对齐按此计算）
 pub(crate) fn dw(s: &str) -> usize {
     UnicodeWidthStr::width(s)
@@ -1037,22 +1040,29 @@ fn progress_bar_cells(width: usize, ratio: Option<f64>, phase: u64) -> (String, 
             "─".repeat(width - filled),
         );
     }
-    // 总量未知：脉冲条，高亮块沿轨道来回扫动（ping-pong）
+    // 总量未知：高亮线段从左侧进入 → 向右滑动 → 从右侧退出 → 再从左侧出现
+    // （跑马灯）。`t` 在 `0..period` 循环，线段起点从 `-block` 滑到 `width`。
     let block = (width / 3).clamp(1, width);
-    let span = width - block;
-    let pos = if span == 0 {
-        0
+    let period = width + block;
+    #[allow(clippy::cast_possible_truncation)]
+    let t = (phase.wrapping_mul(PULSE_STEP) % period as u64) as usize;
+    if t < block {
+        // 从左侧进入：可见长度从 0 递增，贴住左端
+        (String::new(), "━".repeat(t), "─".repeat(width - t))
+    } else if t < width {
+        // 完整线段向右滑动
+        let start = t - block;
+        (
+            "─".repeat(start),
+            "━".repeat(block),
+            "─".repeat(width - start - block),
+        )
     } else {
-        let period = span * 2;
-        #[allow(clippy::cast_possible_truncation)]
-        let t = (phase % period as u64) as usize;
-        if t <= span { t } else { period - t }
-    };
-    (
-        "─".repeat(pos),
-        "━".repeat(block),
-        "─".repeat(width - pos - block),
-    )
+        // 从右侧退出：可见长度递减，贴住右端
+        let visible = period - t;
+        let start = width - visible;
+        ("─".repeat(start), "━".repeat(visible), String::new())
+    }
 }
 
 /// 按显示宽度截断字符串，超出时以 `…` 收尾（CJK 按 2 列计）
@@ -1215,13 +1225,36 @@ mod scroll_tests {
     }
 
     #[test]
-    fn pulse_bar_moves_with_phase() {
-        let (_, _, _) = super::progress_bar_cells(12, None, 0);
-        let first = super::progress_bar_cells(12, None, 0);
-        let later = super::progress_bar_cells(12, None, 4);
-        assert_ne!(first, later, "脉冲条应随相位移动，而不是静止");
-        // 高亮块长度恒为轨道长度的 1/3
-        assert_eq!(first.1.chars().count(), 4);
-        assert_eq!(later.1.chars().count(), 4);
+    fn pulse_bar_sweeps_left_to_right_and_wraps() {
+        // width=12 → block=4, period=16；每帧前进 2 格
+        let at = |p| super::progress_bar_cells(12, None, p);
+        // phase 0：刚从左侧外进入，不可见
+        assert_eq!(at(0).1.chars().count(), 0);
+        // phase 2：t=4，完整线段贴左端
+        let (before, filled, after) = at(2);
+        assert_eq!(before.chars().count(), 0);
+        assert_eq!(filled.chars().count(), 4);
+        assert_eq!(after.chars().count(), 8);
+        // phase 5：t=10，线段向右滑动（前段轨道变长）
+        let (before2, filled2, _) = at(5);
+        assert_eq!(before2.chars().count(), 6);
+        assert_eq!(filled2.chars().count(), 4);
+        // phase 6：t=12，贴右端，开始从右侧退出
+        let (before3, filled3, after3) = at(6);
+        assert_eq!(after3.chars().count(), 0);
+        assert_eq!(filled3.chars().count(), 4);
+        assert_eq!(before3.chars().count(), 8);
+        // phase 7：t=14，右侧退出中（可见长度 2）
+        assert_eq!(at(7).1.chars().count(), 2);
+        // phase 8：t=16 取模后回到左外，重新从左侧出现
+        assert_eq!(at(8).1.chars().count(), 0);
+        // 任意相位总宽度恒为轨道宽
+        for p in 0..12 {
+            let (b, f, a) = at(p);
+            assert_eq!(
+                b.chars().count() + f.chars().count() + a.chars().count(),
+                12
+            );
+        }
     }
 }
