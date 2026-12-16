@@ -111,6 +111,13 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         }
         None => {}
     }
+
+    // 角落统一看板：进度 / 加载态 / 提示 / 状态全部在此显示。
+    // 仲裁：模态浮层、帮助 / 键位浮层是用户主动打开的焦点，优先级高于角标
+    // （避免盖住正在操作的内容）；这些浮层未开时才画角标。
+    if app.modal.is_none() && !app.help_open && !app.keymap_open && app.notice.is_busy() {
+        widgets::notice_panel(frame, rows[2], theme, &app.notice);
+    }
 }
 
 /// 主体区
@@ -156,6 +163,7 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
                 &app.view,
                 &app.selection,
                 app.pane == Pane::List,
+                &app.notice,
             );
         }
     }

@@ -15,6 +15,7 @@ use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutc
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
 use super::msg::Msg;
+use super::notice::NoticeBoard;
 use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
 
@@ -264,6 +265,9 @@ pub(crate) struct App {
     pub(crate) keymap_open: bool,
     /// 状态栏临时提示
     pub(crate) toast: Option<String>,
+    /// 角落统一看板：集中承载所有后台任务的进度 / 加载态 / 提示 / 状态，
+    /// 按优先级 + FIFO 仲裁，避免多点抢屏
+    pub(crate) notice: NoticeBoard,
     /// 当前模态表单（服务设置等）
     pub(crate) modal: Option<Modal>,
     /// 请求退出
@@ -326,6 +330,7 @@ impl App {
             help_open: false,
             keymap_open: false,
             toast: None,
+            notice: NoticeBoard::new(),
             modal: None,
             should_quit: false,
             theme: Theme::dark(),
@@ -347,96 +352,11 @@ impl App {
     /// 排空后台消息（每帧调用）
     pub(crate) fn tick(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
-            match msg {
-                Msg::Rows { tab, rows } => {
-                    if tab == self.tab {
-                        self.tab_rows = rows;
-                        self.clamp_row_selected();
-                    }
-                }
-                Msg::Console { server, lines } => {
-                    self.console_loading = false;
-                    if self.view.current().map(|s| s.name.as_str()) == Some(server.as_str())
-                        && let Some(lines) = lines
-                    {
-                        self.console = lines;
-                    }
-                }
-                Msg::Info { title, body, error } => match error {
-                    Some(err) => self.toast = Some(err),
-                    None => self.open_info(title, body),
-                },
-                Msg::Toast(text) => {
-                    self.toast = Some(text);
-                    self.refresh_tab();
-                    if self.tab == Tab::Mods {
-                        let server = self.view.current().map(|s| s.name.clone());
-                        self.source.request_mods(server.as_deref());
-                    }
-                }
-                Msg::Created(text) => {
-                    self.toast = Some(text);
-                    self.reload_workspace();
-                    self.reload_console();
-                    self.refresh_tab();
-                }
-                Msg::Versions {
-                    variant,
-                    versions,
-                    error,
-                } => self.on_versions(&variant, versions, error),
-                Msg::Modpacks {
-                    source,
-                    keyword,
-                    items,
-                    error,
-                } => self.on_modpacks(&source, keyword, items, error),
-                Msg::ModpackVersions {
-                    source,
-                    project,
-                    items,
-                    error,
-                } => self.on_modpack_versions(&source, &project, items, error),
-                Msg::ModFixPlanned {
-                    server,
-                    summary,
-                    error,
-                } => self.on_mod_fix_planned(server, &summary, error),
-                Msg::ModUpdatePlanned {
-                    server,
-                    summary,
-                    error,
-                } => self.on_mod_update_planned(server, &summary, error),
-                Msg::PluginInstalled {
-                    id,
-                    version,
-                    pending,
-                    verb,
-                    setup,
-                    error,
-                } => self.on_plugin_installed(&id, &version, pending, verb, setup, error),
-                Msg::RemoteProbed {
-                    target,
-                    name,
-                    code,
-                    read_only,
-                    fingerprint,
-                    server_name,
-                    agent_version,
-                    error,
-                } => self.on_remote_probed(
-                    &target,
-                    &name,
-                    &code,
-                    read_only,
-                    &fingerprint,
-                    &server_name,
-                    &agent_version,
-                    error,
-                ),
-            }
+            self.apply_msg(msg);
         }
         self.console_tick = self.console_tick.wrapping_add(1);
+        // 推进角落看板动画 + 清理过期提示（不接触终端，纯状态迁移）
+        self.notice.advance(std::time::Instant::now());
         if self.tab == Tab::Servers
             && !self.console_loading
             && self.console_tick.is_multiple_of(8)
@@ -444,6 +364,109 @@ impl App {
         {
             self.console_loading = true;
             self.source.request_console(Some(&server));
+        }
+    }
+
+    /// 处理一条后台消息（从 [`Self::tick`] 拆出，保持 `tick` 精炼）
+    fn apply_msg(&mut self, msg: Msg) {
+        match msg {
+            Msg::Notice(notice) => self.notice.upsert(notice),
+            Msg::NoticeFinish {
+                key,
+                title,
+                level,
+                detail,
+            } => self.notice.finish(&key, &title, level, &detail),
+            Msg::Rows { tab, rows } => {
+                if tab == self.tab {
+                    self.tab_rows = rows;
+                    self.clamp_row_selected();
+                }
+            }
+            Msg::Console { server, lines } => {
+                self.console_loading = false;
+                if self.view.current().map(|s| s.name.as_str()) == Some(server.as_str())
+                    && let Some(lines) = lines
+                {
+                    self.console = lines;
+                }
+            }
+            Msg::Info { title, body, error } => match error {
+                Some(err) => self.toast = Some(err),
+                None => self.open_info(title, body),
+            },
+            Msg::Toast(text) => {
+                self.toast = Some(text);
+                self.refresh_tab();
+                if self.tab == Tab::Mods {
+                    let server = self.view.current().map(|s| s.name.clone());
+                    self.source.request_mods(server.as_deref());
+                }
+            }
+            Msg::Created(text) => {
+                self.toast = Some(text);
+                self.reload_workspace();
+                self.reload_console();
+                self.refresh_tab();
+            }
+            Msg::WorkspaceReload => {
+                self.reload_workspace();
+                self.refresh_tab();
+            }
+            Msg::Versions {
+                variant,
+                versions,
+                error,
+            } => self.on_versions(&variant, versions, error),
+            Msg::Modpacks {
+                source,
+                keyword,
+                items,
+                error,
+            } => self.on_modpacks(&source, keyword, items, error),
+            Msg::ModpackVersions {
+                source,
+                project,
+                items,
+                error,
+            } => self.on_modpack_versions(&source, &project, items, error),
+            Msg::ModFixPlanned {
+                server,
+                summary,
+                error,
+            } => self.on_mod_fix_planned(server, &summary, error),
+            Msg::ModUpdatePlanned {
+                server,
+                summary,
+                error,
+            } => self.on_mod_update_planned(server, &summary, error),
+            Msg::PluginInstalled {
+                id,
+                version,
+                pending,
+                verb,
+                setup,
+                error,
+            } => self.on_plugin_installed(&id, &version, pending, verb, setup, error),
+            Msg::RemoteProbed {
+                target,
+                name,
+                code,
+                read_only,
+                fingerprint,
+                server_name,
+                agent_version,
+                error,
+            } => self.on_remote_probed(
+                &target,
+                &name,
+                &code,
+                read_only,
+                &fingerprint,
+                &server_name,
+                &agent_version,
+                error,
+            ),
         }
     }
 
@@ -2226,7 +2249,57 @@ impl App {
                     self.toast = Some(format!("未知排序键：{arg}"));
                 }
             }
+            LocalCmd::Notice(arg) => self.configure_notice(&arg),
         }
+    }
+
+    /// 运行时调整角落通知组件配置（`:` 命令 / 常用自定义）
+    ///
+    /// 支持：`br|tr|bl|tl` 切角落、`width <n>` 设最大宽度、`border on|off`，
+    /// 空参数显示当前配置。所有改动只影响下帧渲染，无需重连后端。
+    fn configure_notice(&mut self, arg: &str) {
+        use super::notice::Corner;
+        let arg = arg.trim();
+        let mut cfg = self.notice.config().clone();
+        if arg.is_empty() {
+            let corner = match cfg.corner {
+                Corner::BottomRight => "right-bottom",
+                Corner::TopRight => "right-top",
+                Corner::BottomLeft => "left-bottom",
+                Corner::TopLeft => "left-top",
+            };
+            self.toast = Some(format!(
+                "通知角落：{corner} · 宽度 {} · 边框 {}",
+                cfg.max_width,
+                if cfg.border { "on" } else { "off" }
+            ));
+            return;
+        }
+        let mut parts = arg.split_whitespace();
+        let head = parts.next().unwrap_or_default();
+        let rest = parts.next();
+        match (head, rest) {
+            ("br", _) => cfg.corner = Corner::BottomRight,
+            ("tr", _) => cfg.corner = Corner::TopRight,
+            ("bl", _) => cfg.corner = Corner::BottomLeft,
+            ("tl", _) => cfg.corner = Corner::TopLeft,
+            ("width", Some(n)) => match n.parse::<u16>() {
+                Ok(w) if w >= 16 => cfg.max_width = w,
+                _ => {
+                    self.toast = Some("宽度需为 ≥16 的整数".to_owned());
+                    return;
+                }
+            },
+            ("border", Some("on")) => cfg.border = true,
+            ("border", Some("off")) => cfg.border = false,
+            _ => {
+                self.toast =
+                    Some("用法：:notice br|tr|bl|tl | width <n> | border on|off".to_owned());
+                return;
+            }
+        }
+        self.notice.set_config(cfg);
+        self.toast = Some("通知配置已更新".to_owned());
     }
 
     /// 排序键循环
@@ -3409,5 +3482,55 @@ mod tests {
         a.handle_chord(chord(KeyCode::Char('y')));
         assert!(a.modal.is_none());
         assert!(a.toast.as_deref().unwrap_or_default().contains("已启动"));
+    }
+
+    #[test]
+    fn notice_messages_drive_notice_board() {
+        use crate::tui::notice::{Level, Notice};
+
+        let mut a = app();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a2 = App::with_channel(Box::new(SampleSource::new()), rx);
+        // 两条同优先级进行中任务：FIFO，队首先展示
+        tx.send(Msg::Notice(
+            Notice::progress("create:survival", "survival", "下载中…").with_bytes(10, Some(100)),
+        ))
+        .unwrap();
+        tx.send(Msg::Notice(Notice::progress(
+            "java:install",
+            "Java 21",
+            "探测源…",
+        )))
+        .unwrap();
+        a2.tick();
+        assert_eq!(
+            a2.notice.active().map(|n| n.key.as_str()),
+            Some("create:survival"),
+            "队首任务优先展示"
+        );
+        assert_eq!(a2.notice.queued(), 1);
+        // 瞬时提示抢占进行中任务
+        tx.send(Msg::Notice(Notice::message(
+            "hint",
+            "已删除快照",
+            "",
+            Level::Success,
+            true,
+        )))
+        .unwrap();
+        a2.tick();
+        assert_eq!(a2.notice.active().map(|n| n.key.as_str()), Some("hint"));
+        // 结束任务：转为终态消息（保留展示）
+        tx.send(Msg::NoticeFinish {
+            key: "create:survival".into(),
+            title: "survival".into(),
+            level: Level::Success,
+            detail: String::new(),
+        })
+        .unwrap();
+        a2.tick();
+        // 原 app 也能直接登记
+        a.notice.upsert(Notice::progress("server:x", "x", "步骤"));
+        assert!(a.notice.is_busy());
     }
 }

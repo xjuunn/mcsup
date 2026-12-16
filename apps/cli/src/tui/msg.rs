@@ -4,10 +4,28 @@
 //! 跑，完成后通过 [`std::sync::mpsc`] 发一条 [`Msg`]，主循环每次 `tick` 排空。
 
 use super::model::{ChoiceItem, ConsoleLine, RowItem};
+use super::notice::{Level, Notice};
 use super::tab::Tab;
 
 /// 一条后台消息
 pub(crate) enum Msg {
+    /// 角落看板更新：后台任务 / 任意页面把一条通知快照发来，主循环交给
+    /// [`NoticeBoard`] 接管。同一 `key` 的多条消息按到达顺序覆盖。
+    ///
+    /// [`NoticeBoard`]: super::notice::NoticeBoard
+    Notice(Notice),
+    /// 结束一条进行中的任务：转为「成功 / 失败」瞬时消息并短暂停留（保留标题 /
+    /// 主体，仅改终态，比重新发整快照更稳妥）
+    NoticeFinish {
+        /// 任务标识
+        key: String,
+        /// 标题（任务不存在时补建用）
+        title: String,
+        /// 终态级别（成功 / 失败 / 警告 / 信息）
+        level: Level,
+        /// 结束详情（如失败原因）
+        detail: String,
+    },
     /// 某页签的行数据刷新完成
     Rows {
         /// 目标页签
@@ -35,6 +53,9 @@ pub(crate) enum Msg {
     },
     /// 新建 / 安装服务器完成：回填提示并重新读取服务器列表
     Created(String),
+    /// 服务器已在注册表登记，但安装可能仍在进行：立即重读列表，让新行出现，
+    /// 从而在安装期间就能显示加载态（否则要等安装结束才看得到这台服务器）
+    WorkspaceReload,
     /// 建服：某变体的版本列表就绪（`error` 非空表示拉取失败）
     Versions {
         /// 对应变体

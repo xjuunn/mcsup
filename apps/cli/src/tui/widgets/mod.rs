@@ -727,3 +727,253 @@ pub(crate) fn picker_modal(
     let block = panel(theme, &picker.title, true);
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
+
+/// 列表项上的「加载中」徽标：spinner 字形 + 文案
+///
+/// 只表达「这台服务器正在忙」，进度 / 步骤交给角落通知面板（见
+/// [`notice_panel`]）——列表项不重复画进度条，保持列表整洁，进度细节集中在
+/// 屏幕角统一呈现。
+pub(crate) fn loading_badge(theme: Theme, glyph: &str, label: &str) -> Span<'static> {
+    Span::styled(
+        format!("{glyph} {label}"),
+        Style::default()
+            .fg(theme.starting)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+/// 角落通知面板：统一渲染进度条 / 加载态 / 提示 / 状态
+///
+/// 只画**当前优先**的一条通知（见 [`NoticeBoard::active`]）；外观与位置取自
+/// [`NoticeConfig`]：角落（[`Corner`]）、最大宽度、是否画边框 / 面板标题、
+/// 是否显示标题 / 详情。
+///
+/// 三种形态：
+/// - 进度任务：spinner + 标题（+ 排队角标 `+N`）+ 进度条 / 脉冲条 + 百分比 + 步骤；
+/// - 瞬时消息：级别图标 + 标题 + 详情，短暂停留后自动消失；
+/// - 持久状态：级别图标 + 标题 + 详情，常驻直到被替换 / 清除。
+///
+/// [`NoticeBoard::active`]: crate::tui::notice::NoticeBoard::active
+/// [`NoticeConfig`]: crate::tui::notice::NoticeConfig
+/// [`Corner`]: crate::tui::notice::Corner
+pub(crate) fn notice_panel(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    board: &crate::tui::notice::NoticeBoard,
+) {
+    use crate::tui::notice::{Level, NoticeKind};
+
+    let Some(notice) = board.active() else {
+        return;
+    };
+    let cfg = board.config();
+
+    let width = area.width.saturating_sub(2).min(cfg.max_width);
+    if width < 16 || area.width < 20 {
+        return;
+    }
+    let inner_w = width.saturating_sub(if cfg.border { 4 } else { 0 }) as usize;
+
+    // 图标 + 颜色由形态 / 级别决定
+    let (glyph, glyph_color) = match &notice.kind {
+        NoticeKind::Progress { .. } => (board.spinner().to_owned(), theme.accent),
+        NoticeKind::Message { level, .. } => {
+            let (g, c) = match level {
+                Level::Info => ("ℹ", theme.stopping),
+                Level::Success => ("✓", theme.running),
+                Level::Warning => ("▲", theme.starting),
+                Level::Error => ("✕", theme.crashed),
+            };
+            (g.to_owned(), c)
+        }
+    };
+
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(2);
+
+    // 标题行：图标 + 标题 +（进度任务的排队角标）
+    if cfg.show_title && !notice.title.is_empty() {
+        let mut spans = vec![
+            Span::styled(
+                format!("{glyph} "),
+                Style::default()
+                    .fg(glyph_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate(&notice.title, inner_w.saturating_sub(2)),
+                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+            ),
+        ];
+        let queued = board.queued();
+        if queued > 0 && notice.is_progress() {
+            spans.push(Span::styled(
+                format!("  +{queued}"),
+                Style::default()
+                    .fg(theme.accent_alt)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+
+    // 进度行 / 详情行
+    match &notice.kind {
+        NoticeKind::Progress { done, total } => {
+            lines.push(progress_line(
+                theme,
+                inner_w,
+                *done,
+                *total,
+                notice.percent(),
+                board.spinner(),
+            ));
+            if cfg.show_detail && !notice.detail.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    truncate(&notice.detail, inner_w),
+                    Style::default().fg(theme.dim),
+                )));
+            }
+        }
+        NoticeKind::Message { level, .. } => {
+            if cfg.show_detail && !notice.detail.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    truncate(&notice.detail, inner_w),
+                    Style::default().fg(message_color(theme, *level)),
+                )));
+            }
+        }
+    }
+
+    // 定高：边框占 2 行，无边框按内容行数
+    let content_rows = u16::try_from(lines.len()).unwrap_or(2);
+    let height = if cfg.border {
+        (content_rows + 2).min(area.height)
+    } else {
+        content_rows.min(area.height)
+    };
+    if height == 0 || area.height < height {
+        return;
+    }
+    let rect = place(area, width, height, cfg.corner);
+    frame.render_widget(Clear, rect);
+
+    let para = Paragraph::new(lines);
+    if cfg.border {
+        let block = panel(theme, &cfg.panel_title, true);
+        frame.render_widget(para.block(block), rect);
+    } else {
+        frame.render_widget(para, rect);
+    }
+}
+
+/// 消息级别对应的正文色
+fn message_color(theme: Theme, level: crate::tui::notice::Level) -> ratatui::style::Color {
+    use crate::tui::notice::Level;
+    match level {
+        Level::Info => theme.stopping,
+        Level::Success => theme.running,
+        Level::Warning => theme.starting,
+        Level::Error => theme.crashed,
+    }
+}
+
+/// 按角落计算面板矩形
+fn place(area: Rect, width: u16, height: u16, corner: crate::tui::notice::Corner) -> Rect {
+    use crate::tui::notice::Corner;
+    let x = match corner {
+        Corner::BottomRight | Corner::TopRight => area.right().saturating_sub(width + 1),
+        Corner::BottomLeft | Corner::TopLeft => area.x + 1,
+    };
+    let y = match corner {
+        Corner::BottomRight | Corner::BottomLeft => area.bottom().saturating_sub(height),
+        Corner::TopRight | Corner::TopLeft => area.y,
+    };
+    Rect::new(x, y, width, height)
+}
+
+/// 进度行：定长画进度条 + 百分比，未知总量画脉冲条
+fn progress_line(
+    theme: Theme,
+    inner_w: usize,
+    done: u64,
+    total: Option<u64>,
+    percent: Option<u16>,
+    glyph: &str,
+) -> Line<'static> {
+    let pct_text = percent.map_or_else(String::new, |p| format!(" {p:>3}%"));
+    let bar_w = inner_w.saturating_sub(dw(&pct_text));
+    let (before, head, after) = progress_bar_cells(bar_w, done, total, glyph);
+    let mut spans = Vec::with_capacity(4);
+    if !before.is_empty() {
+        spans.push(Span::styled(before, Style::default().fg(theme.faint)));
+    }
+    if !head.is_empty() {
+        spans.push(Span::styled(head, Style::default().fg(theme.accent)));
+    }
+    if !after.is_empty() {
+        spans.push(Span::styled(after, Style::default().fg(theme.faint)));
+    }
+    if !pct_text.is_empty() {
+        spans.push(Span::styled(pct_text, Style::default().fg(theme.dim)));
+    }
+    Line::from(spans)
+}
+
+/// 计算进度条的三段文本（前段轨道 / 高亮段 / 后段轨道），由调用方分别着色
+///
+/// 已知总量：`(满段, 空段, "")`，按比例填 `━` / `─`；未知总量：脉冲条，
+/// 一个高亮块沿轨道移动 `(前段轨道, 高亮块, 后段轨道)`，位置由动画字形驱动，
+/// 表达「正在处理但看不到总量」。
+fn progress_bar_cells(
+    width: usize,
+    done: u64,
+    total: Option<u64>,
+    glyph: &str,
+) -> (String, String, String) {
+    if width == 0 {
+        return (String::new(), String::new(), String::new());
+    }
+    if let Some(total) = total
+        && total > 0
+    {
+        let filled_u128 = (u128::from(done.min(total)) * width as u128) / u128::from(total);
+        #[allow(clippy::cast_possible_truncation)]
+        let filled = (filled_u128 as usize).min(width);
+        return (
+            "━".repeat(filled),
+            "─".repeat(width - filled),
+            String::new(),
+        );
+    }
+    // 总量未知：脉冲条，高亮块沿轨道往复
+    let block = (width / 3).clamp(1, width);
+    let span = width - block;
+    let phase = glyph.bytes().next().map_or(0, usize::from);
+    let pos = if span == 0 { 0 } else { phase % (span + 1) };
+    (
+        "─".repeat(pos),
+        "━".repeat(block),
+        "─".repeat(width - pos - block),
+    )
+}
+
+/// 按显示宽度截断字符串，超出时以 `…` 收尾（CJK 按 2 列计）
+fn truncate(s: &str, max: usize) -> String {
+    if dw(s) <= max {
+        return s.to_owned();
+    }
+    let budget = max.saturating_sub(1);
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in s.chars() {
+        let w = dw(&ch.to_string());
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
