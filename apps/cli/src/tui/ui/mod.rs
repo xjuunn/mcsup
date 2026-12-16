@@ -81,8 +81,8 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         let prefix = keys::keys_label(&app.prefix);
         widgets::which_key(frame, rows[2], theme, &prefix, &wk);
     }
-    if app.mode == Mode::Command && !app.command_line.trim().is_empty() {
-        let items = command::complete(&app.command_line);
+    if app.mode == Mode::Command && !app.command_line.text().trim().is_empty() {
+        let items = command::complete(app.command_line.text());
         widgets::completions(frame, rows[2], theme, &items);
     }
 

@@ -11,6 +11,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::command::{self, LocalCmd, Parsed};
 use super::data::{DataSource, StartResult};
+use super::edit::LineEdit;
 use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
@@ -271,12 +272,16 @@ pub(crate) struct App {
     /// 启动返回 Ok 只代表进程已拉起（尚未就绪）。成功提示要等状态刷新看到
     /// `Running` 才发；中途崩溃 / 退出则报失败。
     pending_start: std::collections::BTreeMap<String, bool>,
-    /// 控制台输入缓冲
-    pub(crate) input: String,
+    /// 控制台输入缓冲（带光标位置，可编辑中间字符）
+    pub(crate) input: LineEdit,
     /// `:` 命令缓冲
-    pub(crate) command_line: String,
+    pub(crate) command_line: LineEdit,
     /// `/` 搜索缓冲
-    pub(crate) search: String,
+    pub(crate) search: LineEdit,
+    /// 控制台命令历史（↑ / ↓ 回看）
+    input_history: Vec<String>,
+    /// 历史回看位置（`None` 表示正在编辑新输入）
+    history_pos: Option<usize>,
     /// 帮助浮层
     pub(crate) help_open: bool,
     /// 键位浏览器浮层
@@ -349,9 +354,11 @@ impl App {
             console_tick: 0,
             status_tick: 0,
             pending_start: std::collections::BTreeMap::new(),
-            input: String::new(),
-            command_line: String::new(),
-            search: String::new(),
+            input: LineEdit::new(),
+            command_line: LineEdit::new(),
+            search: LineEdit::new(),
+            input_history: Vec::new(),
+            history_pos: None,
             help_open: false,
             keymap_open: false,
             toast: None,
@@ -787,24 +794,60 @@ impl App {
     fn text_input(&mut self, chord: Chord, target: TextTarget) {
         match chord.code {
             KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
-                self.buffer_mut(target).push(c);
+                self.buffer_mut(target).insert_char(c);
             }
-            KeyCode::Backspace => {
-                self.buffer_mut(target).pop();
-            }
+            KeyCode::Backspace => self.buffer_mut(target).backspace(),
+            KeyCode::Delete => self.buffer_mut(target).delete(),
+            KeyCode::Left => self.buffer_mut(target).move_left(),
+            KeyCode::Right => self.buffer_mut(target).move_right(),
+            KeyCode::Home => self.buffer_mut(target).move_home(),
+            KeyCode::End => self.buffer_mut(target).move_end(),
+            // 控制台输入用 ↑/↓ 回看历史命令；命令 / 搜索单行输入不动
+            KeyCode::Up if matches!(target, TextTarget::Console) => self.history_prev(),
+            KeyCode::Down if matches!(target, TextTarget::Console) => self.history_next(),
             KeyCode::Esc => {
                 self.buffer_mut(target).clear();
-                self.mode = Mode::Normal;
                 if matches!(target, TextTarget::Console) {
+                    self.history_pos = None;
                     self.pane = Pane::List;
                 }
+                self.mode = Mode::Normal;
             }
             KeyCode::Enter => self.commit_text(target),
             _ => {}
         }
     }
 
-    fn buffer_mut(&mut self, target: TextTarget) -> &mut String {
+    /// 上一条历史命令（光标移到行尾）
+    fn history_prev(&mut self) {
+        if self.input_history.is_empty() {
+            return;
+        }
+        let next = match self.history_pos {
+            None => self.input_history.len() - 1,
+            Some(pos) => pos.saturating_sub(1),
+        };
+        self.history_pos = Some(next);
+        let text = self.input_history[next].clone();
+        self.input = LineEdit::from_text(text);
+    }
+
+    /// 下一条历史命令；越过末尾回到空白输入
+    fn history_next(&mut self) {
+        let Some(pos) = self.history_pos else {
+            return;
+        };
+        if pos + 1 < self.input_history.len() {
+            self.history_pos = Some(pos + 1);
+            let text = self.input_history[pos + 1].clone();
+            self.input = LineEdit::from_text(text);
+        } else {
+            self.history_pos = None;
+            self.input.clear();
+        }
+    }
+
+    fn buffer_mut(&mut self, target: TextTarget) -> &mut LineEdit {
         match target {
             TextTarget::Console => &mut self.input,
             TextTarget::Command => &mut self.command_line,
@@ -815,10 +858,14 @@ impl App {
     fn commit_text(&mut self, target: TextTarget) {
         match target {
             TextTarget::Console => {
-                let command = self.input.trim().to_owned();
+                let command = self.input.text().trim().to_owned();
                 self.input.clear();
+                self.history_pos = None;
                 if command.is_empty() {
                     return;
+                }
+                if self.input_history.last().map(String::as_str) != Some(command.as_str()) {
+                    self.input_history.push(command.clone());
                 }
                 let Some(server) = self.view.current().map(|s| s.name.clone()) else {
                     self.set_toast("未选择服务器".to_owned());
@@ -839,12 +886,12 @@ impl App {
                 }
             }
             TextTarget::Command => {
-                let line = std::mem::take(&mut self.command_line);
+                let line = self.command_line.take();
                 self.mode = Mode::Normal;
                 self.execute_parsed(command::parse(&line));
             }
             TextTarget::Search => {
-                self.set_toast(format!("搜索：{}", self.search.trim()));
+                self.set_toast(format!("搜索：{}", self.search.text().trim()));
                 self.mode = Mode::Normal;
             }
         }
@@ -3944,5 +3991,65 @@ mod tests {
         a.tick();
         // 追加 2 行、原偏移 5 → 补偿到 7，保持正在看的历史窗口不动
         assert_eq!(a.console_scroll.from_bottom, 7);
+    }
+
+    #[test]
+    fn console_input_arrow_keys_edit_in_middle() {
+        let mut a = app();
+        a.apply(Action::FocusInput);
+        for c in "hello".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        // 光标左移两次到 l 与 l 之间，再插入 X
+        a.handle_chord(chord(KeyCode::Left));
+        a.handle_chord(chord(KeyCode::Left));
+        a.handle_chord(chord(KeyCode::Char('X')));
+        assert_eq!(a.input.text(), "helXlo");
+        // Delete 删除光标处字符
+        a.handle_chord(chord(KeyCode::Delete));
+        assert_eq!(a.input.text(), "helXo");
+        // Home / End 移动光标
+        a.handle_chord(chord(KeyCode::Home));
+        a.handle_chord(chord(KeyCode::Char('>')));
+        a.handle_chord(chord(KeyCode::End));
+        a.handle_chord(chord(KeyCode::Char('<')));
+        assert_eq!(a.input.text(), ">helXo<");
+    }
+
+    #[test]
+    fn console_history_navigates_with_up_down() {
+        let mut a = app();
+        a.apply(Action::FocusInput);
+        for c in "say hi".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        for c in "list".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Enter));
+        // 上一条是 list
+        a.handle_chord(chord(KeyCode::Up));
+        assert_eq!(a.input.text(), "list");
+        // 再上一条是 say hi
+        a.handle_chord(chord(KeyCode::Up));
+        assert_eq!(a.input.text(), "say hi");
+        // 向下回到 list，再向下回到空白
+        a.handle_chord(chord(KeyCode::Down));
+        assert_eq!(a.input.text(), "list");
+        a.handle_chord(chord(KeyCode::Down));
+        assert!(a.input.is_empty());
+    }
+
+    #[test]
+    fn command_input_supports_cursor_movement() {
+        let mut a = app();
+        a.apply(Action::EnterCommand);
+        for c in "abc".chars() {
+            a.handle_chord(chord(KeyCode::Char(c)));
+        }
+        a.handle_chord(chord(KeyCode::Left));
+        a.handle_chord(chord(KeyCode::Char('X')));
+        assert_eq!(a.command_line.text(), "abXc");
     }
 }
