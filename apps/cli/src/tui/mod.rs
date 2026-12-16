@@ -22,6 +22,7 @@ mod keys;
 mod live;
 mod model;
 mod msg;
+mod notice;
 mod run;
 mod tab;
 mod theme;

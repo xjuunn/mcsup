@@ -189,3 +189,127 @@ fn keymap_overlay_renders_bindings() {
     assert!(text.contains("键"), "键位浏览器标题缺失:\n{text}");
     assert!(text.contains("退"), "键位绑定内容缺失:\n{text}");
 }
+
+#[test]
+fn notice_panel_renders_progress_with_stage_and_percent() {
+    use crate::tui::notice::Notice;
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.notice.upsert(
+        Notice::progress("create:survival", "survival", "下载中…").with_bytes(37, Some(100)),
+    );
+
+    let lines = render_app(100, 30, &app);
+    let text = lines.join("\n");
+    let compact: String = text.chars().filter(|c| *c != ' ').collect();
+    assert!(compact.contains("提示"), "角落面板标题缺失:\n{text}");
+    assert!(text.contains("survival"), "面板应显示任务名:\n{text}");
+    assert!(compact.contains("下载中"), "面板应显示当前步骤:\n{text}");
+    assert!(compact.contains("37%"), "面板应显示百分比:\n{text}");
+    // 面板应落在屏幕右下区域：最后几行里能找到标题
+    let tail = lines
+        .iter()
+        .rev()
+        .take(6)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let tail_compact: String = tail.chars().filter(|c| *c != ' ').collect();
+    assert!(tail_compact.contains("提示"), "面板应在屏幕底部:\n{tail}");
+}
+
+#[test]
+fn notice_panel_renders_error_message() {
+    use crate::tui::notice::{Level, Notice};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.notice.upsert(Notice::message(
+        "err",
+        "安装失败",
+        "磁盘已满",
+        Level::Error,
+        false,
+    ));
+    let text = render_app(100, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| *c != ' ').collect();
+    assert!(compact.contains("安装失败"), "应显示消息标题:\n{text}");
+    assert!(compact.contains("磁盘已满"), "应显示消息详情:\n{text}");
+}
+
+#[test]
+fn notice_panel_hidden_when_modal_open() {
+    use crate::tui::notice::Notice;
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.notice
+        .upsert(Notice::progress("create:survival", "survival", "下载中…"));
+    app.apply(crate::tui::keys::Action::ToggleHelp);
+    let text = render_app(100, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| *c != ' ').collect();
+    assert!(
+        !compact.contains("下载中"),
+        "浮层打开时角标应让位，不与其抢屏:\n{text}"
+    );
+}
+
+#[test]
+fn server_item_shows_loading_state_while_installing() {
+    use crate::tui::notice::Notice;
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    // SampleSource 第一台是 survival
+    app.notice.upsert(
+        Notice::progress("server:survival", "survival", "下载中…").with_subject("survival"),
+    );
+    let text = render_app(100, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| *c != ' ').collect();
+    assert!(compact.contains("安装中"), "列表项应显示加载态:\n{text}");
+}
+
+#[test]
+fn newly_created_server_row_shows_loading_during_install() {
+    use crate::tui::data::DataSource;
+    use crate::tui::model::{ConsoleLine, RowItem, ServerView, WorkspaceView};
+    use crate::tui::notice::Notice;
+    use crate::tui::tab::Tab;
+    use crate::tui::theme::StatusKind;
+
+    // 一个已登记但仍在安装的新服务器：workspace 里已经有它，状态按未运行
+    struct CreateSource;
+    impl DataSource for CreateSource {
+        fn workspace(&self) -> WorkspaceView {
+            WorkspaceView {
+                name: "main".into(),
+                servers: vec![ServerView {
+                    name: "fresh".into(),
+                    status: StatusKind::Stopped,
+                    version: "1.21.1".into(),
+                    variant: "vanilla".into(),
+                    uptime: String::new(),
+                    memory: "—".into(),
+                    players: "—".into(),
+                    origin: "local".into(),
+                }],
+                selected: 0,
+            }
+        }
+        fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+            Vec::new()
+        }
+        fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+            Vec::new()
+        }
+    }
+
+    let mut app = App::new(Box::new(CreateSource));
+    // 登记后发出进行中任务（subject = fresh），新行在 workspace 里已可见
+    app.notice
+        .upsert(Notice::progress("create:fresh", "fresh", "下载核心…").with_subject("fresh"));
+    let text = render_app(100, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| *c != ' ').collect();
+    assert!(text.contains("fresh"), "新服务器行应可见:\n{text}");
+    assert!(
+        compact.contains("安装中"),
+        "新服务器行应显示加载态:\n{text}"
+    );
+}

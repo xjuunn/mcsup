@@ -123,6 +123,9 @@ pub(crate) enum LocalCmd {
     Reload,
     /// 排序：空 = 循环，其余 = 按 key
     Sort(String),
+    /// 角落通知组件配置：`br|tr|bl|tl` 切角落，`width <n>` 设最大宽度，`border on|off`，
+    /// 空 = 显示当前配置
+    Notice(String),
 }
 
 /// `:` 解析结果
@@ -160,6 +163,9 @@ pub(crate) fn parse(line: &str) -> Parsed {
     }
     if let Some(rest) = arg_after(line, "sort") {
         return Parsed::Local(LocalCmd::Sort(rest.to_owned()));
+    }
+    if let Some(rest) = arg_after(line, "notice") {
+        return Parsed::Local(LocalCmd::Notice(rest.to_owned()));
     }
     if line == "clear" {
         return Parsed::Local(LocalCmd::Clear);

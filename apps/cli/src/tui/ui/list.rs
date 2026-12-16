@@ -13,6 +13,7 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
 use super::super::model::WorkspaceView;
 use super::super::theme::Theme;
+use crate::tui::notice::NoticeBoard;
 use crate::tui::widgets::status_badge;
 
 /// 渲染列表；`focused` 决定边框是否高亮
@@ -23,6 +24,7 @@ pub(crate) fn render(
     view: &WorkspaceView,
     selection: &BTreeSet<usize>,
     focused: bool,
+    notice: &NoticeBoard,
 ) {
     let block = crate::tui::widgets::panel(theme, "服务器", focused);
     let inner = block.inner(area);
@@ -71,7 +73,19 @@ pub(crate) fn render(
         .map(|(i, s)| {
             let selected = i == view.selected;
             let multi = selection.contains(&i);
-            let mut cells = vec![Cell::from(status_badge(theme, s.status))];
+            // 该服务器是否有进行中的后台任务：有则状态列显示旋转加载徽标，
+            // 具体进度 / 步骤统一在角落看板呈现，列表项不重复画进度条。
+            let busy = notice.subject_notice(&s.name);
+            let status_cell = if busy.is_some() {
+                Cell::from(crate::tui::widgets::loading_badge(
+                    theme,
+                    notice.spinner(),
+                    "安装中",
+                ))
+            } else {
+                Cell::from(status_badge(theme, s.status))
+            };
+            let mut cells = vec![status_cell];
             let (name_text, name_style) = if selected {
                 (s.name.clone(), theme.selected())
             } else if multi {

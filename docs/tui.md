@@ -274,6 +274,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | `:keymap` | 键位浏览器 |
 | `:theme <name>` | 切换主题 |
 | `:sort <key>` | 列表排序（name/status/origin/uptime） |
+| `:notice [br\|tr\|bl\|tl] [width <n>] [border on\|off]` | 调整右下角通知组件：切角落 / 最大宽度 / 是否画边框；空参数显示当前配置 |
 | `:filter <expr>` | 过滤（`status:running origin:local`） |
 | `:select <range>` | 选中范围（`1,3`、`%`、`status:crashed`） |
 | `:echo <msg>` | 状态栏提示 |
@@ -320,6 +321,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | which-key | 前缀键后底部列出可续键 |
 | 命令历史 | `:` 里 `↑`/`↓` 或 `:history` |
 | 状态栏 | 左：模式徽标 + 焦点；中：pending 键；右：toast/进度 |
+| 角落通知组件 | 右下角统一承载进度条 / 加载态 / 提示 / 状态，见下节「右下角提示 / 状态 / 进度组件」 |
 | 列对齐 | 浮层 / 列表的多列按**显示宽度**对齐（CJK 记 2 列，`unicode-width`）；列间统一间距，键位列右补空格到最宽项 |
 | 浮层背景 | 帮助 / 键位浏览器清空主体区再绘制（模态）；which-key 与表单 / 确认浮层叠加于内容之上 |
 | 帮助浏览器 | `?`/`:keymap`：分组列出键位与 `:` 命令，可搜索 |
@@ -330,6 +332,70 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 远端只读提示 | 远端服务器只读操作标 `只读`，写操作提示「在远端执行」 |
 | 鼠标（可选） | 滚轮滚动、点击选中；默认关闭可配 |
 | 取消/幂等 | 长操作可 `Esc` 取消；重复启动幂等 |
+
+## 右下角提示 / 状态 / 进度组件
+
+屏幕**角落**（默认右下）只有一个浮层表面，统一承载三类信息，代码在
+`tui/notice.rs`（状态）与 `widgets::notice_panel`（渲染）。
+
+### 承载内容
+
+| 形态 | 展示 | 生命周期 |
+| --- | --- | --- |
+| 进度任务（定长） | spinner + 标题 + 进度条 + 百分比 + 步骤 | 持续到任务结束 |
+| 进度任务（不定长 / 加载态） | spinner + 标题 + 脉冲条 + 步骤 | 持续到任务结束 |
+| 瞬时提示（成功 / 信息 / 警告 / 错误） | 级别图标 + 标题 + 详情 | 短暂停留后自动消失 |
+| 持久状态 | 级别图标 + 标题 + 详情 | 常驻直到被替换 / 清除 |
+
+### 规则（硬性）
+
+1. **唯一入口**：所有「屏幕角」信息必须登记到 `NoticeBoard`，渲染层只认它；
+   **禁止**在任何页面或组件里另画角标浮层，否则多个任务会互相覆盖、闪烁。
+2. **不叠放**：角落同一时刻只显示一条。多条并存时按**优先级 + FIFO**仲裁
+   （见下），其余排队并显示 `+N` 角标，绝不把两个进度条画在同一块区域。
+3. **提示不被饿死**：优先级 `错误 > 警告 > 成功 > 信息 > 进行中任务`。瞬时提示
+   可抢占长任务，过期后自动让位——一个跑几分钟的安装不会让「已删除快照」这类
+   提示一直看不到。同优先级按进入顺序（先到先展示）。
+4. **失败不静默**：后台任务结束一律发终态（成功 / 失败），任务若在首个事件前
+   就失败也补建一条终态消息。失败停留更久、标红。
+5. **与浮层仲裁**：模态表单 / 确认 / 选择、帮助与键位浏览器是用户主动打开的
+   焦点，优先级高于角落角标——这些浮层打开时角标让位（不覆盖正在操作的内容）。
+6. **列表项只显示加载态**：某服务器有进行中的任务时，列表状态列显示旋转
+   `加载中` 徽标；进度条与步骤文本统一在角落呈现，列表项不重复画进度。
+
+### 仲裁优先级
+
+```text
+错误消息 110 > 警告消息 100 > 成功消息 90 > 信息消息 80 > 进行中任务 60
+```
+
+### 自定义配置（`NoticeConfig`）
+
+常用外观与节奏集中在 `NoticeConfig`，经 `:notice` 命令或 `NoticeBoard::set_config`
+调整（全局一份）。字段：
+
+| 字段 | 含义 | 默认 |
+| --- | --- | --- |
+| `corner` | 角落：`BottomRight` / `TopRight` / `BottomLeft` / `TopLeft` | `BottomRight` |
+| `max_width` | 面板最大宽度（列，窄屏仍自适应收窄） | `50` |
+| `border` | 是否画边框 | `true` |
+| `panel_title` | 边框标题 | ` 提示 ` |
+| `show_title` | 是否显示标题行 | `true` |
+| `show_detail` | 是否显示详情 / 步骤行 | `true` |
+| `spinner_frames` | spinner 动画帧 | braille 帧序列 |
+| `tick` | 动画节拍 | `100ms` |
+
+### 扩展方式
+
+- **新增一种通知形态**：在 `NoticeKind` 加一个变体，并在 `widgets::notice_panel`
+  补一个渲染分支即可；仲裁、优先级、过期、队列、列表加载态全部自动复用。
+- **新增一个耗时任务**：构造 `Notice::progress(key, title, stage)`（服务器类任务
+  加 `.with_subject(name)` 让列表项显示加载态），执行中 `with_bytes` 更新进度，
+  结束后发 `Msg::NoticeFinish` 转终态。本地安装 / 远程安装共用同一条渲染路径。
+- **发一条提示 / 挂一个状态**：`Notice::message(key, title, detail, level, transient)`，
+  `transient = true` 为瞬时提示、`false` 为持久状态（用 `NoticeBoard::clear` 撤下）。
+- **跨线程投递**：后台只发 `Msg::Notice` / `Msg::NoticeFinish`，状态迁移只在主线程
+  `App::tick` 发生，无需锁。动画帧由主线程每帧 `advance` 推进。
 
 ## 快捷键架构（可扩展、少出错）
 
@@ -342,6 +408,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | --- | --- |
 | `keys.rs` | `Mode`、`Chord`（归一化按键）、`Action`（语义命令）、静态 `BINDINGS` 表、`resolve`、`continuations` |
 | `command.rs` | `:` 命令注册表（名字/说明/补全），解析成 `Action` |
+| `notice.rs` | 右下角提示 / 状态 / 进度看板：`Notice`、`NoticeBoard`、`NoticeConfig` 与优先级仲裁 |
 | `app/` | 状态机：`mode`、pending 前缀、选区、命令缓冲；把 `Action` 变成状态变更 |
 | `widgets/` | `which_key`、`command_bar`、`confirm`、`header`/`footer`/`panel`/`badge` |
 | `ui/` | 布局与面板，只读 `App` |
@@ -413,7 +480,9 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 
 **异步桥**：TUI 事件循环是阻塞的；`mods.list` 等异步读在后台 tokio 任务里跑，
 完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧 `App::tick` 排空并刷新。
-`run` 用 `tokio::runtime::Handle::current().spawn` 调度，不阻塞 UI。
+`run` 用 `tokio::runtime::Handle::current().spawn` 调度，不阻塞 UI。耗时任务的
+阶段 / 进度事件由 `UiTaskObserver`（实现 `port::TaskObserver`）汇聚成 `Msg::Notice`
+送回，右下角看板统一渲染（见「右下角提示 / 状态 / 进度组件」）。
 
 **待接线**：其余 `:` 命令仍为接线中（如 `server mod add`、`workspace remove`、
 `config edit`、`plugin setup/call`、`remote disconnect/revoke`）。

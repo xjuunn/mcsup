@@ -27,7 +27,9 @@ use mcsup::domain::server::version::{ServerVariant, ServerVersion, VersionId};
 use mcsup::file::FileCoreInspector;
 use mcsup::port::modpack::ModpackQuery;
 use mcsup::port::plugin::{ArtifactOrigin, ArtifactVerifier as _, PluginRecord};
-use mcsup::port::{CancellationToken, ServerJarSource, StopSpec};
+use mcsup::port::{
+    CancellationToken, ProgressSink, ServerJarSource, StopSpec, TaskObserver, TaskStage,
+};
 use mcsup::service::{
     ApplyOptions, ConfigKey, CreateOptions, DoctorService, FixJava, InitOutcome, InstallerContext,
     LifecycleError, ListOptions, ModFixPlan, ModpackInstallOptions, ServerInstaller,
@@ -39,6 +41,7 @@ use super::data::{DataSource, StartResult};
 use super::form::Field;
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, ServerView, WorkspaceView};
 use super::msg::Msg;
+use super::notice::{Level, Notice};
 use super::tab::Tab;
 use super::theme::StatusKind;
 
@@ -93,6 +96,108 @@ impl LiveSource {
             Err(LifecycleError::EulaRequired) => StartResult::EulaRequired,
             Err(err) => StartResult::Err(err.to_string()),
         }
+    }
+}
+
+/// 把 service 的阶段 / 进度事件汇聚成角落看板的通知快照，经 `Msg::Notice` 送回主线程
+///
+/// - 事件是旁路：回调绝不 panic / 阻塞业务，`send` 失败（界面已关）直接忽略
+/// - 阶段切换：更新 `stage` 文案并把字节计数归零（换阶段即换进度口径）
+/// - 字节进度：写入 `done` / `total`；总量未知的阶段（安装器）保持 `None`，
+///   渲染层自动降级为脉冲条
+/// - 高频进度做时间节流：同一条任务每秒最多发一次快照，避免把通道塞满
+struct UiTaskObserver {
+    /// 任务标识（`server:<name>` / `create:<name>` …）
+    key: String,
+    /// 关联主体（服务器名等）；列表项据此显示加载态
+    subject: Option<String>,
+    /// 任务展示名（服务器名 / 插件 id 等）
+    title: String,
+    tx: Sender<Msg>,
+    state: Mutex<ObserverState>,
+}
+
+#[derive(Default)]
+struct ObserverState {
+    stage: String,
+    done: u64,
+    total: Option<u64>,
+    last_sent: Option<std::time::Instant>,
+}
+
+impl UiTaskObserver {
+    fn new(key: impl Into<String>, title: impl Into<String>, tx: Sender<Msg>) -> Self {
+        let this = Self {
+            key: key.into(),
+            subject: None,
+            title: title.into(),
+            tx,
+            state: Mutex::new(ObserverState {
+                stage: "准备中…".to_owned(),
+                ..ObserverState::default()
+            }),
+        };
+        // 立刻登记一次：让列表项 / 看板在首个阶段事件到来前就显示「进行中」，
+        // 避免任务已经开始但界面还没反应的空白窗口
+        this.emit(true);
+        this
+    }
+
+    /// 设置关联主体（消费型，构建时链式调用）
+    #[must_use]
+    fn subject(mut self, subject: impl Into<String>) -> Self {
+        self.subject = Some(subject.into());
+        self
+    }
+
+    /// 构造当前快照并发送；`force` 为假时做 1 秒节流
+    fn emit(&self, force: bool) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if !force
+            && state
+                .last_sent
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(900))
+        {
+            return;
+        }
+        let mut notice =
+            Notice::progress(self.key.clone(), self.title.clone(), state.stage.clone())
+                .with_bytes(state.done, state.total);
+        if let Some(subject) = &self.subject {
+            notice = notice.with_subject(subject.clone());
+        }
+        state.last_sent = Some(now);
+        // mpsc::Sender 的 send 不阻塞；界面已关（接收端 drop）时忽略失败
+        let _ = self.tx.send(Msg::Notice(notice));
+    }
+}
+
+impl ProgressSink for UiTaskObserver {
+    fn on_progress(&self, transferred: u64, total: Option<u64>) {
+        if let Ok(mut state) = self.state.lock() {
+            state.done = transferred;
+            state.total = total;
+        }
+        self.emit(false);
+    }
+}
+
+// 安装器（Forge/NeoForge）会刷大量日志行；看板只关心阶段与字节，不逐行
+// 透传到 TUI（否则会把角落刷屏）。这里保持空实现即可满足 super trait 约束。
+impl mcsup::port::InstallerOutputSink for UiTaskObserver {}
+
+impl TaskObserver for UiTaskObserver {
+    fn on_stage(&self, stage: TaskStage) {
+        if let Ok(mut state) = self.state.lock() {
+            stage.message().clone_into(&mut state.stage);
+            // 换阶段即换进度口径：字节计数归零，避免沿用上一段的 done/total
+            state.done = 0;
+            state.total = None;
+        }
+        self.emit(true);
     }
 }
 
@@ -550,11 +655,16 @@ impl DataSource for LiveSource {
         let version = version.to_owned();
         let variant = variant.to_owned();
         let tx = self.tx.clone();
+        let observer = UiTaskObserver::new(format!("create:{name}"), name.clone(), self.tx.clone())
+            .subject(name.clone());
         self.handle.spawn(async move {
-            let msg = match create_and_install(&mc, &name, &version, &variant).await {
+            let msg = match create_and_install(&mc, &name, &version, &variant, Some(&observer), &tx)
+                .await
+            {
                 Ok(msg) => msg,
                 Err(err) => format!("建服失败：{err}"),
             };
+            finish_task(&tx, &format!("create:{name}"), &name, &msg);
             let _ = tx.send(Msg::Created(msg));
         });
     }
@@ -566,12 +676,24 @@ impl DataSource for LiveSource {
         let project = project.to_owned();
         let version = version.to_owned();
         let tx = self.tx.clone();
+        let observer = UiTaskObserver::new(format!("create:{name}"), name.clone(), self.tx.clone())
+            .subject(name.clone());
         self.handle.spawn(async move {
-            let msg =
-                match create_modpack_and_install(&mc, &name, &source, &project, &version).await {
-                    Ok(msg) => msg,
-                    Err(err) => format!("建服失败：{err}"),
-                };
+            let msg = match create_modpack_and_install(
+                &mc,
+                &name,
+                &source,
+                &project,
+                &version,
+                Some(&observer),
+                &tx,
+            )
+            .await
+            {
+                Ok(msg) => msg,
+                Err(err) => format!("建服失败：{err}"),
+            };
+            finish_task(&tx, &format!("create:{name}"), &name, &msg);
             let _ = tx.send(Msg::Created(msg));
         });
     }
@@ -909,11 +1031,14 @@ impl DataSource for LiveSource {
         let mc = Arc::clone(&self.mc);
         let tx = self.tx.clone();
         let name = name.to_owned();
+        let observer = UiTaskObserver::new(format!("server:{name}"), name.clone(), self.tx.clone())
+            .subject(name.clone());
         self.handle.spawn(async move {
-            let msg = match reinstall_core(&mc, &name).await {
+            let msg = match reinstall_core(&mc, &name, Some(&observer)).await {
                 Ok(()) => format!("已重新安装 {name} 的核心"),
                 Err(err) => format!("安装核心失败：{err}"),
             };
+            finish_task(&tx, &format!("server:{name}"), &name, &msg);
             let _ = tx.send(Msg::Toast(msg));
         });
     }
@@ -1382,12 +1507,18 @@ impl DataSource for LiveSource {
         };
         let java = self.mc.java.clone();
         let tx = self.tx.clone();
+        let title = format!("Java {major} {package:?}");
+        let observer = UiTaskObserver::new("java:install", title.clone(), self.tx.clone());
         self.handle.spawn(async move {
             let cancel = CancellationToken::new();
-            let msg = match java.install(major, package, None, None, &cancel).await {
+            let msg = match java
+                .install(major, package, None, Some(&observer), &cancel)
+                .await
+            {
                 Ok(_) => format!("已安装 Java {major}"),
                 Err(err) => format!("安装失败：{err}"),
             };
+            finish_task(&tx, "java:install", &title, &msg);
             let _ = tx.send(Msg::Toast(msg));
         });
     }
@@ -1449,6 +1580,12 @@ impl DataSource for LiveSource {
         let mc = Arc::clone(&self.mc);
         let source = source.to_owned();
         let tx = self.tx.clone();
+        // 安装无字节进度：角落看板显示加载态（脉冲条），完成后转终态
+        let _ = tx.send(Msg::Notice(Notice::progress(
+            "plugin:install",
+            "安装插件",
+            "拉取并安装…",
+        )));
         self.handle.spawn_blocking(move || {
             let result = (|| -> Result<(String, String, Vec<ChoiceItem>, bool), String> {
                 let origin = origin_from_input(&source)?;
@@ -1482,6 +1619,17 @@ impl DataSource for LiveSource {
                     error: Some(format!("安装失败：{err}")),
                 },
             };
+            let level = if matches!(&msg, Msg::PluginInstalled { error: Some(_), .. }) {
+                Level::Error
+            } else {
+                Level::Success
+            };
+            let _ = tx.send(Msg::NoticeFinish {
+                key: "plugin:install".to_owned(),
+                title: "安装插件".to_owned(),
+                level,
+                detail: String::new(),
+            });
             let _ = tx.send(msg);
         });
     }
@@ -1490,6 +1638,11 @@ impl DataSource for LiveSource {
         let mc = Arc::clone(&self.mc);
         let id = id.to_owned();
         let tx = self.tx.clone();
+        let _ = tx.send(Msg::Notice(Notice::progress(
+            "plugin:update",
+            "更新插件",
+            "拉取并升级…",
+        )));
         self.handle.spawn_blocking(move || {
             let result = (|| -> Result<(String, String, Vec<ChoiceItem>, bool), String> {
                 let pid = PluginId::parse(&id).map_err(|err| err.to_string())?;
@@ -1525,6 +1678,17 @@ impl DataSource for LiveSource {
                     error: Some(format!("更新失败：{err}")),
                 },
             };
+            let level = if matches!(&msg, Msg::PluginInstalled { error: Some(_), .. }) {
+                Level::Error
+            } else {
+                Level::Success
+            };
+            let _ = tx.send(Msg::NoticeFinish {
+                key: "plugin:update".to_owned(),
+                title: "更新插件".to_owned(),
+                level,
+                detail: String::new(),
+            });
             let _ = tx.send(msg);
         });
     }
@@ -1736,13 +1900,17 @@ fn summarize_update_plan(plan: &UpdatePlan, label: &str) -> String {
 }
 
 /// 按已注册的变体与版本重新安装核心
-async fn reinstall_core(mc: &Mcsup, name: &str) -> Result<(), String> {
+async fn reinstall_core(
+    mc: &Mcsup,
+    name: &str,
+    observer: Option<&dyn TaskObserver>,
+) -> Result<(), String> {
     let srv = mc.registry.get(name).map_err(|err| err.to_string())?;
     let variant = srv.meta.variant.clone();
     let version_id = VersionId::new(srv.meta.version.as_str().to_owned());
     let source = crate::bootstrap::source_for(&variant, crate::locale::Lang::En)
         .map_err(|err| err.to_string())?;
-    install_core(mc, name, &version_id, source, variant).await
+    install_core(mc, name, &version_id, source, variant, observer).await
 }
 
 /// 执行修复计划里的 Java 切换：缺运行时先安装，再绑定服务端属性
@@ -1792,6 +1960,8 @@ async fn create_and_install(
     name: &str,
     version: &str,
     variant: &str,
+    observer: Option<&dyn TaskObserver>,
+    tx: &Sender<Msg>,
 ) -> Result<String, String> {
     let variant = ServerVariant::parse(variant).map_err(|err| err.to_string())?;
     let version = if version.eq_ignore_ascii_case("lts") {
@@ -1805,11 +1975,13 @@ async fn create_and_install(
     mc.registry
         .create(None, name, &version_id, variant.clone(), None)
         .map_err(|err| err.to_string())?;
+    // 登记完成即刻通知界面重读列表：新行在安装期间就出现，列表项可显示加载态
+    let _ = tx.send(Msg::WorkspaceReload);
 
     // 2. 布置核心：来源 / 下载器 / 安装器与 CLI 同一份组合根
     let source = crate::bootstrap::source_for(&variant, crate::locale::Lang::En)
         .map_err(|err| err.to_string())?;
-    match install_core(mc, name, &version_id, source, variant.clone()).await {
+    match install_core(mc, name, &version_id, source, variant.clone(), observer).await {
         Ok(()) => Ok(format!("已创建服务器 {name}（{variant} {version_id}）")),
         Err(err) => Err(format!(
             "已登记 {name}，但核心安装失败：{err}（可重试 `server install`）"
@@ -1832,6 +2004,8 @@ async fn create_modpack_and_install(
     source: &str,
     project: &str,
     version: &str,
+    observer: Option<&dyn TaskObserver>,
+    tx: &Sender<Msg>,
 ) -> Result<String, String> {
     // 同进程可能先后 / 并发创建多个整合包，暂存目录按序号区分，避免互相清理
     let seq = MODPACK_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -1863,6 +2037,8 @@ async fn create_modpack_and_install(
             .registry
             .create(None, name, &version_id, variant.clone(), None)
             .map_err(|err| err.to_string())?;
+        // 登记完成即刻通知界面重读列表：新行在安装期间出现，可显示加载态
+        let _ = tx.send(Msg::WorkspaceReload);
         Ok::<_, String>((prepared, version_id, variant, srv))
     }
     .await;
@@ -1883,9 +2059,11 @@ async fn create_modpack_and_install(
             None => crate::bootstrap::source_for(&variant, crate::locale::Lang::En),
         }
         .map_err(|err| err.to_string())?;
-        install_core(mc, name, &version_id, core, variant.clone()).await?;
+        stage(observer, TaskStage::Extracting);
+        install_core(mc, name, &version_id, core, variant.clone(), observer).await?;
 
         // 复用第一步取回的归档，整包只下一次
+        stage(observer, TaskStage::Applying);
         let prepared = mc
             .modpack
             .prepare(
@@ -1898,9 +2076,11 @@ async fn create_modpack_and_install(
             )
             .await
             .map_err(|err| err.to_string())?;
+        // 进度接到右下角看板：整合包按清单批量下载，进度按整包口径收敛
+        let progress = observer.map(|o| o as &dyn ProgressSink);
         let applied = mc
             .modpack
-            .apply(&prepared, &srv.dir, None, &cancel)
+            .apply(&prepared, &srv.dir, progress, &cancel)
             .await
             .map_err(|err| err.to_string())?;
         Ok::<_, String>(applied.file_count)
@@ -1928,6 +2108,7 @@ async fn install_core(
     version_id: &VersionId,
     source: Arc<dyn ServerJarSource>,
     variant: ServerVariant,
+    observer: Option<&dyn TaskObserver>,
 ) -> Result<(), String> {
     let downloader = Arc::new(crate::bootstrap::build_downloader().map_err(|err| err.to_string())?);
     let installer = ServerInstaller::new(source, downloader);
@@ -1952,12 +2133,37 @@ async fn install_core(
             &installer,
             &inspector,
             installer_ctx.as_ref(),
-            None,
+            observer,
             &cancel,
         )
         .await
         .map_err(|err| err.to_string())?;
     Ok(())
+}
+
+/// 向观察者发一个阶段标记（整合包编排里 `install_core` / `apply` 不自带阶段）
+fn stage(observer: Option<&dyn TaskObserver>, stage: TaskStage) {
+    if let Some(observer) = observer {
+        observer.on_stage(stage);
+    }
+}
+
+/// 任务收尾：按结果向角落看板发终态（成功 / 失败），让角落给出结论再消失
+///
+/// 若任务从未登记（极少见：在首个阶段事件前就失败）也补一条终态消息，保证失败
+/// 不会因为「看板里没有这条」而被静默吞掉。
+fn finish_task(tx: &Sender<Msg>, key: &str, title: &str, message: &str) {
+    let level = if message.contains("失败") {
+        Level::Error
+    } else {
+        Level::Success
+    };
+    let _ = tx.send(Msg::NoticeFinish {
+        key: key.to_owned(),
+        title: title.to_owned(),
+        level,
+        detail: message.to_owned(),
+    });
 }
 
 fn map_status(status: ServerStatus) -> StatusKind {
