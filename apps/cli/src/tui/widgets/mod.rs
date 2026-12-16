@@ -418,9 +418,29 @@ pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: T
     let block = Block::default().style(Style::default().bg(theme.header_bg));
     frame.render_widget(block, area);
     let label_w = max_width(Tab::ALL.iter().map(|t| t.label()));
-    let mut spans: Vec<Span<'_>> = vec![Span::raw(" ")];
-    for t in Tab::ALL {
-        let selected = *t == active;
+    let items: Vec<String> = Tab::ALL
+        .iter()
+        .map(|t| format!(" {} {} ", t.number(), pad(t.label(), label_w)))
+        .collect();
+    let widths: Vec<usize> = items.iter().map(|s| dw(s)).collect();
+    let pad_area = Rect {
+        x: area.x + 1,
+        y: area.y,
+        width: area.width.saturating_sub(2),
+        height: area.height,
+    };
+    let active_idx = Tab::ALL.iter().position(|t| *t == active).unwrap_or(0);
+    let (start, end) = visible_tab_range(&widths, active_idx, pad_area.width as usize);
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    if start > 0 {
+        spans.push(Span::styled(
+            "‹",
+            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+        ));
+    }
+    for (index, item) in items.iter().enumerate().take(end).skip(start) {
+        let selected = index == active_idx;
         let style = if selected {
             Style::default()
                 .fg(theme.bg)
@@ -429,19 +449,67 @@ pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: T
         } else {
             Style::default().fg(theme.dim)
         };
-        spans.push(Span::styled(
-            format!(" {} {} ", t.number(), pad(t.label(), label_w)),
-            style,
-        ));
-        spans.push(Span::raw(" "));
+        spans.push(Span::styled(item.clone(), style));
+        if index + 1 < end {
+            spans.push(Span::raw(" "));
+        }
     }
-    let pad_area = Rect {
-        x: area.x + 1,
-        y: area.y,
-        width: area.width.saturating_sub(2),
-        height: area.height,
-    };
+    if end < items.len() {
+        spans.push(Span::styled(
+            "›",
+            Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
+        ));
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)), pad_area);
+}
+
+/// 计算窄屏下可见的页签窗口：始终包含当前页签，尽量多显示，并在两端放滚动指示
+fn visible_tab_range(widths: &[usize], active: usize, avail: usize) -> (usize, usize) {
+    let n = widths.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let total: usize = widths.iter().sum::<usize>() + n.saturating_sub(1);
+    if total <= avail {
+        return (0, n);
+    }
+    let mut best: Option<(usize, usize, usize)> = None;
+    for start in 0..=active.min(n.saturating_sub(1)) {
+        for end in (active + 1).min(n)..=n {
+            if start >= end || active < start || active >= end {
+                continue;
+            }
+            let width = widths[start..end].iter().sum::<usize>()
+                + (end - start).saturating_sub(1)
+                + usize::from(start > 0)
+                + usize::from(end < n);
+            if width > avail {
+                continue;
+            }
+            let count = end - start;
+            let better = match best {
+                None => true,
+                Some((best_count, best_start, best_end)) => {
+                    count > best_count
+                        || (count == best_count
+                            && center_distance(active, start, end)
+                                < center_distance(active, best_start, best_end))
+                }
+            };
+            if better {
+                best = Some((count, start, end));
+            }
+        }
+    }
+    match best {
+        Some((_, start, end)) => (start, end),
+        None => (active, (active + 1).min(n)),
+    }
+}
+
+fn center_distance(active: usize, start: usize, end: usize) -> usize {
+    let mid = (start + end).saturating_sub(1) / 2;
+    active.abs_diff(mid)
 }
 
 /// 危险操作确认浮层：标题 + 说明 +（可选）输入确认文本，居中弹出

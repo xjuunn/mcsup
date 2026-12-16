@@ -102,6 +102,32 @@ fn console_input_shows_typed_value() {
 }
 
 #[test]
+fn narrow_tab_bar_scrolls_to_active_tab() {
+    use crate::tui::keys::Action;
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::Tab(6)); // 插件
+    let lines = render_app(60, 20, &app);
+    let tab_line = &lines[1];
+    assert!(
+        tab_line.contains('插') && tab_line.contains('件'),
+        "窄屏切到第 6 个页签时应滚动显示当前页签:\n{tab_line}"
+    );
+    assert!(
+        tab_line.contains('‹') || tab_line.contains('›'),
+        "窄屏有隐藏页签时应显示滚动指示:\n{tab_line}"
+    );
+
+    app.apply(Action::Tab(8)); // 帮助
+    let lines = render_app(60, 20, &app);
+    let tab_line = &lines[1];
+    assert!(
+        tab_line.contains('帮') && tab_line.contains('助'),
+        "窄屏切到第 8 个页签时应滚动显示当前页签:\n{tab_line}"
+    );
+}
+
+#[test]
 fn help_overlay_renders_when_open() {
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).expect("terminal");
