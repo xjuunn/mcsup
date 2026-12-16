@@ -46,7 +46,7 @@ pub(crate) async fn run(cli: Cli, cfg: &ConfigFile, lang: Lang) -> Result<()> {
             idle_timeout,
         } => plugin::run_host(data_dir, idle_timeout, lang),
         Command::Config { action } => config::run(action, printer),
-        Command::Tui { inline } => crate::tui::start(inline),
+        Command::Tui { inline } => crate::tui::start(inline, lang),
         Command::Update { check, json } => self_update::run(check, json, printer).await,
         // 隐藏入口：读命令在后台拉起的缓存刷新进程，输出一律丢弃
         Command::RemoteRefresh { name } => {
@@ -70,9 +70,11 @@ pub(crate) async fn run(cli: Cli, cfg: &ConfigFile, lang: Lang) -> Result<()> {
                 (None, false) => domain_launch_args(arg_file, server_arg),
                 // 两者都给或都不给：入口参数错误，明确报出而不是猜
                 _ => {
-                    return Err(anyhow::anyhow!(
-                        "__supervise 需要且仅需要 --jar 或至少一个 --arg-file"
-                    ));
+                    return Err(anyhow::anyhow!(crate::i18n::pick(
+                        lang,
+                        "__supervise 需要且仅需要 --jar 或至少一个 --arg-file",
+                        "__supervise requires exactly one of --jar or at least one --arg-file",
+                    )));
                 }
             };
             let launch = mcsup::runtime::MinecraftLaunch {
@@ -87,7 +89,11 @@ pub(crate) async fn run(cli: Cli, cfg: &ConfigFile, lang: Lang) -> Result<()> {
             if code == 0 {
                 Ok(())
             } else {
-                Err(anyhow::anyhow!("supervisor 异常退出（退出码 {code}）"))
+                Err(anyhow::anyhow!(crate::i18n::pick(
+                    lang,
+                    format!("supervisor 异常退出（退出码 {code}）"),
+                    format!("supervisor exited abnormally (exit code {code})"),
+                )))
             }
         }
         Command::Completions { shell } => crate::completions::generate(shell),

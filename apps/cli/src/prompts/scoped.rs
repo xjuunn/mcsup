@@ -232,7 +232,11 @@ pub(crate) fn select_filter_backable(
         // 关键词不是最终答案：静默返回调用方，由它搜索后再开一轮选择
         Done::Search(keyword) => Ok(Backable::Search(keyword)),
         Done::Cancelled => Ok(Backable::Back),
-        Done::Interrupted => Err(InquireError::OperationInterrupted).context("读取选择"),
+        Done::Interrupted => Err(InquireError::OperationInterrupted).context(crate::i18n::pick(
+            lang,
+            "读取选择",
+            "reading the choice",
+        )),
     }
 }
 
@@ -541,7 +545,13 @@ impl<'a> Picker<'a> {
             choices: self.pool.clone(),
         };
         let completed = Autocomplete::get_completion(&mut filter, &self.input, highlighted)
-            .map_err(|err: CustomUserError| anyhow::anyhow!("补全选项失败: {err}"))?;
+            .map_err(|err: CustomUserError| {
+                anyhow::anyhow!(crate::i18n::pick(
+                    self.lang,
+                    format!("补全选项失败: {err}"),
+                    format!("completion failed: {err}"),
+                ))
+            })?;
         if let Replacement::Some(value) = completed {
             self.input = value;
             self.cursor = self.input.chars().count();
@@ -880,9 +890,21 @@ pub(crate) fn select_filter_scoped(
             Ok(value)
         }
         // 本入口不开搜索模式：回车只可能提交或报错
-        Done::Search(_) => Err(anyhow::anyhow!("选择器未启用搜索模式")),
-        Done::Cancelled => Err(InquireError::OperationCanceled).context("读取选择"),
-        Done::Interrupted => Err(InquireError::OperationInterrupted).context("读取选择"),
+        Done::Search(_) => Err(anyhow::anyhow!(crate::i18n::pick(
+            lang,
+            "选择器未启用搜索模式",
+            "the picker is not in search mode",
+        ))),
+        Done::Cancelled => Err(InquireError::OperationCanceled).context(crate::i18n::pick(
+            lang,
+            "读取选择",
+            "reading the choice",
+        )),
+        Done::Interrupted => Err(InquireError::OperationInterrupted).context(crate::i18n::pick(
+            lang,
+            "读取选择",
+            "reading the choice",
+        )),
     }
 }
 

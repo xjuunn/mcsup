@@ -12,6 +12,8 @@ use unicode_width::UnicodeWidthStr;
 
 use super::keys::{self, Binding, Chord, Mode};
 use super::theme::{StatusKind, Theme};
+use crate::i18n::pick;
+use crate::locale::Lang;
 use crate::tui::tab::Tab;
 
 /// 字符串显示宽度（CJK / 全角记 2 列，制表对齐按此计算）
@@ -35,22 +37,22 @@ pub(crate) fn max_width<'a>(items: impl IntoIterator<Item = &'a str>) -> usize {
 }
 
 /// 状态徽标：圆点 + 文案，按状态着色
-pub(crate) fn status_badge(theme: Theme, kind: StatusKind) -> Span<'static> {
+pub(crate) fn status_badge(theme: Theme, kind: StatusKind, lang: Lang) -> Span<'static> {
     let color = theme.status(kind);
     Span::styled(
-        format!("{} {}", kind.dot(), status_label(kind)),
+        format!("{} {}", kind.dot(), status_label(kind, lang)),
         Style::default().fg(color).add_modifier(Modifier::BOLD),
     )
 }
 
-/// 状态文案（中文，给用户看）
-pub(crate) fn status_label(kind: StatusKind) -> &'static str {
+/// 状态文案
+pub(crate) fn status_label(kind: StatusKind, lang: Lang) -> &'static str {
     match kind {
-        StatusKind::Running => "运行中",
-        StatusKind::Starting => "启动中",
-        StatusKind::Stopping => "停止中",
-        StatusKind::Stopped => "未运行",
-        StatusKind::Crashed => "已崩溃",
+        StatusKind::Running => crate::i18n::text(lang, "运行中", "running"),
+        StatusKind::Starting => crate::i18n::text(lang, "启动中", "starting"),
+        StatusKind::Stopping => crate::i18n::text(lang, "停止中", "stopping"),
+        StatusKind::Stopped => crate::i18n::text(lang, "未运行", "stopped"),
+        StatusKind::Crashed => crate::i18n::text(lang, "已崩溃", "crashed"),
     }
 }
 
@@ -73,7 +75,7 @@ pub(crate) fn mode_badge(theme: Theme, mode: Mode) -> Span<'static> {
 }
 
 /// 顶部标题栏：左侧品牌 + 工作区，右侧版本
-pub(crate) fn header(frame: &mut Frame<'_>, area: Rect, theme: Theme, workspace: &str) {
+pub(crate) fn header(frame: &mut Frame<'_>, area: Rect, theme: Theme, workspace: &str, lang: Lang) {
     let block = Block::default().style(Style::default().bg(theme.header_bg));
     frame.render_widget(block, area);
     let left = Line::from(vec![
@@ -84,7 +86,11 @@ pub(crate) fn header(frame: &mut Frame<'_>, area: Rect, theme: Theme, workspace:
         ),
         Span::styled("  ", Style::default()),
         Span::styled(
-            format!("工作区 ⟨{workspace}⟩"),
+            pick(
+                lang,
+                format!("工作区 ⟨{workspace}⟩"),
+                format!("workspace ⟨{workspace}⟩"),
+            ),
             Style::default().fg(theme.dim),
         ),
     ]);
@@ -292,6 +298,7 @@ pub(crate) fn help_overlay(
     area: Rect,
     theme: Theme,
     entries: &[(&str, &str)],
+    lang: Lang,
 ) {
     let key_w = max_width(entries.iter().map(|(k, _)| *k));
     let desc_w = max_width(entries.iter().map(|(_, d)| *d));
@@ -308,7 +315,10 @@ pub(crate) fn help_overlay(
     let popup = horizontal.split(popup)[0];
 
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(entries.len() + 1);
-    lines.push(Line::from(Span::styled("快捷键", theme.accent_style())));
+    lines.push(Line::from(Span::styled(
+        crate::i18n::text(lang, "快捷键", "shortcuts"),
+        theme.accent_style(),
+    )));
     for (key, desc) in entries {
         lines.push(Line::from(vec![
             Span::styled(
@@ -320,7 +330,7 @@ pub(crate) fn help_overlay(
             Span::styled(format!("  {desc}"), Style::default().fg(theme.fg)),
         ]));
     }
-    let block = panel(theme, "帮助", true);
+    let block = panel(theme, crate::i18n::text(lang, "帮助", "help"), true);
     let para = Paragraph::new(lines).block(block).wrap(Wrap { trim: true });
     frame.render_widget(para, popup);
 }
@@ -332,6 +342,7 @@ pub(crate) fn keymap_overlay(
     theme: Theme,
     mode: Mode,
     bindings: &[Binding],
+    lang: Lang,
 ) {
     let rows: Vec<&Binding> = bindings.iter().filter(|b| b.mode == mode).collect();
     if rows.is_empty() {
@@ -339,7 +350,7 @@ pub(crate) fn keymap_overlay(
     }
     let key_labels: Vec<String> = rows.iter().map(|b| keys::keys_label(b.keys)).collect();
     let key_w = max_width(key_labels.iter().map(String::as_str));
-    let desc_w = max_width(rows.iter().map(|b| b.desc));
+    let desc_w = max_width(rows.iter().map(|b| b.desc.get(lang)));
     let cell_w = key_w + 3 + desc_w;
     let gutter = 4;
     let width = area.width.saturating_sub(4).min(96);
@@ -375,7 +386,7 @@ pub(crate) fn keymap_overlay(
                             .add_modifier(Modifier::BOLD),
                     ));
                     spans.push(Span::styled(
-                        format!(" {}", pad(b.desc, desc_w)),
+                        format!(" {}", pad(b.desc.get(lang), desc_w)),
                         Style::default().fg(theme.fg),
                     ));
                 }
@@ -386,7 +397,12 @@ pub(crate) fn keymap_overlay(
         }
         lines.push(Line::from(spans));
     }
-    let block = panel(theme, &format!("键位 · {}（Esc 关闭）", mode.label()), true);
+    let title = pick(
+        lang,
+        format!("键位 · {}（Esc 关闭）", mode.label()),
+        format!("keymap · {} (Esc to close)", mode.label()),
+    );
+    let block = panel(theme, &title, true);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
@@ -396,6 +412,7 @@ pub(crate) fn completions(
     area: Rect,
     theme: Theme,
     items: &[(&'static str, &'static str)],
+    lang: Lang,
 ) {
     if items.is_empty() {
         return;
@@ -430,18 +447,18 @@ pub(crate) fn completions(
             ])
         })
         .collect();
-    let block = panel(theme, "补全", true);
+    let block = panel(theme, crate::i18n::text(lang, "补全", "completions"), true);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 /// 顶部页签栏：数字 + 标题，当前页签高亮；各页签等宽对齐
-pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: Tab) {
+pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: Tab, lang: Lang) {
     let block = Block::default().style(Style::default().bg(theme.header_bg));
     frame.render_widget(block, area);
-    let label_w = max_width(Tab::ALL.iter().map(|t| t.label()));
+    let label_w = max_width(Tab::ALL.iter().map(|t| t.label(lang)));
     let items: Vec<String> = Tab::ALL
         .iter()
-        .map(|t| format!(" {} {} ", t.number(), pad(t.label(), label_w)))
+        .map(|t| format!(" {} {} ", t.number(), pad(t.label(lang), label_w)))
         .collect();
     let widths: Vec<usize> = items.iter().map(|s| dw(s)).collect();
     let pad_area = Rect {
@@ -539,6 +556,7 @@ pub(crate) fn confirm_modal(
     area: Rect,
     theme: Theme,
     dialog: &crate::tui::form::Confirm,
+    lang: Lang,
 ) {
     let width = area.width.min(56);
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(4);
@@ -550,14 +568,17 @@ pub(crate) fn confirm_modal(
     }
     if let Some(expect) = &dialog.expect {
         lines.push(Line::from(vec![
-            Span::styled("输入 ", Style::default().fg(theme.dim)),
+            Span::styled(pick(lang, "输入 ", "type "), Style::default().fg(theme.dim)),
             Span::styled(
                 expect.clone(),
                 Style::default()
                     .fg(theme.accent_alt)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" 确认：", Style::default().fg(theme.dim)),
+            Span::styled(
+                pick(lang, " 确认：", " to confirm: "),
+                Style::default().fg(theme.dim),
+            ),
             Span::styled(format!("{}▏", dialog.input), Style::default().fg(theme.fg)),
         ]));
     } else {
@@ -569,7 +590,10 @@ pub(crate) fn confirm_modal(
                     .bg(theme.accent)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" 确认   ", Style::default().fg(theme.dim)),
+            Span::styled(
+                pick(lang, " 确认   ", " confirm   "),
+                Style::default().fg(theme.dim),
+            ),
             Span::styled(
                 " n ",
                 Style::default()
@@ -577,7 +601,10 @@ pub(crate) fn confirm_modal(
                     .bg(theme.crashed)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" 取消", Style::default().fg(theme.dim)),
+            Span::styled(
+                pick(lang, " 取消", " cancel"),
+                Style::default().fg(theme.dim),
+            ),
         ]));
     }
     let height = u16::try_from(lines.len())
@@ -606,6 +633,7 @@ pub(crate) fn info_modal(
     title: &str,
     body: &str,
     scroll: u16,
+    lang: Lang,
 ) {
     let width = area.width.saturating_sub(4).min(76);
     let height = area.height.saturating_sub(4).min(22);
@@ -625,7 +653,11 @@ pub(crate) fn info_modal(
     );
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            " j/k 滚动 · PgUp/PgDn 翻页 · Esc/q 关闭",
+            pick(
+                lang,
+                " j/k 滚动 · PgUp/PgDn 翻页 · Esc/q 关闭",
+                " j/k scroll · PgUp/PgDn page · Esc/q close",
+            ),
             Style::default().fg(theme.dim),
         ))),
         rows[1],
@@ -638,6 +670,7 @@ pub(crate) fn form_modal(
     area: Rect,
     theme: Theme,
     form: &crate::tui::form::Form,
+    lang: Lang,
 ) {
     let width = area.width.min(60);
     let height = 6u16.min(area.height);
@@ -664,9 +697,17 @@ pub(crate) fn form_modal(
         lines.push(Line::from(vec![label, value]));
     }
     let hint = if form.is_last() {
-        "Enter 完成 · Tab 切换 · Esc 取消"
+        crate::i18n::text(
+            lang,
+            "Enter 完成 · Tab 切换 · Esc 取消",
+            "Enter finish · Tab switch · Esc cancel",
+        )
     } else {
-        "Enter 下一步 · Tab 切换 · Esc 取消"
+        crate::i18n::text(
+            lang,
+            "Enter 下一步 · Tab 切换 · Esc 取消",
+            "Enter next · Tab switch · Esc cancel",
+        )
     };
     lines.push(Line::from(Span::styled(
         hint,
@@ -682,6 +723,7 @@ pub(crate) fn picker_modal(
     area: Rect,
     theme: Theme,
     picker: &crate::tui::form::Picker,
+    lang: Lang,
 ) {
     let width = area.width.min(60);
     let max_list = 10usize;
@@ -704,7 +746,10 @@ pub(crate) fn picker_modal(
 
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(1 + content_rows);
     if picker.loading {
-        lines.push(Line::from(Span::styled("加载中…", theme.accent_style())));
+        lines.push(Line::from(Span::styled(
+            crate::i18n::text(lang, "加载中…", "loading…"),
+            theme.accent_style(),
+        )));
     } else {
         lines.push(Line::from(vec![
             Span::styled("/ ", Style::default().fg(theme.accent)),
@@ -718,7 +763,7 @@ pub(crate) fn picker_modal(
             )));
         } else if filtered.is_empty() {
             lines.push(Line::from(Span::styled(
-                "（无匹配）",
+                crate::i18n::text(lang, "（无匹配）", "(no matches)"),
                 Style::default().fg(theme.dim),
             )));
         } else {
@@ -782,6 +827,7 @@ pub(crate) fn notice_panel(
     area: Rect,
     theme: Theme,
     board: &crate::tui::notice::NoticeBoard,
+    lang: Lang,
 ) {
     use crate::tui::notice::{Level, NoticeKind};
 
@@ -885,7 +931,12 @@ pub(crate) fn notice_panel(
 
     let para = Paragraph::new(lines);
     if cfg.border {
-        let block = panel(theme, &cfg.panel_title, true);
+        let title = if cfg.panel_title.is_empty() {
+            pick(lang, " 提示 ", " notice ")
+        } else {
+            cfg.panel_title.clone()
+        };
+        let block = panel(theme, &title, true);
         frame.render_widget(para.block(block), rect);
     } else {
         frame.render_widget(para, rect);

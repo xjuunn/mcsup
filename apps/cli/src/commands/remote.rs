@@ -956,16 +956,31 @@ pub(crate) struct RemoteProbeSummary {
 pub(crate) fn probe_for_tui(
     raw_target: &str,
     raw_name: &str,
+    lang: Lang,
 ) -> Result<RemoteProbeSummary, String> {
     let raw = raw_target.trim();
     if raw.is_empty() {
-        return Err("远端地址不能为空".to_owned());
+        return Err(crate::i18n::pick(
+            lang,
+            "远端地址不能为空",
+            "remote address cannot be empty",
+        ));
     }
     if raw.contains('@') {
-        return Err("TUI 暂不支持 SSH 目标；请用 `mcsup remote connect user@host`".to_owned());
+        return Err(crate::i18n::pick(
+            lang,
+            "TUI 暂不支持 SSH 目标；请用 `mcsup remote connect user@host`",
+            "the TUI does not support SSH targets yet; use `mcsup remote connect user@host`",
+        ));
     }
     let target = normalize_target(raw);
-    let probe = Client::probe(&target).map_err(|err| format!("连接 {target} 失败：{err}"))?;
+    let probe = Client::probe(&target).map_err(|err| {
+        crate::i18n::pick(
+            lang,
+            format!("连接 {target} 失败：{err}"),
+            format!("failed to connect to {target}: {err}"),
+        )
+    })?;
     let file = ConfigFile::locate(None);
     let cfg = file.load().map_err(|err| err.to_string())?;
     let name = if raw_name.trim().is_empty() {
@@ -980,13 +995,20 @@ pub(crate) fn probe_for_tui(
         raw_name.trim().to_owned()
     };
     let parsed_name =
-        crate::commands::origin::remote_name(&name, Lang::En).map_err(|err| err.to_string())?;
+        crate::commands::origin::remote_name(&name, lang).map_err(|err| err.to_string())?;
     if let Some(record) = cfg.remote(&parsed_name)
         && record.target != target
     {
-        return Err(format!(
-            "远端名 {name} 已用于 {}；换一个名称，或先断开该远端",
-            record.target
+        return Err(crate::i18n::pick(
+            lang,
+            format!(
+                "远端名 {name} 已用于 {}；换一个名称，或先断开该远端",
+                record.target
+            ),
+            format!(
+                "remote name {name} is already used by {}; choose another name or disconnect it first",
+                record.target
+            ),
         ));
     }
     Ok(RemoteProbeSummary {
@@ -1007,29 +1029,51 @@ pub(crate) fn enroll_for_tui(
     fingerprint: &str,
     code: &str,
     read_only: bool,
+    lang: Lang,
 ) -> Result<String, String> {
     let code = code.trim();
     if code.is_empty() {
-        return Err("配对码不能为空（对端 `mcsup remote serve` 屏幕上显示）".to_owned());
+        return Err(crate::i18n::pick(
+            lang,
+            "配对码不能为空（对端 `mcsup remote serve` 屏幕上显示）",
+            "pairing code cannot be empty (shown on the peer `mcsup remote serve` screen)",
+        ));
     }
-    let fingerprint =
-        Fingerprint::parse(fingerprint).map_err(|err| format!("证书指纹非法：{err}"))?;
+    let fingerprint = Fingerprint::parse(fingerprint).map_err(|err| {
+        crate::i18n::pick(
+            lang,
+            format!("证书指纹非法：{err}"),
+            format!("invalid certificate fingerprint: {err}"),
+        )
+    })?;
     let file = ConfigFile::locate(None);
-    let name =
-        crate::commands::origin::remote_name(name, Lang::En).map_err(|err| err.to_string())?;
+    let name = crate::commands::origin::remote_name(name, lang).map_err(|err| err.to_string())?;
     let cfg = file.load().map_err(|err| err.to_string())?;
     if let Some(record) = cfg.remote(&name)
         && record.target != target
     {
-        return Err(format!(
-            "远端名 {name} 已用于 {}；换一个名称，或先断开该远端",
-            record.target
+        return Err(crate::i18n::pick(
+            lang,
+            format!(
+                "远端名 {name} 已用于 {}；换一个名称，或先断开该远端",
+                record.target
+            ),
+            format!(
+                "remote name {name} is already used by {}; choose another name or disconnect it first",
+                record.target
+            ),
         ));
     }
     let client = Client::new(target, fingerprint.clone());
     let enrolled = client
         .enroll(code, &client_display_name(), read_only)
-        .map_err(|err| format!("配对失败：{err}"))?;
+        .map_err(|err| {
+            crate::i18n::pick(
+                lang,
+                format!("配对失败：{err}"),
+                format!("pairing failed: {err}"),
+            )
+        })?;
 
     let credentials = credential_store();
     credentials
@@ -1041,7 +1085,13 @@ pub(crate) fn enroll_for_tui(
                 role: enrolled.role.to_string(),
             },
         )
-        .map_err(|err| format!("保存凭证失败：{err}"))?;
+        .map_err(|err| {
+            crate::i18n::pick(
+                lang,
+                format!("保存凭证失败：{err}"),
+                format!("failed to save credentials: {err}"),
+            )
+        })?;
 
     let mut cfg = file.load().map_err(|err| err.to_string())?;
     cfg.put_remote(
@@ -1055,75 +1105,117 @@ pub(crate) fn enroll_for_tui(
             credential: Some(credentials.describe()),
         },
     );
-    file.save(&cfg)
-        .map_err(|err| format!("保存配置失败：{err}"))?;
+    file.save(&cfg).map_err(|err| {
+        crate::i18n::pick(
+            lang,
+            format!("保存配置失败：{err}"),
+            format!("failed to save config: {err}"),
+        )
+    })?;
 
     let client = Client::new(target, fingerprint.clone()).with_token(enrolled.token);
     let workspaces = count(&client, &Request::WorkspaceList).map_err(|err| err.to_string())?;
     let servers = count(&client, &Request::ServerList).map_err(|err| err.to_string())?;
     let java = count(&client, &Request::JavaList).map_err(|err| err.to_string())?;
     seed_cache(&name, target, &fingerprint).map_err(|err| err.to_string())?;
-    Ok(format!(
-        "已连接 {name}（同步 {workspaces} 工作区、{servers} 台服务器、{java} 个 Java 运行时）"
+    Ok(crate::i18n::pick(
+        lang,
+        format!(
+            "已连接 {name}（同步 {workspaces} 工作区、{servers} 台服务器、{java} 个 Java 运行时）"
+        ),
+        format!(
+            "connected {name} (synced {workspaces} workspace(s), {servers} server(s), {java} Java runtime(s))"
+        ),
     ))
 }
 
 /// TUI 用：重连已配对远端（校验指纹 → 认证 → 同步计数与缓存）
-pub(crate) fn reconnect_for_tui(name: &str) -> Result<String, String> {
+pub(crate) fn reconnect_for_tui(name: &str, lang: Lang) -> Result<String, String> {
     let file = ConfigFile::locate(None);
     let remote_name =
-        crate::commands::origin::remote_name(name, Lang::En).map_err(|err| err.to_string())?;
+        crate::commands::origin::remote_name(name, lang).map_err(|err| err.to_string())?;
     let cfg = file.load().map_err(|err| err.to_string())?;
-    let record = cfg
-        .remote(&remote_name)
-        .ok_or_else(|| format!("远端 {name} 未配对"))?;
-    let fingerprint_text = record
-        .fingerprint
-        .as_deref()
-        .ok_or_else(|| format!("远端 {name} 缺少指纹，请重新 connect"))?;
+    let record = cfg.remote(&remote_name).ok_or_else(|| {
+        crate::i18n::pick(
+            lang,
+            format!("远端 {name} 未配对"),
+            format!("remote {name} is not paired"),
+        )
+    })?;
+    let fingerprint_text = record.fingerprint.as_deref().ok_or_else(|| {
+        crate::i18n::pick(
+            lang,
+            format!("远端 {name} 缺少指纹，请重新 connect"),
+            format!("remote {name} has no fingerprint; reconnect it"),
+        )
+    })?;
     let fingerprint = Fingerprint::parse(fingerprint_text).map_err(|err| err.to_string())?;
     let credential = credential_store()
         .get(remote_name.as_str())
         .map_err(|err| err.to_string())?;
-    let endpoint = crate::ssh::endpoint(record, Lang::En).map_err(|err| err.to_string())?;
+    let endpoint = crate::ssh::endpoint(record, lang).map_err(|err| err.to_string())?;
     let probe = Client::probe(&endpoint).map_err(|err| err.to_string())?;
     if probe.fingerprint != fingerprint {
-        return Err(format!(
-            "远端 {name} 的证书指纹已变化（{fingerprint} → {}）；请重新运行 remote connect",
-            probe.fingerprint
+        return Err(crate::i18n::pick(
+            lang,
+            format!(
+                "远端 {name} 的证书指纹已变化（{fingerprint} → {}）；请重新运行 remote connect",
+                probe.fingerprint
+            ),
+            format!(
+                "the certificate fingerprint of remote {name} changed ({fingerprint} → {}); run remote connect again",
+                probe.fingerprint
+            ),
         ));
     }
     let client = Client::new(&endpoint, fingerprint.clone()).with_token(credential.token);
-    client
-        .call(&Request::Ping)
-        .map_err(|err| format!("认证失败：{err}"))?;
+    client.call(&Request::Ping).map_err(|err| {
+        crate::i18n::pick(
+            lang,
+            format!("认证失败：{err}"),
+            format!("authentication failed: {err}"),
+        )
+    })?;
     let workspaces = count(&client, &Request::WorkspaceList).map_err(|err| err.to_string())?;
     let servers = count(&client, &Request::ServerList).map_err(|err| err.to_string())?;
     let java = count(&client, &Request::JavaList).map_err(|err| err.to_string())?;
     seed_cache(&remote_name, &endpoint, &fingerprint).map_err(|err| err.to_string())?;
-    Ok(format!(
-        "已重连 {remote_name}（同步 {workspaces} 工作区、{servers} 台服务器、{java} 个 Java 运行时）"
+    Ok(crate::i18n::pick(
+        lang,
+        format!(
+            "已重连 {remote_name}（同步 {workspaces} 工作区、{servers} 台服务器、{java} 个 Java 运行时）"
+        ),
+        format!(
+            "reconnected {remote_name} (synced {workspaces} workspace(s), {servers} server(s), {java} Java runtime(s))"
+        ),
     ))
 }
 
 /// TUI 用：ping 已配对远端（探测 + 认证 Ping）
-pub(crate) fn ping_for_tui(name: &str) -> Result<String, String> {
+pub(crate) fn ping_for_tui(name: &str, lang: Lang) -> Result<String, String> {
     let file = ConfigFile::locate(None);
     let remote_name =
-        crate::commands::origin::remote_name(name, Lang::En).map_err(|err| err.to_string())?;
+        crate::commands::origin::remote_name(name, lang).map_err(|err| err.to_string())?;
     let cfg = file.load().map_err(|err| err.to_string())?;
-    let record = cfg
-        .remote(&remote_name)
-        .ok_or_else(|| format!("远端 {name} 未配对"))?;
-    let fingerprint_text = record
-        .fingerprint
-        .as_deref()
-        .ok_or_else(|| format!("远端 {name} 缺少指纹"))?;
+    let record = cfg.remote(&remote_name).ok_or_else(|| {
+        crate::i18n::pick(
+            lang,
+            format!("远端 {name} 未配对"),
+            format!("remote {name} is not paired"),
+        )
+    })?;
+    let fingerprint_text = record.fingerprint.as_deref().ok_or_else(|| {
+        crate::i18n::pick(
+            lang,
+            format!("远端 {name} 缺少指纹"),
+            format!("remote {name} has no fingerprint"),
+        )
+    })?;
     let fingerprint = Fingerprint::parse(fingerprint_text).map_err(|err| err.to_string())?;
     let credential = credential_store()
         .get(remote_name.as_str())
         .map_err(|err| err.to_string())?;
-    let endpoint = crate::ssh::endpoint(record, Lang::En).map_err(|err| err.to_string())?;
+    let endpoint = crate::ssh::endpoint(record, lang).map_err(|err| err.to_string())?;
     let probe = Client::probe(&endpoint).map_err(|err| err.to_string())?;
     let client = Client::new(&endpoint, fingerprint).with_token(credential.token);
     match client.call(&Request::Ping).map_err(|err| err.to_string())? {
@@ -1136,12 +1228,23 @@ pub(crate) fn ping_for_tui(name: &str) -> Result<String, String> {
                 .filter(|cap| probe.greeting.capabilities.has(**cap))
                 .map(|cap| capability_name(*cap))
                 .collect();
-            Ok(format!(
-                "远端 {remote_name} 可达（agent {agent_version}，运行 {uptime_secs} 秒，能力 {}）",
-                capabilities.join(", ")
+            Ok(crate::i18n::pick(
+                lang,
+                format!(
+                    "远端 {remote_name} 可达（agent {agent_version}，运行 {uptime_secs} 秒，能力 {}）",
+                    capabilities.join(", ")
+                ),
+                format!(
+                    "remote {remote_name} reachable (agent {agent_version}, uptime {uptime_secs}s, capabilities {})",
+                    capabilities.join(", ")
+                ),
             ))
         }
-        _ => Err("对端返回了非预期帧".to_owned()),
+        _ => Err(crate::i18n::pick(
+            lang,
+            "对端返回了非预期帧",
+            "the peer returned an unexpected frame",
+        )),
     }
 }
 

@@ -92,7 +92,7 @@ impl Default for NoticeConfig {
             corner: Corner::default(),
             max_width: 50,
             border: true,
-            panel_title: " 提示 ".to_owned(),
+            panel_title: String::new(),
             show_title: true,
             show_detail: true,
             spinner_frames: &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
@@ -578,6 +578,9 @@ mod tests {
         assert_eq!(board.spinner(), "A");
         board.advance(Instant::now() + Duration::from_millis(20));
         assert_eq!(board.spinner(), "B");
-        assert_eq!(board.config().panel_title, " 提示 ");
+        assert!(
+            board.config().panel_title.is_empty(),
+            "默认标题留空，由渲染层按当前语言给出"
+        );
     }
 }

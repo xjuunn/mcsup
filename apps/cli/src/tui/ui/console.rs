@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use super::super::model::{ConsoleLine, LogLevel};
 use super::super::theme::Theme;
+use crate::locale::Lang;
 
 /// 渲染控制台；`input_active` 决定输入框是否聚焦
 #[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包成结构体反而更绕
@@ -24,6 +25,7 @@ pub(crate) fn render(
     input: &str,
     input_active: bool,
     focused: bool,
+    lang: Lang,
 ) {
     let block = crate::tui::widgets::panel(theme, title, focused);
     let inner = block.inner(area);
@@ -40,7 +42,7 @@ pub(crate) fn render(
     let input_area = chunks[1];
 
     render_logs(frame, log_area, theme, lines, scroll);
-    render_input(frame, input_area, theme, input, input_active);
+    render_input(frame, input_area, theme, input, input_active, lang);
 }
 
 fn render_logs(
@@ -76,7 +78,14 @@ fn render_logs(
     frame.render_widget(para, area);
 }
 
-fn render_input(frame: &mut Frame<'_>, area: Rect, theme: Theme, input: &str, active: bool) {
+fn render_input(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    input: &str,
+    active: bool,
+    lang: Lang,
+) {
     let (prompt_color, text_style, border_style) = if active {
         (
             theme.accent,
@@ -99,7 +108,7 @@ fn render_input(frame: &mut Frame<'_>, area: Rect, theme: Theme, input: &str, ac
     )];
     if input.is_empty() && !active {
         spans.push(Span::styled(
-            "按 Enter 输入命令…",
+            crate::i18n::text(lang, "按 Enter 输入命令…", "press Enter to type a command…"),
             Style::default().fg(theme.faint),
         ));
     } else {

@@ -147,7 +147,7 @@ pub(crate) enum Command {
         idle_timeout: u64,
     },
     /// 隐藏入口：为某台远端刷新本地缓存（由读命令在后台拉起）
-    #[command(name = "__remote-refresh", hide = true, about = "刷新远端缓存")]
+    #[command(name = "__remote-refresh", hide = true, about = crate::meta::remote_refresh())]
     RemoteRefresh {
         /// 远端名（配置键）
         #[arg(value_name = "NAME")]

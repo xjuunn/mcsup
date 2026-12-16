@@ -6,6 +6,8 @@
 use super::form::Field;
 use super::model::{ChoiceItem, ConsoleLine, RowItem, WorkspaceView};
 use super::tab::Tab;
+use crate::i18n::pick;
+use crate::locale::Lang;
 
 /// 启动结果：区分「需要同意 EULA」以便界面弹窗确认
 pub(crate) enum StartResult {
@@ -21,6 +23,11 @@ pub(crate) enum StartResult {
 ///
 /// 读方法同步（TUI 事件循环是阻塞的）；动作方法返回面向用户的成功 / 失败文案。
 pub(crate) trait DataSource {
+    /// 数据源使用的界面语言（默认方法渲染错误提示时用）
+    fn lang(&self) -> Lang {
+        Lang::En
+    }
+
     /// 当前工作区快照（服务器列表 + 选中项）
     fn workspace(&self) -> WorkspaceView;
 
@@ -35,24 +42,44 @@ pub(crate) trait DataSource {
 
     /// 读取服务设置表单（默认：数据源不支持）
     fn settings_form(&self, _name: &str) -> Result<Vec<Field>, String> {
-        Err("当前数据源不支持设置".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持设置",
+            "this data source does not support settings",
+        ))
     }
     /// 应用设置（默认：数据源不支持）
     fn apply_settings(&self, _name: &str, _pairs: &[(String, String)]) -> Result<String, String> {
-        Err("当前数据源不支持设置".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持设置",
+            "this data source does not support settings",
+        ))
     }
 
     /// 启动（`accept_eula` 为真时同意 EULA；默认：该数据源不支持）
     fn start_server(&self, _name: &str, _accept_eula: bool) -> StartResult {
-        StartResult::Err("当前数据源不支持启动".to_owned())
+        StartResult::Err(pick(
+            self.lang(),
+            "当前数据源不支持启动",
+            "this data source does not support starting",
+        ))
     }
     /// 停止
     fn stop_server(&self, _name: &str) -> Result<String, String> {
-        Err("当前数据源不支持停止".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持停止",
+            "this data source does not support stopping",
+        ))
     }
     /// 重启
     fn restart_server(&self, _name: &str) -> Result<String, String> {
-        Err("当前数据源不支持重启".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持重启",
+            "this data source does not support restarting",
+        ))
     }
 
     /// 新建服务器可选变体（用于建服表单）
@@ -76,12 +103,20 @@ pub(crate) trait DataSource {
 
     /// 删除服务器：`purge` 为真时连同磁盘数据一起删（异步不适用，service 同步）
     fn remove_server(&self, _name: &str, _purge: bool) -> Result<String, String> {
-        Err("当前数据源不支持删除服务器".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持删除服务器",
+            "this data source does not support removing servers",
+        ))
     }
 
     /// 向控制台注入一行命令（本地 / 远端由 service 按来源路由）
     fn send_command(&self, _server: &str, _command: &str) -> Result<String, String> {
-        Err("当前数据源不支持控制台命令".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持控制台命令",
+            "this data source does not support console commands",
+        ))
     }
     /// 异步刷新某服务器的控制台日志尾部（默认：数据源不提供异步刷新）
     fn request_console(&self, _server: Option<&str>) {}
@@ -92,11 +127,19 @@ pub(crate) trait DataSource {
     fn mod_fix_apply(&self, _server: &str) {}
     /// 停用 mod 文件（移入停用目录，可恢复）
     fn mod_disable(&self, _server: &str, _file: &str) -> Result<String, String> {
-        Err("当前数据源不支持 Mod 操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持 Mod 操作",
+            "this data source does not support mod operations",
+        ))
     }
     /// 移除 mod 文件（移入回收站，可恢复）
     fn mod_remove(&self, _server: &str, _file: &str) -> Result<String, String> {
-        Err("当前数据源不支持 Mod 操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持 Mod 操作",
+            "this data source does not support mod operations",
+        ))
     }
     /// 检查 Mod 更新并生成计划（异步：结果经消息回填）
     fn mod_update_plan(&self, _server: &str) {}
@@ -107,17 +150,29 @@ pub(crate) trait DataSource {
 
     /// 服务器版本与核心信息（同步）
     fn server_version(&self, _name: &str) -> Result<String, String> {
-        Err("当前数据源不支持读取版本信息".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持读取版本信息",
+            "this data source does not support reading version info",
+        ))
     }
     /// 重新安装当前注册版本的核心（异步）
     fn server_install(&self, _name: &str) {}
     /// 注册 / 链接外部服务器目录（同步）
     fn server_link(&self, _path: &str, _name: &str) -> Result<String, String> {
-        Err("当前数据源不支持链接目录".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持链接目录",
+            "this data source does not support linking directories",
+        ))
     }
     /// 读取 server.properties 原文
     fn server_props(&self, _name: &str) -> Result<String, String> {
-        Err("当前数据源不支持读取属性".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持读取属性",
+            "this data source does not support reading properties",
+        ))
     }
 
     /// 可设置的配置键列表（`id` 为键名）
@@ -126,28 +181,52 @@ pub(crate) trait DataSource {
     }
     /// 配置键当前生效值
     fn config_value(&self, _key: &str) -> Result<String, String> {
-        Err("当前数据源不支持配置操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持配置操作",
+            "this data source does not support config operations",
+        ))
     }
     /// 设置配置项
     fn config_set(&self, _key: &str, _value: &str) -> Result<String, String> {
-        Err("当前数据源不支持配置操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持配置操作",
+            "this data source does not support config operations",
+        ))
     }
     /// 重置配置项回平台缺省
     fn config_unset(&self, _key: &str) -> Result<String, String> {
-        Err("当前数据源不支持配置操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持配置操作",
+            "this data source does not support config operations",
+        ))
     }
 
     /// 工作区列表（`id` 为工作区名，当前项带标记）
     fn workspace_choices(&self) -> Result<Vec<ChoiceItem>, String> {
-        Err("当前数据源不支持工作区操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持工作区操作",
+            "this data source does not support workspace operations",
+        ))
     }
     /// 切换当前工作区
     fn workspace_use(&self, _name: &str) -> Result<String, String> {
-        Err("当前数据源不支持工作区操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持工作区操作",
+            "this data source does not support workspace operations",
+        ))
     }
     /// 初始化并注册工作区（`dir` 为空时用数据目录下的默认路径）
     fn workspace_init(&self, _name: &str, _dir: &str) -> Result<String, String> {
-        Err("当前数据源不支持工作区操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持工作区操作",
+            "this data source does not support workspace operations",
+        ))
     }
     /// 工作区体检（异步：结果经信息浮层回填）
     fn workspace_doctor(&self) {}
@@ -169,27 +248,51 @@ pub(crate) trait DataSource {
     fn java_install(&self, _major: &str, _package: &str) {}
     /// 注销 / 卸载 Java（`path` 为运行时路径）
     fn java_uninstall(&self, _path: &str) -> Result<String, String> {
-        Err("当前数据源不支持卸载 Java".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持卸载 Java",
+            "this data source does not support uninstalling Java",
+        ))
     }
     /// 启用插件
     fn plugin_enable(&self, _id: &str) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 停用插件
     fn plugin_disable(&self, _id: &str) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 启动插件
     fn plugin_start(&self, _id: &str) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 停止插件
     fn plugin_stop(&self, _id: &str) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 插件状态
     fn plugin_status(&self, _id: &str) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 安装插件（异步：来源为 GitHub 链接 / URL / 本地路径）
     fn plugin_install(&self, _source: &str) {}
@@ -197,19 +300,35 @@ pub(crate) trait DataSource {
     fn plugin_update(&self, _id: &str) {}
     /// 回滚插件到上一版本
     fn plugin_rollback(&self, _id: &str) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 一次授予插件待确认能力
     fn plugin_grant_all(&self, _id: &str, _caps: &[String]) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 撤销插件已授权能力
     fn plugin_revoke(&self, _id: &str, _cap: &str) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 卸载插件（删除产物、记录、日志与数据）
     fn plugin_remove(&self, _id: &str) -> Result<String, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 列出插件可授予 / 已授权的能力（`granted` 为真表示已授权）
     fn plugin_capability_choices(
@@ -217,7 +336,11 @@ pub(crate) trait DataSource {
         _id: &str,
         _granted: bool,
     ) -> Result<Vec<ChoiceItem>, String> {
-        Err("当前数据源不支持插件操作".to_owned())
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持插件操作",
+            "this data source does not support plugin operations",
+        ))
     }
     /// 校验已安装插件产物（异步：结果经消息提示）
     fn plugin_verify(&self, _id: &str) {}
@@ -256,6 +379,10 @@ impl SampleSource {
 
 #[cfg(test)]
 impl DataSource for SampleSource {
+    fn lang(&self) -> Lang {
+        Lang::Zh
+    }
+
     fn workspace(&self) -> WorkspaceView {
         WorkspaceView::sample()
     }
@@ -268,10 +395,11 @@ impl DataSource for SampleSource {
         if tab == Tab::Servers {
             return Vec::new();
         }
+        let label = tab.label(self.lang());
         vec![RowItem {
-            title: tab.label().to_owned(),
+            title: label.to_owned(),
             detail: "示例数据".to_owned(),
-            id: Some(tab.label().to_owned()),
+            id: Some(label.to_owned()),
         }]
     }
 

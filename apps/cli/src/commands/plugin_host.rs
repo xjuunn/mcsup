@@ -64,13 +64,19 @@ fn adopt_current_build(client: &ControlClient, printer: Printer) -> Result<()> {
             if !staleness.is_stale() {
                 return Ok(());
             }
-            replace(client, &describe(&staleness), printer)
+            replace(client, &describe(&staleness, printer.lang()), printer)
         }
         // 认不出 `identity` 的宿主一定早于自愈机制本身：它能应答，但不知道
         // 自己在跑哪个构建，只能换掉
-        Err(err) if err.code == ErrorCode::InvalidInput => {
-            replace(client, "插件宿主是旧构建（不识别构建握手）", printer)
-        }
+        Err(err) if err.code == ErrorCode::InvalidInput => replace(
+            client,
+            &crate::i18n::pick(
+                printer.lang(),
+                "插件宿主是旧构建（不识别构建握手）",
+                "the plugin host is an old build (does not understand the build handshake)",
+            ),
+            printer,
+        ),
         // 端点刚好消失之类的瞬时故障：调用方照常重连，下一次判定再处理
         Err(_) => Ok(()),
     }
@@ -80,10 +86,19 @@ fn adopt_current_build(client: &ControlClient, printer: Printer) -> Result<()> {
 fn replace(client: &ControlClient, reason: &str, printer: Printer) -> Result<()> {
     // 先记下「谁在跑」：换宿主之后就没有人去问旧进程了
     let running = running_plugins(client);
-    printer.print_note(&format!("{reason}，正在重启插件宿主"));
-    client.shutdown().context("请求旧插件宿主退出")?;
-    wait_until_down(client)?;
-    spawn(client, printer.lang())?;
+    let lang = printer.lang();
+    printer.print_note(&crate::i18n::pick(
+        lang,
+        format!("{reason}，正在重启插件宿主"),
+        format!("{reason}; restarting the plugin host"),
+    ));
+    client.shutdown().context(crate::i18n::pick(
+        lang,
+        "请求旧插件宿主退出",
+        "requesting the old plugin host to exit",
+    ))?;
+    wait_until_down(client, lang)?;
+    spawn(client, lang)?;
     printer.print_note(&crate::i18n::pick(
         printer.lang(),
         "插件宿主已换成当前构建",
@@ -97,7 +112,7 @@ fn replace(client: &ControlClient, reason: &str, printer: Printer) -> Result<()>
 ///
 /// `shutdown` 只是请求：宿主还要收掉插件进程才会退出。端点仍在就拉新的只会
 /// 撞上单实例锁，所以要等到连不上为止。
-fn wait_until_down(client: &ControlClient) -> Result<()> {
+fn wait_until_down(client: &ControlClient, lang: crate::locale::Lang) -> Result<()> {
     let attempts = READY_TIMEOUT.as_millis() / READY_POLL.as_millis();
     for _ in 0..attempts {
         if !client.is_available() {
@@ -106,15 +121,30 @@ fn wait_until_down(client: &ControlClient) -> Result<()> {
         std::thread::sleep(READY_POLL);
     }
     Err(AppDiagnostic::failure(
-        format!("旧插件宿主未能在 {} 秒内退出", READY_TIMEOUT.as_secs()),
-        Some("结束该进程后重试，或查看 `mcsup plugin doctor`".to_owned()),
+        crate::i18n::pick(
+            lang,
+            format!("旧插件宿主未能在 {} 秒内退出", READY_TIMEOUT.as_secs()),
+            format!(
+                "the old plugin host did not exit within {}s",
+                READY_TIMEOUT.as_secs()
+            ),
+        ),
+        Some(crate::i18n::pick(
+            lang,
+            "结束该进程后重试，或查看 `mcsup plugin doctor`",
+            "kill the process and retry, or check `mcsup plugin doctor`",
+        )),
     )
     .into())
 }
 
 /// 拉起 `__plugin-host` 并等待可连接
 fn spawn(client: &ControlClient, lang: crate::locale::Lang) -> Result<()> {
-    let exe = std::env::current_exe().context("定位 mcsup 可执行文件")?;
+    let exe = std::env::current_exe().context(crate::i18n::pick(
+        lang,
+        "定位 mcsup 可执行文件",
+        "locating the mcsup executable",
+    ))?;
     let mut command = std::process::Command::new(exe);
     command
         .arg("__plugin-host")
@@ -129,7 +159,11 @@ fn spawn(client: &ControlClient, lang: crate::locale::Lang) -> Result<()> {
     // `0xC0000142`（`STATUS_DLL_INIT_FAILED`），且一行输出都没有。与远端
     // agent 同一口径：脱离终端 + 独立进程组。
     crate::daemon::detach(&mut command);
-    command.spawn().context("拉起插件宿主")?;
+    command.spawn().context(crate::i18n::pick(
+        lang,
+        "拉起插件宿主",
+        "starting the plugin host",
+    ))?;
     let attempts = READY_TIMEOUT.as_millis() / READY_POLL.as_millis();
     for _ in 0..attempts {
         if client.is_available() {
@@ -138,8 +172,19 @@ fn spawn(client: &ControlClient, lang: crate::locale::Lang) -> Result<()> {
         std::thread::sleep(READY_POLL);
     }
     Err(AppDiagnostic::failure(
-        format!("插件宿主未能在 {} 秒内就绪", READY_TIMEOUT.as_secs()),
-        Some("查看 `mcsup plugin doctor` 或宿主日志".to_owned()),
+        crate::i18n::pick(
+            lang,
+            format!("插件宿主未能在 {} 秒内就绪", READY_TIMEOUT.as_secs()),
+            format!(
+                "the plugin host did not become ready within {}s",
+                READY_TIMEOUT.as_secs()
+            ),
+        ),
+        Some(crate::i18n::pick(
+            lang,
+            "查看 `mcsup plugin doctor` 或宿主日志",
+            "check `mcsup plugin doctor` or the host log",
+        )),
     )
     .into())
 }
@@ -172,18 +217,34 @@ fn running_plugins(client: &ControlClient) -> Vec<PluginId> {
 }
 
 /// 不一致的成因，取一句能对得上用户刚做过的事的话
-fn describe(staleness: &HostStaleness) -> String {
+fn describe(staleness: &HostStaleness, lang: crate::locale::Lang) -> String {
     match staleness {
-        HostStaleness::VersionMismatch { host, local } => {
-            format!("插件宿主仍是 {host} 构建，当前为 {local}")
-        }
-        HostStaleness::DifferentExe { host, .. } => {
-            format!("插件宿主来自 {}，不是当前可执行文件", host.display())
-        }
-        HostStaleness::BinaryReplaced { path } => {
-            format!("插件宿主是 {} 被替换之前启动的旧进程", path.display())
-        }
-        _ => "插件宿主不是当前构建".to_owned(),
+        HostStaleness::VersionMismatch { host, local } => crate::i18n::pick(
+            lang,
+            format!("插件宿主仍是 {host} 构建，当前为 {local}"),
+            format!("the plugin host is still build {host}, current is {local}"),
+        ),
+        HostStaleness::DifferentExe { host, .. } => crate::i18n::pick(
+            lang,
+            format!("插件宿主来自 {}，不是当前可执行文件", host.display()),
+            format!(
+                "the plugin host comes from {}, not the current executable",
+                host.display()
+            ),
+        ),
+        HostStaleness::BinaryReplaced { path } => crate::i18n::pick(
+            lang,
+            format!("插件宿主是 {} 被替换之前启动的旧进程", path.display()),
+            format!(
+                "the plugin host is an old process started before {} was replaced",
+                path.display()
+            ),
+        ),
+        _ => crate::i18n::pick(
+            lang,
+            "插件宿主不是当前构建",
+            "the plugin host is not the current build",
+        ),
     }
 }
 
@@ -196,24 +257,33 @@ mod tests {
 
     #[test]
     fn describe_names_the_actual_cause() {
-        let version = describe(&HostStaleness::VersionMismatch {
-            host: "0.1.0".to_owned(),
-            local: "0.2.0".to_owned(),
-        });
+        let version = describe(
+            &HostStaleness::VersionMismatch {
+                host: "0.1.0".to_owned(),
+                local: "0.2.0".to_owned(),
+            },
+            crate::locale::Lang::Zh,
+        );
         assert!(
             version.contains("0.1.0") && version.contains("0.2.0"),
             "{version}"
         );
 
-        let other = describe(&HostStaleness::DifferentExe {
-            host: PathBuf::from("/opt/old/mcsup"),
-            local: PathBuf::from("/opt/new/mcsup"),
-        });
+        let other = describe(
+            &HostStaleness::DifferentExe {
+                host: PathBuf::from("/opt/old/mcsup"),
+                local: PathBuf::from("/opt/new/mcsup"),
+            },
+            crate::locale::Lang::Zh,
+        );
         assert!(other.contains("/opt/old/mcsup"), "{other}");
 
-        let replaced = describe(&HostStaleness::BinaryReplaced {
-            path: PathBuf::from("/home/u/.cargo/bin/mcsup"),
-        });
+        let replaced = describe(
+            &HostStaleness::BinaryReplaced {
+                path: PathBuf::from("/home/u/.cargo/bin/mcsup"),
+            },
+            crate::locale::Lang::Zh,
+        );
         assert!(replaced.contains("/home/u/.cargo/bin/mcsup"), "{replaced}");
     }
 }

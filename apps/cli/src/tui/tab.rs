@@ -1,5 +1,7 @@
 //! 顶部页签：每个页签对应一个领域（服务器 / 备份 / Mod / Java / 远端 / 插件 / 配置 / 帮助）
 
+use crate::locale::Lang;
+
 /// 页签
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -35,16 +37,16 @@ impl Tab {
     ];
 
     /// 标题
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) const fn label(self, lang: Lang) -> &'static str {
         match self {
-            Tab::Servers => "服务器",
-            Tab::Backups => "备份",
+            Tab::Servers => crate::i18n::text(lang, "服务器", "servers"),
+            Tab::Backups => crate::i18n::text(lang, "备份", "backups"),
             Tab::Mods => "Mod",
             Tab::Java => "Java",
-            Tab::Remotes => "远端",
-            Tab::Plugins => "插件",
-            Tab::Config => "配置",
-            Tab::Help => "帮助",
+            Tab::Remotes => crate::i18n::text(lang, "远端", "remotes"),
+            Tab::Plugins => crate::i18n::text(lang, "插件", "plugins"),
+            Tab::Config => crate::i18n::text(lang, "配置", "config"),
+            Tab::Help => crate::i18n::text(lang, "帮助", "help"),
         }
     }
 

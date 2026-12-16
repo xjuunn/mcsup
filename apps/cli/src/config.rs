@@ -43,13 +43,17 @@ impl ConfigFile {
     ///
     /// 读取失败、TOML 非法、未知键或取值非法时返回带文件路径的错误
     pub(crate) fn load(&self) -> Result<Config> {
+        // 错误文本会进入 `doctor --output json` 的 reason 字段，必须与语言无关，
+        // 因此这里保持英文；面向人的提示由入口按 `kind()` 渲染。
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
-            Err(err) => return Err(err).context(format!("读取配置 {}", self.path.display())),
+            Err(err) => {
+                return Err(err).context(format!("read config {}", self.path.display()));
+            }
         };
         Config::parse_document(&text)
-            .map_err(|reason| anyhow::anyhow!("解析配置 {}: {reason}", self.path.display()))
+            .map_err(|reason| anyhow::anyhow!("parse config {}: {reason}", self.path.display()))
     }
 
     /// 原子写入：临时文件 + fsync + rename
@@ -62,23 +66,23 @@ impl ConfigFile {
     pub(crate) fn save(&self, cfg: &Config) -> Result<()> {
         let text = cfg
             .to_document()
-            .map_err(|err| anyhow::anyhow!("序列化配置失败: {err}"))?;
+            .map_err(|err| anyhow::anyhow!("failed to serialize config: {err}"))?;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
-                .with_context(|| format!("创建配置目录 {}", parent.display()))?;
+                .with_context(|| format!("create config directory {}", parent.display()))?;
         }
         let tmp = self.path.with_extension("toml.tmp");
         {
             let mut file = std::fs::File::create(&tmp)
-                .with_context(|| format!("创建临时配置 {}", tmp.display()))?;
+                .with_context(|| format!("create temporary config {}", tmp.display()))?;
             file.write_all(text.as_bytes())
-                .with_context(|| format!("写入临时配置 {}", tmp.display()))?;
+                .with_context(|| format!("write temporary config {}", tmp.display()))?;
             file.sync_all()
-                .with_context(|| format!("同步临时配置 {}", tmp.display()))?;
+                .with_context(|| format!("sync temporary config {}", tmp.display()))?;
         }
         std::fs::rename(&tmp, &self.path).with_context(|| {
             format!(
-                "替换配置 {}（临时文件 {}）",
+                "replace config {} (temp file {})",
                 self.path.display(),
                 tmp.display()
             )

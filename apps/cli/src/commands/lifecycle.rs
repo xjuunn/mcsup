@@ -92,12 +92,21 @@ async fn run_start(
                     .downcast_ref::<LifecycleError>()
                     .is_some_and(|e| matches!(e, LifecycleError::EulaRequired));
                 if needs_eula && printer.is_interactive() {
+                    let lang = printer.lang();
                     if !prompts::confirm_or_yes(
                         printer,
-                        "需要同意 Mojang EULA（eula=true），是否同意？",
+                        &crate::i18n::pick(
+                            lang,
+                            "需要同意 Mojang EULA（eula=true），是否同意？",
+                            "the Mojang EULA (eula=true) must be accepted; accept it?",
+                        ),
                         true,
                     )? {
-                        return Err(anyhow::anyhow!("未同意 EULA，已中止"));
+                        return Err(anyhow::anyhow!(crate::i18n::pick(
+                            lang,
+                            "未同意 EULA，已中止",
+                            "EULA not accepted; aborted",
+                        )));
                     }
                     accept_eula = true;
                     continue;
@@ -118,7 +127,11 @@ async fn run_start(
                     }
                     // 目标可能在远端：缺 Java 时要装到「跑服务器的那台」，装在本机没用
                     if !super::java::offer_install_missing(name, missing_major, printer).await? {
-                        return Err(anyhow::anyhow!("缺少所需 Java 版本，已中止启动"));
+                        return Err(anyhow::anyhow!(crate::i18n::pick(
+                            printer.lang(),
+                            "缺少所需 Java 版本，已中止启动",
+                            "required Java version is missing; start aborted",
+                        )));
                     }
                     continue;
                 }
@@ -164,9 +177,16 @@ pub(crate) async fn start(
         supervisor_pid: outcome.supervisor_pid,
     };
     printer.print_outcome(
-        &format!(
-            "已启动 {name}（supervisor PID {}），运行 mcsup server status {name} 查看启动进度",
-            payload.supervisor_pid
+        &crate::i18n::pick(
+            printer.lang(),
+            format!(
+                "已启动 {name}（supervisor PID {}），运行 mcsup server status {name} 查看启动进度",
+                payload.supervisor_pid
+            ),
+            format!(
+                "started {name} (supervisor PID {}); run `mcsup server status {name}` to check progress",
+                payload.supervisor_pid
+            ),
         ),
         &payload,
     )

@@ -13,10 +13,12 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table};
 
 use super::super::model::WorkspaceView;
 use super::super::theme::Theme;
+use crate::locale::Lang;
 use crate::tui::notice::NoticeBoard;
 use crate::tui::widgets::status_badge;
 
 /// 渲染列表；`focused` 决定边框是否高亮
+#[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包成结构体反而更绕
 pub(crate) fn render(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -25,8 +27,10 @@ pub(crate) fn render(
     selection: &BTreeSet<usize>,
     focused: bool,
     notice: &NoticeBoard,
+    lang: Lang,
 ) {
-    let block = crate::tui::widgets::panel(theme, "服务器", focused);
+    let block =
+        crate::tui::widgets::panel(theme, crate::i18n::text(lang, "服务器", "servers"), focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -39,28 +43,28 @@ pub(crate) fn render(
 
     let mut header_cells = vec![Cell::from("")];
     header_cells.push(Cell::from(Span::styled(
-        "名称",
+        crate::i18n::text(lang, "名称", "name"),
         Style::default()
             .fg(theme.faint)
             .add_modifier(Modifier::BOLD),
     )));
     if very_wide {
         header_cells.push(Cell::from(Span::styled(
-            "版本",
+            crate::i18n::text(lang, "版本", "version"),
             Style::default().fg(theme.faint),
         )));
         header_cells.push(Cell::from(Span::styled(
-            "变体",
+            crate::i18n::text(lang, "变体", "variant"),
             Style::default().fg(theme.faint),
         )));
     }
     if wide {
         header_cells.push(Cell::from(Span::styled(
-            "在线",
+            crate::i18n::text(lang, "在线", "players"),
             Style::default().fg(theme.faint),
         )));
         header_cells.push(Cell::from(Span::styled(
-            "时长",
+            crate::i18n::text(lang, "时长", "uptime"),
             Style::default().fg(theme.faint),
         )));
     }
@@ -80,10 +84,10 @@ pub(crate) fn render(
                 Cell::from(crate::tui::widgets::loading_badge(
                     theme,
                     notice.spinner(),
-                    "安装中",
+                    crate::i18n::text(lang, "安装中", "installing"),
                 ))
             } else {
-                Cell::from(status_badge(theme, s.status))
+                Cell::from(status_badge(theme, s.status, lang))
             };
             let mut cells = vec![status_cell];
             let (name_text, name_style) = if selected {
@@ -135,13 +139,20 @@ pub(crate) fn render(
 }
 
 /// 空列表时的占位
-pub(crate) fn render_empty(frame: &mut Frame<'_>, area: Rect, theme: Theme, focused: bool) {
-    let block = crate::tui::widgets::panel(theme, "服务器", focused);
+pub(crate) fn render_empty(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    focused: bool,
+    lang: Lang,
+) {
+    let block =
+        crate::tui::widgets::panel(theme, crate::i18n::text(lang, "服务器", "servers"), focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "暂无服务器",
+            crate::i18n::text(lang, "暂无服务器", "no servers"),
             Style::default().fg(theme.dim),
         )))
         .centered(),

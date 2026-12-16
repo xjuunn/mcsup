@@ -6,6 +6,7 @@
 //! 插件起不来不阻止服务器启动：桥接坏掉时，服务器本身仍应能跑起来。
 
 use crate::commands::plugin_host;
+use crate::i18n::pick;
 use crate::output::Printer;
 use mcsup::bootstrap::Mcsup;
 use mcsup::domain::plugin::PluginId;
@@ -97,11 +98,19 @@ impl BoundPlugins {
             });
             match result {
                 Ok(()) => {
-                    printer.print_note(&format!("已启动插件 {id}（绑定服务器 {server}）"));
+                    printer.print_note(&pick(
+                        printer.lang(),
+                        format!("已启动插件 {id}（绑定服务器 {server}）"),
+                        format!("started plugin {id} (bound server {server})"),
+                    ));
                     started.push(id);
                 }
                 Err(err) => {
-                    printer.print_warning(&format!("插件 {id} 启动失败，服务器继续启动：{err}"));
+                    printer.print_warning(&pick(
+                        printer.lang(),
+                        format!("插件 {id} 启动失败，服务器继续启动：{err}"),
+                        format!("plugin {id} failed to start; the server keeps starting: {err}"),
+                    ));
                 }
             }
         }
@@ -153,8 +162,10 @@ impl BoundPlugins {
             // 插件根本不存在：让后续命令自己报 NotFound，不额外吓人
             Err(mcsup::service::PluginError::NotFound(_)) => return StartGate::Allowed,
             Err(err) => {
-                printer.print_warning(&format!(
-                    "读取插件 {id} 的服务器绑定失败，跳过启停门禁：{err}"
+                printer.print_warning(&pick(
+                    printer.lang(),
+                    format!("读取插件 {id} 的服务器绑定失败，跳过启停门禁：{err}"),
+                    format!("failed to read server bindings of plugin {id}; skipping start/stop gate: {err}"),
                 ));
                 return StartGate::Allowed;
             }
@@ -182,12 +193,20 @@ impl BoundPlugins {
         match self.plugins.bindings() {
             Ok(bindings) => {
                 for (id, reason) in &bindings.skipped {
-                    printer.print_warning(&format!("插件 {id} 未参与服务器启停：{reason}"));
+                    printer.print_warning(&pick(
+                        printer.lang(),
+                        format!("插件 {id} 未参与服务器启停：{reason}"),
+                        format!("plugin {id} is excluded from server start/stop: {reason}"),
+                    ));
                 }
                 Some(bindings)
             }
             Err(err) => {
-                printer.print_warning(&format!("读取插件绑定失败，跳过插件编排：{err}"));
+                printer.print_warning(&pick(
+                    printer.lang(),
+                    format!("读取插件绑定失败，跳过插件编排：{err}"),
+                    format!("failed to read plugin bindings; skipping plugin orchestration: {err}"),
+                ));
                 None
             }
         }
@@ -231,8 +250,16 @@ impl BoundPlugins {
 
     fn stop_one(&self, id: &PluginId, printer: Printer) {
         match self.plugins.stop(id, STOP_GRACE) {
-            Ok(()) => printer.print_note(&format!("已停止插件 {id}（绑定的服务器都已停止）")),
-            Err(err) => printer.print_warning(&format!("停止插件 {id} 失败：{err}")),
+            Ok(()) => printer.print_note(&pick(
+                printer.lang(),
+                format!("已停止插件 {id}（绑定的服务器都已停止）"),
+                format!("stopped plugin {id} (all bound servers are stopped)"),
+            )),
+            Err(err) => printer.print_warning(&pick(
+                printer.lang(),
+                format!("停止插件 {id} 失败：{err}"),
+                format!("failed to stop plugin {id}: {err}"),
+            )),
         }
     }
 }
@@ -249,22 +276,41 @@ pub(crate) fn restore_after_restart(ids: &[PluginId], printer: Printer) {
     let mcsup = match crate::bootstrap::open_mcsup() {
         Ok(mcsup) => mcsup,
         Err(err) => {
-            printer.print_warning(&format!("读取插件绑定失败，未恢复插件：{err}"));
+            printer.print_warning(&pick(
+                printer.lang(),
+                format!("读取插件绑定失败，未恢复插件：{err}"),
+                format!("failed to read plugin bindings; plugins were not restored: {err}"),
+            ));
             return;
         }
     };
     let bound = BoundPlugins::new(&mcsup);
     for id in ids {
         if let StartGate::AllStopped { servers } = bound.enforce_gate(id, printer) {
-            printer.print_note(&format!(
-                "插件 {id} 未恢复：绑定的服务器都已停止（{}）",
-                servers.join("、")
+            printer.print_note(&pick(
+                printer.lang(),
+                format!(
+                    "插件 {id} 未恢复：绑定的服务器都已停止（{}）",
+                    servers.join("、")
+                ),
+                format!(
+                    "plugin {id} was not restored: all bound servers are stopped ({})",
+                    servers.join(", ")
+                ),
             ));
             continue;
         }
         match mcsup.plugins.start(id) {
-            Ok(info) => printer.print_note(&format!("已恢复插件 {id}（pid {}）", info.pid)),
-            Err(err) => printer.print_warning(&format!("恢复插件 {id} 失败：{err}")),
+            Ok(info) => printer.print_note(&pick(
+                printer.lang(),
+                format!("已恢复插件 {id}（pid {}）", info.pid),
+                format!("restored plugin {id} (pid {})", info.pid),
+            )),
+            Err(err) => printer.print_warning(&pick(
+                printer.lang(),
+                format!("恢复插件 {id} 失败：{err}"),
+                format!("failed to restore plugin {id}: {err}"),
+            )),
         }
     }
 }

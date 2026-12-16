@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 mod pager;
 mod scoped;
 
-pub(crate) use pager::{NEXT as NEXT_PAGE, PREV as PREV_PAGE, with_pagers};
+pub(crate) use pager::{next as next_page, prev as prev_page, with_pagers};
 pub(crate) use scoped::{
     Backable, EnterMode, ScopeHint, ScopedChoice, Single, select_filter_backable,
     select_filter_scoped,

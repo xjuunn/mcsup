@@ -77,7 +77,15 @@ impl Drop for RawMode {
     fn drop(&mut self) {
         if let Err(err) = crossterm::terminal::disable_raw_mode() {
             // 恢复失败无补救：终端保持 raw mode，但不能中断调用方的退出路径
-            eprintln!("恢复终端模式失败: {err}");
+            let lang = crate::locale::current();
+            eprintln!(
+                "{}",
+                crate::i18n::pick(
+                    lang,
+                    format!("恢复终端模式失败: {err}"),
+                    format!("failed to restore terminal mode: {err}"),
+                )
+            );
         }
     }
 }

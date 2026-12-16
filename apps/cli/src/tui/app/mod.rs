@@ -14,10 +14,15 @@ use super::data::{DataSource, StartResult};
 use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
-use super::msg::Msg;
+use super::msg::{Msg, PluginVerb};
 use super::notice::NoticeBoard;
 use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
+use crate::i18n::pick;
+use crate::locale::Lang;
+
+/// 修复来源选择项「按启动日志归因」的展示文本（跨语言比对用）
+const MOD_FIX_BY_LOG: crate::i18n::BiText = crate::i18n::bi("按启动日志归因", "by startup log");
 
 /// 状态栏临时提示的存活时长：到点由 [`App::expire_toast`] 自动清空
 const TOAST_TTL: std::time::Duration = std::time::Duration::from_secs(3);
@@ -201,10 +206,18 @@ enum RemoveChoice {
 
 impl RemoveChoice {
     /// 选择器展示文本
-    fn label(self) -> &'static str {
+    fn label(self, lang: Lang) -> &'static str {
         match self {
-            Self::Unregister => "仅注销（保留磁盘数据）",
-            Self::Purge => "注销并删除磁盘数据（危险）",
+            Self::Unregister => crate::i18n::text(
+                lang,
+                "仅注销（保留磁盘数据）",
+                "unregister only (keep disk data)",
+            ),
+            Self::Purge => crate::i18n::text(
+                lang,
+                "注销并删除磁盘数据（危险）",
+                "unregister and delete disk data (dangerous)",
+            ),
         }
     }
 }
@@ -302,6 +315,8 @@ pub(crate) struct App {
     rx: Receiver<Msg>,
     /// 数据来源
     source: Box<dyn DataSource>,
+    /// 界面语言
+    lang: Lang,
 }
 
 impl App {
@@ -309,11 +324,11 @@ impl App {
     #[cfg(test)]
     pub(crate) fn new(source: Box<dyn DataSource>) -> Self {
         let (_tx, rx) = std::sync::mpsc::channel();
-        Self::with_channel(source, rx)
+        Self::with_channel(source, rx, Lang::Zh)
     }
 
     /// 带后台消息通道构造（真实运行用）
-    pub(crate) fn with_channel(source: Box<dyn DataSource>, rx: Receiver<Msg>) -> Self {
+    pub(crate) fn with_channel(source: Box<dyn DataSource>, rx: Receiver<Msg>, lang: Lang) -> Self {
         let view = source.workspace();
         let console = view
             .current()
@@ -353,6 +368,7 @@ impl App {
             pending_choices: Vec::new(),
             rx,
             source,
+            lang,
         };
         app.refresh_tab();
         app
@@ -498,12 +514,17 @@ impl App {
         }
     }
 
+    /// 当前界面语言
+    pub(crate) const fn lang(&self) -> Lang {
+        self.lang
+    }
+
     /// which-key 可续键（前缀激活时）；否则空
     pub(crate) fn which_key(&self) -> Vec<(Chord, &'static str)> {
         if self.prefix.is_empty() || self.help_open || self.keymap_open {
             return Vec::new();
         }
-        keys::continuations(self.mode, &self.prefix)
+        keys::continuations(self.mode, &self.prefix, self.lang)
     }
 
     /// 处理一个归一化按键
@@ -518,7 +539,7 @@ impl App {
             match modal {
                 Modal::Form { mut form, purpose } => match form.handle(chord) {
                     FormOutcome::None => self.modal = Some(Modal::Form { form, purpose }),
-                    FormOutcome::Cancel => self.set_toast("已取消".to_owned()),
+                    FormOutcome::Cancel => self.set_toast(pick(self.lang, "已取消", "cancelled")),
                     FormOutcome::Submit(pairs) => match purpose {
                         FormPurpose::Settings => self.submit_settings(&pairs),
                         FormPurpose::JavaInstall => self.submit_java_install(&pairs),
@@ -537,7 +558,9 @@ impl App {
                     ConfirmOutcome::None => {
                         self.modal = Some(Modal::Confirm { dialog, pending });
                     }
-                    ConfirmOutcome::Cancel => self.set_toast("已取消".to_owned()),
+                    ConfirmOutcome::Cancel => {
+                        self.set_toast(pick(self.lang, "已取消", "cancelled"));
+                    }
                     ConfirmOutcome::Confirm => self.execute_pending(pending),
                 },
                 Modal::Picker {
@@ -549,7 +572,7 @@ impl App {
                     }
                     PickerOutcome::Cancel => {
                         self.reset_create_state();
-                        self.set_toast("已取消".to_owned());
+                        self.set_toast(pick(self.lang, "已取消", "cancelled"));
                     }
                     PickerOutcome::Choose(choice) => self.on_pick(picker, purpose, choice),
                     PickerOutcome::Search(keyword) => {
@@ -704,7 +727,7 @@ impl App {
                     return;
                 }
                 let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-                    self.set_toast("未选择服务器".to_owned());
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return;
                 };
                 match self.source.send_command(&server, &command) {
@@ -727,7 +750,11 @@ impl App {
                 self.execute_parsed(command::parse(&line));
             }
             TextTarget::Search => {
-                self.set_toast(format!("搜索：{}", self.search.trim()));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("搜索：{}", self.search.trim()),
+                    format!("search: {}", self.search.trim()),
+                ));
                 self.mode = Mode::Normal;
             }
         }
@@ -738,7 +765,11 @@ impl App {
             Parsed::Action(action) => self.apply(action),
             Parsed::Local(cmd) => self.execute_local(cmd),
             Parsed::Run(id) => self.run_id(&id),
-            Parsed::Unknown(word) => self.set_toast(format!("未知命令：{word}")),
+            Parsed::Unknown(word) => self.set_toast(pick(
+                self.lang,
+                format!("未知命令：{word}"),
+                format!("unknown command: {word}"),
+            )),
         }
     }
 
@@ -754,7 +785,7 @@ impl App {
         // 启动单独处理：EULA 未同意时弹窗确认
         if id == "server.start" {
             let Some(n) = name else {
-                self.set_toast("未选择服务器".to_owned());
+                self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                 return;
             };
             self.handle_start(n, false);
@@ -763,10 +794,16 @@ impl App {
         let result = match (id, name.as_deref()) {
             ("server.stop", Some(n)) => self.source.stop_server(n),
             ("server.restart", Some(n)) => self.source.restart_server(n),
-            ("server.stop" | "server.restart", None) => Err("未选择服务器".to_owned()),
+            ("server.stop" | "server.restart", None) => {
+                Err(pick(self.lang, "未选择服务器", "no server selected"))
+            }
             _ => {
-                let desc = command::desc_of(id).unwrap_or(id);
-                self.set_toast(format!("{desc}：功能接线中"));
+                let desc = command::desc_of(id, self.lang).unwrap_or(id);
+                self.set_toast(pick(
+                    self.lang,
+                    format!("{desc}：功能接线中"),
+                    format!("{desc}: not wired yet"),
+                ));
                 return;
             }
         };
@@ -793,8 +830,12 @@ impl App {
             StartResult::EulaRequired => {
                 self.open_confirm(
                     Confirm::new(
-                        "同意 Mojang EULA",
-                        format!("{name} 尚未同意 Mojang EULA，接受后才能启动。\n是否接受并启动？"),
+                        pick(self.lang, "同意 Mojang EULA", "Accept Mojang EULA"),
+                        pick(
+                            self.lang,
+                            format!("{name} 尚未同意 Mojang EULA，接受后才能启动。\n是否接受并启动？"),
+                            format!("{name} has not accepted the Mojang EULA yet; it must be accepted to start.\nAccept and start?"),
+                        ),
                     ),
                     Pending::AcceptEula(name),
                 );
@@ -804,6 +845,7 @@ impl App {
     }
 
     /// 分派备份 / Java / 插件动作；命中返回 `true`（已处理并设置提示 / 浮层）
+    #[allow(clippy::too_many_lines)] // 命令到动作的集中分派表，拆开反而难查
     fn dispatch_action(&mut self, id: &str) -> bool {
         if self.server_tools_action(id) {
             return true;
@@ -818,44 +860,68 @@ impl App {
             "workspace.list" | "workspace.use" => self.open_workspace_picker(),
             "workspace.init" => self.open_workspace_init(),
             "workspace.doctor" => {
-                self.set_toast("正在体检工作区…".to_owned());
+                self.set_toast(pick(self.lang, "正在体检工作区…", "checking workspace…"));
                 self.source.workspace_doctor();
             }
             "server.backup.create" => {
                 let Some(n) = name else {
-                    self.set_toast("未选择服务器".to_owned());
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 };
-                self.set_toast(format!("备份 {n}…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("备份 {n}…"),
+                    format!("backing up {n}…"),
+                ));
                 self.source.backup_create(&n);
             }
             "server.backup.verify" => {
                 let Some(n) = name else {
-                    self.set_toast("未选择服务器".to_owned());
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 };
                 let Some(snap) = self.selected_snapshot() else {
-                    self.set_toast("请先在「备份」页选择快照".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「备份」页选择快照",
+                        "select a snapshot on the Backups tab first",
+                    ));
                     return true;
                 };
-                self.set_toast(format!("校验 {snap}…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("校验 {snap}…"),
+                    format!("verifying {snap}…"),
+                ));
                 self.source.backup_verify(&n, &snap);
             }
             "server.backup.delete" | "server.backup.restore" => {
                 if name.is_none() {
-                    self.set_toast("未选择服务器".to_owned());
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 }
                 let Some(snap) = self.selected_snapshot() else {
-                    self.set_toast("请先在「备份」页选择快照".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「备份」页选择快照",
+                        "select a snapshot on the Backups tab first",
+                    ));
                     return true;
                 };
                 let delete = id.ends_with("delete");
                 let (dialog, pending) = if delete {
                     (
                         Confirm::typed(
-                            format!("删除快照 {snap}"),
-                            "删除不可恢复；输入快照 id 确认",
+                            pick(
+                                self.lang,
+                                format!("删除快照 {snap}"),
+                                format!("Delete snapshot {snap}"),
+                            ),
+                            pick(
+                                self.lang,
+                                "删除不可恢复；输入快照 id 确认",
+                                "this cannot be undone; type the snapshot id to confirm",
+                            ),
                             snap.clone(),
                         ),
                         Pending::Delete(snap),
@@ -863,8 +929,16 @@ impl App {
                 } else {
                     (
                         Confirm::typed(
-                            format!("恢复快照 {snap}"),
-                            "将覆盖当前服务器文件；输入快照 id 确认",
+                            pick(
+                                self.lang,
+                                format!("恢复快照 {snap}"),
+                                format!("Restore snapshot {snap}"),
+                            ),
+                            pick(
+                                self.lang,
+                                "将覆盖当前服务器文件；输入快照 id 确认",
+                                "this overwrites the current server files; type the snapshot id to confirm",
+                            ),
                             snap.clone(),
                         ),
                         Pending::Restore(snap),
@@ -874,17 +948,24 @@ impl App {
             }
             "server.backup.prune" => {
                 if name.is_none() {
-                    self.set_toast("未选择服务器".to_owned());
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 }
                 self.open_confirm(
-                    Confirm::new("清理备份", "回收无引用的对象并清理旧快照？"),
+                    Confirm::new(
+                        pick(self.lang, "清理备份", "Prune backups"),
+                        pick(
+                            self.lang,
+                            "回收无引用的对象并清理旧快照？",
+                            "reclaim unreferenced objects and prune old snapshots?",
+                        ),
+                    ),
                     Pending::Prune,
                 );
             }
             "server.backup.list" => {
                 self.refresh_tab();
-                self.set_toast("已刷新备份".to_owned());
+                self.set_toast(pick(self.lang, "已刷新备份", "backups refreshed"));
             }
             "java.list" | "java.scan" | "java.install" | "java.uninstall" => {
                 self.java_action(id);
@@ -930,13 +1011,17 @@ impl App {
     /// 服务器核心安装 / 版本 / 日志 / 发送命令
     fn open_server_install(&mut self) {
         let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast("未选择服务器".to_owned());
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
         self.open_confirm(
             Confirm::new(
-                format!("安装核心 · {server}"),
-                "按已注册的变体与版本重新下载并安装核心文件？",
+                pick(self.lang, format!("安装核心 · {server}"), format!("Install core · {server}")),
+                pick(
+                    self.lang,
+                    "按已注册的变体与版本重新下载并安装核心文件？",
+                    "re-download and install the core files for the registered variant and version?",
+                ),
             ),
             Pending::ServerInstall(server),
         );
@@ -944,7 +1029,7 @@ impl App {
 
     fn show_server_version(&mut self) {
         let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast("未选择服务器".to_owned());
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
         match self.source.server_version(&server) {
@@ -956,26 +1041,38 @@ impl App {
     fn open_logs(&mut self) {
         self.pane = Pane::Console;
         self.reload_console();
-        self.set_toast("已打开控制台（日志尾部）".to_owned());
+        self.set_toast(pick(
+            self.lang,
+            "已打开控制台（日志尾部）",
+            "opened console (log tail)",
+        ));
     }
 
     fn focus_console_input(&mut self) {
         self.pane = Pane::Console;
         self.mode = Mode::Insert;
         self.input.clear();
-        self.set_toast("输入控制台命令并回车发送".to_owned());
+        self.set_toast(pick(
+            self.lang,
+            "输入控制台命令并回车发送",
+            "type a console command and press Enter",
+        ));
     }
 
     /// Mod 页动作：停用 / 移除 / 更新 / 过时
     fn mod_action(&mut self, id: &str) {
         let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast("未选择服务器".to_owned());
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
         match id {
             "server.mod.disable" => {
                 let Some(file) = self.selected_id(Tab::Mods) else {
-                    self.set_toast("请先在「Mod」页选择文件".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「Mod」页选择文件",
+                        "select a file on the Mods tab first",
+                    ));
                     return;
                 };
                 let result = self.source.mod_disable(&server, &file);
@@ -983,23 +1080,43 @@ impl App {
             }
             "server.mod.remove" => {
                 let Some(file) = self.selected_id(Tab::Mods) else {
-                    self.set_toast("请先在「Mod」页选择文件".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「Mod」页选择文件",
+                        "select a file on the Mods tab first",
+                    ));
                     return;
                 };
                 self.open_confirm(
                     Confirm::new(
-                        format!("移除 Mod {file}"),
-                        format!("移入回收站，可恢复；确认移除 {file}？"),
+                        pick(
+                            self.lang,
+                            format!("移除 Mod {file}"),
+                            format!("Remove mod {file}"),
+                        ),
+                        pick(
+                            self.lang,
+                            format!("移入回收站，可恢复；确认移除 {file}？"),
+                            format!("moved to trash and recoverable; remove {file}?"),
+                        ),
                     ),
                     Pending::ModRemove { server, file },
                 );
             }
             "server.mod.update" => {
-                self.set_toast(format!("正在检查 {server} 的 Mod 更新…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在检查 {server} 的 Mod 更新…"),
+                    format!("checking {server} mod updates…"),
+                ));
                 self.source.mod_update_plan(&server);
             }
             "server.mod.outdated" => {
-                self.set_toast(format!("正在检查 {server} 的 Mod 更新…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在检查 {server} 的 Mod 更新…"),
+                    format!("checking {server} mod updates…"),
+                ));
                 self.source.mod_outdated(&server);
             }
             _ => {}
@@ -1009,26 +1126,42 @@ impl App {
     /// 插件管理动作：卸载 / 授予能力 / 撤销能力
     fn plugin_admin_action(&mut self, id: &str) {
         let Some(pid) = self.selected_id(Tab::Plugins) else {
-            self.set_toast("请先在「插件」页选择插件".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "请先在「插件」页选择插件",
+                "select a plugin on the Plugins tab first",
+            ));
             return;
         };
         match id {
             "plugin.remove" => {
                 self.open_confirm(
                     Confirm::typed(
-                        format!("卸载插件 {pid}"),
-                        "将删除产物、记录、日志与数据，不可恢复；输入插件 id 确认",
+                        pick(self.lang, format!("卸载插件 {pid}"), format!("Uninstall plugin {pid}")),
+                        pick(
+                            self.lang,
+                            "将删除产物、记录、日志与数据，不可恢复；输入插件 id 确认",
+                            "this deletes artifacts, records, logs and data and cannot be undone; type the plugin id to confirm",
+                        ),
                         pid.clone(),
                     ),
                     Pending::PluginRemove(pid),
                 );
             }
             "plugin.verify" => {
-                self.set_toast(format!("正在校验插件 {pid}…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在校验插件 {pid}…"),
+                    format!("verifying plugin {pid}…"),
+                ));
                 self.source.plugin_verify(&pid);
             }
             "plugin.logs" => {
-                self.set_toast(format!("正在读取插件 {pid} 的日志…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在读取插件 {pid} 的日志…"),
+                    format!("reading logs of plugin {pid}…"),
+                ));
                 self.source.plugin_logs(&pid);
             }
             "plugin.grant" | "plugin.revoke" => {
@@ -1042,9 +1175,17 @@ impl App {
                 };
                 if choices.is_empty() {
                     self.set_toast(if granted {
-                        "该插件没有已授权能力".to_owned()
+                        pick(
+                            self.lang,
+                            "该插件没有已授权能力",
+                            "this plugin has no granted capabilities",
+                        )
                     } else {
-                        "该插件没有待授权能力".to_owned()
+                        pick(
+                            self.lang,
+                            "该插件没有待授权能力",
+                            "this plugin has no pending capabilities",
+                        )
                     });
                     return;
                 }
@@ -1058,9 +1199,17 @@ impl App {
                 self.modal = Some(Modal::Picker {
                     picker: Picker::new(
                         if granted {
-                            "选择要撤销的能力"
+                            pick(
+                                self.lang,
+                                "选择要撤销的能力",
+                                "choose a capability to revoke",
+                            )
                         } else {
-                            "选择要授予的能力"
+                            pick(
+                                self.lang,
+                                "选择要授予的能力",
+                                "choose a capability to grant",
+                            )
                         },
                         labels,
                     ),
@@ -1075,11 +1224,22 @@ impl App {
     fn open_server_link(&mut self) {
         use super::form::Field;
         let fields = vec![
-            Field::text("path", "目录路径", ""),
-            Field::text("name", "服务器名（留空自动取名）", ""),
+            Field::text("path", pick(self.lang, "目录路径", "directory path"), ""),
+            Field::text(
+                "name",
+                pick(
+                    self.lang,
+                    "服务器名（留空自动取名）",
+                    "server name (auto if empty)",
+                ),
+                "",
+            ),
         ];
         self.modal = Some(Modal::Form {
-            form: Form::new("链接服务器目录", fields),
+            form: Form::new(
+                pick(self.lang, "链接服务器目录", "Link server directory"),
+                fields,
+            ),
             purpose: FormPurpose::ServerLink,
         });
     }
@@ -1096,7 +1256,11 @@ impl App {
         let path = get("path");
         let name = get("name");
         if path.is_empty() {
-            self.set_toast("目录路径不能为空".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "目录路径不能为空",
+                "directory path cannot be empty",
+            ));
             return;
         }
         match self.source.server_link(&path, &name) {
@@ -1114,7 +1278,11 @@ impl App {
     fn open_config_key_picker(&mut self, unset: bool) {
         let choices = self.source.config_keys();
         if choices.is_empty() {
-            self.set_toast("没有可用的配置项".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "没有可用的配置项",
+                "no config entries available",
+            ));
             return;
         }
         let labels: Vec<String> = choices.iter().map(|item| item.label.clone()).collect();
@@ -1122,9 +1290,9 @@ impl App {
         self.modal = Some(Modal::Picker {
             picker: Picker::new(
                 if unset {
-                    "重置配置项"
+                    pick(self.lang, "重置配置项", "Reset config entry")
                 } else {
-                    "设置配置项"
+                    pick(self.lang, "设置配置项", "Set config entry")
                 },
                 labels,
             ),
@@ -1146,7 +1314,7 @@ impl App {
     /// 读取并展示 server.properties 原文
     fn show_server_props(&mut self) {
         let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast("未选择服务器".to_owned());
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
         match self.source.server_props(&server) {
@@ -1159,11 +1327,27 @@ impl App {
     fn open_workspace_init(&mut self) {
         use super::form::Field;
         let fields = vec![
-            Field::text("name", "工作区名称（目录留空时必填）", ""),
-            Field::text("dir", "目录路径（留空用数据目录）", ""),
+            Field::text(
+                "name",
+                pick(
+                    self.lang,
+                    "工作区名称（目录留空时必填）",
+                    "workspace name (required if dir empty)",
+                ),
+                "",
+            ),
+            Field::text(
+                "dir",
+                pick(
+                    self.lang,
+                    "目录路径（留空用数据目录）",
+                    "directory path (empty = data directory)",
+                ),
+                "",
+            ),
         ];
         self.modal = Some(Modal::Form {
-            form: Form::new("初始化工作区", fields),
+            form: Form::new(pick(self.lang, "初始化工作区", "Init workspace"), fields),
             purpose: FormPurpose::WorkspaceInit,
         });
     }
@@ -1180,7 +1364,11 @@ impl App {
         let name = get("name");
         let dir = get("dir");
         if name.is_empty() && dir.is_empty() {
-            self.set_toast("工作区名称或目录至少填一项".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "工作区名称或目录至少填一项",
+                "fill in a workspace name or directory",
+            ));
             return;
         }
         match self.source.workspace_init(&name, &dir) {
@@ -1197,10 +1385,18 @@ impl App {
     /// 重连远端页选中的远端
     fn remote_reconnect_action(&mut self) {
         let Some(name) = self.selected_id(Tab::Remotes) else {
-            self.set_toast("请先在「远端」页选择远端".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "请先在「远端」页选择远端",
+                "select a remote on the Remotes tab first",
+            ));
             return;
         };
-        self.set_toast(format!("正在重连 {name}…"));
+        self.set_toast(pick(
+            self.lang,
+            format!("正在重连 {name}…"),
+            format!("reconnecting {name}…"),
+        ));
         self.source.remote_reconnect(&name);
     }
 
@@ -1214,13 +1410,13 @@ impl App {
             }
         };
         if choices.is_empty() {
-            self.set_toast("暂无工作区".to_owned());
+            self.set_toast(pick(self.lang, "暂无工作区", "no workspaces yet"));
             return;
         }
         let labels: Vec<String> = choices.iter().map(|item| item.label.clone()).collect();
         self.pending_choices = choices;
         self.modal = Some(Modal::Picker {
-            picker: Picker::new("切换工作区", labels),
+            picker: Picker::new(pick(self.lang, "切换工作区", "Switch workspace"), labels),
             purpose: PickerPurpose::WorkspaceUse,
         });
     }
@@ -1228,10 +1424,18 @@ impl App {
     /// ping 远端页选中的远端
     fn remote_ping_action(&mut self) {
         let Some(name) = self.selected_id(Tab::Remotes) else {
-            self.set_toast("请先在「远端」页选择远端".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "请先在「远端」页选择远端",
+                "select a remote on the Remotes tab first",
+            ));
             return;
         };
-        self.set_toast(format!("正在 ping {name}…"));
+        self.set_toast(pick(
+            self.lang,
+            format!("正在 ping {name}…"),
+            format!("pinging {name}…"),
+        ));
         self.source.remote_ping(&name);
     }
 
@@ -1240,10 +1444,10 @@ impl App {
         match id {
             "java.list" => {
                 self.refresh_tab();
-                self.set_toast("已刷新 Java".to_owned());
+                self.set_toast(pick(self.lang, "已刷新 Java", "Java refreshed"));
             }
             "java.scan" => {
-                self.set_toast("扫描 Java…".to_owned());
+                self.set_toast(pick(self.lang, "扫描 Java…", "scanning Java…"));
                 self.source.java_scan();
             }
             "java.install" => {
@@ -1251,11 +1455,22 @@ impl App {
             }
             "java.uninstall" => {
                 let Some(path) = self.selected_id(Tab::Java) else {
-                    self.set_toast("请先在「Java」页选择运行时".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「Java」页选择运行时",
+                        "select a runtime on the Java tab first",
+                    ));
                     return;
                 };
                 self.open_confirm(
-                    Confirm::new("卸载 Java", format!("注销并删除运行时？\n{path}")),
+                    Confirm::new(
+                        pick(self.lang, "卸载 Java", "Uninstall Java"),
+                        pick(
+                            self.lang,
+                            format!("注销并删除运行时？\n{path}"),
+                            format!("unregister and delete the runtime?\n{path}"),
+                        ),
+                    ),
                     Pending::JavaUninstall(path),
                 );
             }
@@ -1266,7 +1481,11 @@ impl App {
     /// 对插件页选中插件执行启用 / 停用 / 启动 / 停止 / 状态
     fn plugin_action(&mut self, id: &str) {
         let Some(pid) = self.selected_id(Tab::Plugins) else {
-            self.set_toast("请先在「插件」页选择插件".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "请先在「插件」页选择插件",
+                "select a plugin on the Plugins tab first",
+            ));
             return;
         };
         let result = match id {
@@ -1285,24 +1504,51 @@ impl App {
             "plugin.install" => self.open_plugin_install(),
             "plugin.update" => {
                 let Some(pid) = self.selected_id(Tab::Plugins) else {
-                    self.set_toast("请先在「插件」页选择插件".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「插件」页选择插件",
+                        "select a plugin on the Plugins tab first",
+                    ));
                     return;
                 };
                 self.open_confirm(
                     Confirm::new(
-                        format!("更新插件 {pid}"),
-                        "按记录里的安装来源重新拉取并升级？",
+                        pick(
+                            self.lang,
+                            format!("更新插件 {pid}"),
+                            format!("Update plugin {pid}"),
+                        ),
+                        pick(
+                            self.lang,
+                            "按记录里的安装来源重新拉取并升级？",
+                            "re-fetch from the recorded source and upgrade?",
+                        ),
                     ),
                     Pending::PluginUpdate(pid),
                 );
             }
             "plugin.rollback" => {
                 let Some(pid) = self.selected_id(Tab::Plugins) else {
-                    self.set_toast("请先在「插件」页选择插件".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「插件」页选择插件",
+                        "select a plugin on the Plugins tab first",
+                    ));
                     return;
                 };
                 self.open_confirm(
-                    Confirm::new(format!("回滚插件 {pid}"), "切换到上一版本？"),
+                    Confirm::new(
+                        pick(
+                            self.lang,
+                            format!("回滚插件 {pid}"),
+                            format!("Roll back plugin {pid}"),
+                        ),
+                        pick(
+                            self.lang,
+                            "切换到上一版本？",
+                            "switch to the previous version?",
+                        ),
+                    ),
                     Pending::PluginRollback(pid),
                 );
             }
@@ -1315,11 +1561,15 @@ impl App {
         use super::form::Field;
         let fields = vec![Field::text(
             "source",
-            "来源（GitHub 链接 / URL / 本地路径）",
+            pick(
+                self.lang,
+                "来源（GitHub 链接 / URL / 本地路径）",
+                "source (GitHub link / URL / local path)",
+            ),
             "",
         )];
         self.modal = Some(Modal::Form {
-            form: Form::new("安装插件", fields),
+            form: Form::new(pick(self.lang, "安装插件", "Install plugin"), fields),
             purpose: FormPurpose::PluginInstall,
         });
     }
@@ -1328,18 +1578,38 @@ impl App {
     fn open_remote_connect(&mut self) {
         use super::form::Field;
         let fields = vec![
-            Field::text("target", "远端地址 host[:port]", ""),
-            Field::text("name", "名称（留空自动命名）", ""),
-            Field::text("code", "配对码（对端 serve 屏幕显示）", ""),
+            Field::text(
+                "target",
+                pick(
+                    self.lang,
+                    "远端地址 host[:port]",
+                    "remote address host[:port]",
+                ),
+                "",
+            ),
+            Field::text(
+                "name",
+                pick(self.lang, "名称（留空自动命名）", "name (auto if empty)"),
+                "",
+            ),
+            Field::text(
+                "code",
+                pick(
+                    self.lang,
+                    "配对码（对端 serve 屏幕显示）",
+                    "pairing code (shown on the peer serve screen)",
+                ),
+                "",
+            ),
             Field::choice(
                 "read_only",
-                "只读",
+                pick(self.lang, "只读", "read-only"),
                 "false",
                 vec!["false".to_owned(), "true".to_owned()],
             ),
         ];
         self.modal = Some(Modal::Form {
-            form: Form::new("连接远端", fields),
+            form: Form::new(pick(self.lang, "连接远端", "Connect remote"), fields),
             purpose: FormPurpose::RemoteConnect,
         });
     }
@@ -1347,13 +1617,20 @@ impl App {
     /// 打开 Mod 修复来源选择
     fn open_mod_fix(&mut self) {
         let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast("未选择服务器".to_owned());
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
         self.modal = Some(Modal::Picker {
             picker: Picker::new(
-                format!("修复 Mod · {server}"),
-                vec!["按元数据检查".to_owned(), "按启动日志归因".to_owned()],
+                pick(
+                    self.lang,
+                    format!("修复 Mod · {server}"),
+                    format!("Fix mods · {server}"),
+                ),
+                vec![
+                    pick(self.lang, "按元数据检查", "by metadata"),
+                    pick(self.lang, "按启动日志归因", "by startup log"),
+                ],
             ),
             purpose: PickerPurpose::ModFix { server },
         });
@@ -1408,7 +1685,11 @@ impl App {
             }
             Action::YankName => {
                 if let Some(s) = self.view.current() {
-                    self.set_toast(format!("已复制名称：{}", s.name));
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("已复制名称：{}", s.name),
+                        format!("copied name: {}", s.name),
+                    ));
                 }
             }
             Action::PasteName => {
@@ -1417,7 +1698,7 @@ impl App {
                 }
             }
             Action::Run(id) => self.run_id(id),
-            Action::Hint(msg) => self.set_toast(msg.to_owned()),
+            Action::Hint(msg) => self.set_toast(msg.get(self.lang).to_owned()),
         }
     }
 
@@ -1547,13 +1828,20 @@ impl App {
     /// 打开选中服务器的设置表单
     fn open_settings(&mut self) {
         let Some(name) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast("未选择服务器".to_owned());
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
         match self.source.settings_form(&name) {
             Ok(fields) => {
                 self.modal = Some(Modal::Form {
-                    form: Form::new(format!("服务设置 · {name}"), fields),
+                    form: Form::new(
+                        pick(
+                            self.lang,
+                            format!("服务设置 · {name}"),
+                            format!("Server settings · {name}"),
+                        ),
+                        fields,
+                    ),
                     purpose: FormPurpose::Settings,
                 });
             }
@@ -1579,16 +1867,20 @@ impl App {
     fn open_java_install(&mut self) {
         use super::form::Field;
         let fields = vec![
-            Field::text("major", "Java 大版本", "21"),
+            Field::text(
+                "major",
+                pick(self.lang, "Java 大版本", "Java major version"),
+                "21",
+            ),
             Field::choice(
                 "package",
-                "包类型",
+                pick(self.lang, "包类型", "package type"),
                 "jdk",
                 vec!["jdk".to_owned(), "jre".to_owned()],
             ),
         ];
         self.modal = Some(Modal::Form {
-            form: Form::new("安装 Java", fields),
+            form: Form::new(pick(self.lang, "安装 Java", "Install Java"), fields),
             purpose: FormPurpose::JavaInstall,
         });
     }
@@ -1597,12 +1889,16 @@ impl App {
     fn open_server_create(&mut self) {
         let variants = self.source.variant_choices();
         if variants.is_empty() {
-            self.set_toast("没有可用的服务端变体".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "没有可用的服务端变体",
+                "no server variants available",
+            ));
             return;
         }
         self.reset_create_state();
         self.modal = Some(Modal::Picker {
-            picker: Picker::new("选择变体", variants),
+            picker: Picker::new(pick(self.lang, "选择变体", "Choose variant"), variants),
             purpose: PickerPurpose::CreateVariant,
         });
     }
@@ -1610,7 +1906,7 @@ impl App {
     /// 删除当前选中服务器：先选是否连磁盘数据一起删
     fn open_remove_selected(&mut self) {
         let Some(name) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast("未选择服务器".to_owned());
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
         self.open_remove_server(name);
@@ -1621,10 +1917,14 @@ impl App {
         self.reset_create_state();
         self.modal = Some(Modal::Picker {
             picker: Picker::new(
-                format!("删除服务器 · {name}"),
+                pick(
+                    self.lang,
+                    format!("删除服务器 · {name}"),
+                    format!("Remove server · {name}"),
+                ),
                 vec![
-                    RemoveChoice::Unregister.label().to_owned(),
-                    RemoveChoice::Purge.label().to_owned(),
+                    RemoveChoice::Unregister.label(self.lang).to_owned(),
+                    RemoveChoice::Purge.label(self.lang).to_owned(),
                 ],
             ),
             purpose: PickerPurpose::RemoveServer { name },
@@ -1650,6 +1950,7 @@ impl App {
     }
 
     /// 选择器选中：按步骤推进建服 / 删除向导
+    #[allow(clippy::too_many_lines)] // 向导各步骤的集中转移表
     fn on_pick(&mut self, mut picker: Picker, purpose: PickerPurpose, choice: String) {
         match purpose {
             PickerPurpose::CreateVariant => {
@@ -1658,7 +1959,11 @@ impl App {
                     self.create_variant = Some(choice.clone());
                     self.create_source = Some(source.clone());
                     self.pending_choices.clear();
-                    picker.begin_loading(format!("搜索「{choice}」整合包"));
+                    picker.begin_loading(pick(
+                        self.lang,
+                        format!("搜索「{choice}」整合包"),
+                        format!("Search modpacks \"{choice}\""),
+                    ));
                     picker.search_on_enter = true;
                     self.modal = Some(Modal::Picker {
                         picker,
@@ -1668,7 +1973,11 @@ impl App {
                 } else {
                     // 普通变体：原地切到「加载中」，版本就绪后在同一个弹窗里显示
                     self.create_variant = Some(choice.clone());
-                    picker.begin_loading(format!("选择 {choice} 版本"));
+                    picker.begin_loading(pick(
+                        self.lang,
+                        format!("选择 {choice} 版本"),
+                        format!("Choose {choice} version"),
+                    ));
                     self.modal = Some(Modal::Picker {
                         picker,
                         purpose: PickerPurpose::CreateVersion,
@@ -1682,17 +1991,25 @@ impl App {
             }
             PickerPurpose::CreateModpackProject => {
                 let Some(item) = self.take_choice(&choice) else {
-                    self.set_toast("无效选择".to_owned());
+                    self.set_toast(pick(self.lang, "无效选择", "invalid choice"));
                     return;
                 };
                 let Some(source) = self.create_source.clone() else {
-                    self.set_toast("整合包来源丢失，请重新创建".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "整合包来源丢失，请重新创建",
+                        "modpack source lost; recreate it",
+                    ));
                     return;
                 };
                 self.create_modpack_project = Some(item.id.clone());
                 self.create_modpack_title = Some(item.label.clone());
                 self.pending_choices.clear();
-                picker.begin_loading(format!("选择「{}」版本", item.label));
+                picker.begin_loading(pick(
+                    self.lang,
+                    format!("选择「{}」版本", item.label),
+                    format!("Choose a version of \"{}\"", item.label),
+                ));
                 picker.search_on_enter = false;
                 self.modal = Some(Modal::Picker {
                     picker,
@@ -1702,27 +2019,47 @@ impl App {
             }
             PickerPurpose::CreateModpackVersion => {
                 let Some(item) = self.take_choice(&choice) else {
-                    self.set_toast("无效选择".to_owned());
+                    self.set_toast(pick(self.lang, "无效选择", "invalid choice"));
                     return;
                 };
                 self.create_version = Some(item.id);
                 self.open_create_name_form();
             }
             PickerPurpose::RemoveServer { name } => {
-                let purge = choice == RemoveChoice::Purge.label();
+                let purge = choice == RemoveChoice::Purge.label(self.lang);
                 let message = if purge {
-                    "将永久删除所有存档、备份与磁盘数据，无法恢复；输入服务器名确认"
+                    pick(
+                        self.lang,
+                        "将永久删除所有存档、备份与磁盘数据，无法恢复；输入服务器名确认",
+                        "this permanently deletes all worlds, backups and disk data and cannot be undone; type the server name to confirm",
+                    )
                 } else {
-                    "将注销该服务器，磁盘数据保留；输入服务器名确认"
+                    pick(
+                        self.lang,
+                        "将注销该服务器，磁盘数据保留；输入服务器名确认",
+                        "this unregisters the server and keeps its disk data; type the server name to confirm",
+                    )
                 };
                 self.open_confirm(
-                    Confirm::typed(format!("删除服务器 {name}"), message, name.clone()),
+                    Confirm::typed(
+                        pick(
+                            self.lang,
+                            format!("删除服务器 {name}"),
+                            format!("Delete server {name}"),
+                        ),
+                        message,
+                        name.clone(),
+                    ),
                     Pending::RemoveServer { name, purge },
                 );
             }
             PickerPurpose::ModFix { server } => {
-                let from_log = choice == "按启动日志归因";
-                self.set_toast(format!("正在分析 {server} 的 Mod…"));
+                let from_log = choice == MOD_FIX_BY_LOG.get(self.lang);
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在分析 {server} 的 Mod…"),
+                    format!("analyzing mods of {server}…"),
+                ));
                 self.source.mod_fix_plan(&server, from_log);
             }
             PickerPurpose::PluginGrant { id } => {
@@ -1739,14 +2076,22 @@ impl App {
     /// 配置键选择：重置走确认，设置进入值表单
     fn on_pick_config_key(&mut self, choice: &str, unset: bool) {
         let Some(item) = self.take_choice(choice) else {
-            self.set_toast("无效选择".to_owned());
+            self.set_toast(pick(self.lang, "无效选择", "invalid choice"));
             return;
         };
         if unset {
             self.open_confirm(
                 Confirm::new(
-                    format!("重置配置项 {}", item.id),
-                    "清除显式设置并恢复平台缺省？",
+                    pick(
+                        self.lang,
+                        format!("重置配置项 {}", item.id),
+                        format!("Reset config entry {}", item.id),
+                    ),
+                    pick(
+                        self.lang,
+                        "清除显式设置并恢复平台缺省？",
+                        "clear the explicit setting and restore the platform default?",
+                    ),
                 ),
                 Pending::ConfigUnset(item.id),
             );
@@ -1759,10 +2104,21 @@ impl App {
                 return;
             }
         };
-        let label = format!("{} 的值", item.id);
+        let label = pick(
+            self.lang,
+            format!("{} 的值", item.id),
+            format!("value of {}", item.id),
+        );
         let fields = vec![super::form::Field::text("value", &label, current)];
         self.modal = Some(Modal::Form {
-            form: Form::new(format!("设置配置项 · {}", item.id), fields),
+            form: Form::new(
+                pick(
+                    self.lang,
+                    format!("设置配置项 · {}", item.id),
+                    format!("Set config entry · {}", item.id),
+                ),
+                fields,
+            ),
             purpose: FormPurpose::ConfigSet { key: item.id },
         });
     }
@@ -1770,7 +2126,7 @@ impl App {
     /// 工作区选择：切换当前工作区并重读视图
     fn on_pick_workspace(&mut self, choice: &str) {
         let Some(item) = self.take_choice(choice) else {
-            self.set_toast("无效选择".to_owned());
+            self.set_toast(pick(self.lang, "无效选择", "invalid choice"));
             return;
         };
         match self.source.workspace_use(&item.id) {
@@ -1787,14 +2143,22 @@ impl App {
     /// 插件能力选择：授予 / 撤销前再确认一次
     fn on_pick_capability(&mut self, choice: &str, id: String, grant: bool) {
         let Some(item) = self.take_choice(choice) else {
-            self.set_toast("无效选择".to_owned());
+            self.set_toast(pick(self.lang, "无效选择", "invalid choice"));
             return;
         };
         if grant {
             self.open_confirm(
                 Confirm::new(
-                    format!("授予插件 {id} 能力"),
-                    format!("授予能力 {}？", item.label),
+                    pick(
+                        self.lang,
+                        format!("授予插件 {id} 能力"),
+                        format!("Grant capability to plugin {id}"),
+                    ),
+                    pick(
+                        self.lang,
+                        format!("授予能力 {}？", item.label),
+                        format!("grant capability {}?", item.label),
+                    ),
                 ),
                 Pending::PluginGrant {
                     id,
@@ -1804,8 +2168,16 @@ impl App {
         } else {
             self.open_confirm(
                 Confirm::new(
-                    format!("撤销插件 {id} 能力"),
-                    format!("撤销能力 {}？", item.label),
+                    pick(
+                        self.lang,
+                        format!("撤销插件 {id} 能力"),
+                        format!("Revoke capability from plugin {id}"),
+                    ),
+                    pick(
+                        self.lang,
+                        format!("撤销能力 {}？", item.label),
+                        format!("revoke capability {}?", item.label),
+                    ),
                 ),
                 Pending::PluginRevoke { id, cap: item.id },
             );
@@ -1815,7 +2187,7 @@ impl App {
     /// 切到配置页
     fn show_config(&mut self) {
         self.set_tab(Tab::Config);
-        self.set_toast("配置".to_owned());
+        self.set_toast(pick(self.lang, "配置", "config"));
     }
 
     /// 整合包搜索框回车：用当前过滤文本重新检索
@@ -1823,11 +2195,19 @@ impl App {
         match purpose {
             PickerPurpose::CreateModpackProject => {
                 let Some(source) = self.create_source.clone() else {
-                    self.set_toast("整合包来源丢失，请重新创建".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "整合包来源丢失，请重新创建",
+                        "modpack source lost; recreate it",
+                    ));
                     return;
                 };
                 self.pending_choices.clear();
-                picker.begin_loading(format!("搜索「{keyword}」整合包"));
+                picker.begin_loading(pick(
+                    self.lang,
+                    format!("搜索「{keyword}」整合包"),
+                    format!("Search modpacks \"{keyword}\""),
+                ));
                 self.modal = Some(Modal::Picker { picker, purpose });
                 self.source.request_modpacks(&source, Some(keyword));
             }
@@ -1848,8 +2228,16 @@ impl App {
             return;
         }
         match error {
-            Some(err) => picker.set_error(format!("加载失败：{err}")),
-            None if versions.is_empty() => picker.set_error(format!("{variant} 暂无可用版本")),
+            Some(err) => picker.set_error(pick(
+                self.lang,
+                format!("加载失败：{err}"),
+                format!("load failed: {err}"),
+            )),
+            None if versions.is_empty() => picker.set_error(pick(
+                self.lang,
+                format!("{variant} 暂无可用版本"),
+                format!("no versions available for {variant}"),
+            )),
             None => picker.set_items(versions),
         }
     }
@@ -1872,8 +2260,16 @@ impl App {
             return;
         }
         match error {
-            Some(err) => picker.set_error(format!("搜索失败：{err}")),
-            None if items.is_empty() => picker.set_error("没有匹配的整合包，输入关键词后回车重试"),
+            Some(err) => picker.set_error(pick(
+                self.lang,
+                format!("搜索失败：{err}"),
+                format!("search failed: {err}"),
+            )),
+            None if items.is_empty() => picker.set_error(pick(
+                self.lang,
+                "没有匹配的整合包，输入关键词后回车重试",
+                "no matching modpacks; type a keyword and press Enter to retry",
+            )),
             None => {
                 let (labels, items) = label_choices(items);
                 self.pending_choices = items;
@@ -1902,8 +2298,16 @@ impl App {
             return;
         }
         match error {
-            Some(err) => picker.set_error(format!("加载失败：{err}")),
-            None if items.is_empty() => picker.set_error("该整合包没有可用版本"),
+            Some(err) => picker.set_error(pick(
+                self.lang,
+                format!("加载失败：{err}"),
+                format!("load failed: {err}"),
+            )),
+            None if items.is_empty() => picker.set_error(pick(
+                self.lang,
+                "该整合包没有可用版本",
+                "this modpack has no available versions",
+            )),
             None => {
                 let (labels, items) = label_choices(items);
                 self.pending_choices = items;
@@ -1915,13 +2319,25 @@ impl App {
     /// Mod 修复计划就绪：展示摘要并请求确认
     fn on_mod_fix_planned(&mut self, server: String, summary: &str, error: Option<String>) {
         if let Some(err) = error {
-            self.set_toast(format!("分析失败：{err}"));
+            self.set_toast(pick(
+                self.lang,
+                format!("分析失败：{err}"),
+                format!("analysis failed: {err}"),
+            ));
             return;
         }
         self.open_confirm(
             Confirm::new(
-                format!("修复 Mod · {server}"),
-                format!("{summary}\n\n按此计划执行修复？"),
+                pick(
+                    self.lang,
+                    format!("修复 Mod · {server}"),
+                    format!("Fix mods · {server}"),
+                ),
+                pick(
+                    self.lang,
+                    format!("{summary}\n\n按此计划执行修复？"),
+                    format!("{summary}\n\napply this fix plan?"),
+                ),
             ),
             Pending::ModFixApply(server),
         );
@@ -1930,13 +2346,25 @@ impl App {
     /// Mod 更新计划就绪：展示摘要并请求确认
     fn on_mod_update_planned(&mut self, server: String, summary: &str, error: Option<String>) {
         if let Some(err) = error {
-            self.set_toast(format!("检查更新失败：{err}"));
+            self.set_toast(pick(
+                self.lang,
+                format!("检查更新失败：{err}"),
+                format!("update check failed: {err}"),
+            ));
             return;
         }
         self.open_confirm(
             Confirm::new(
-                format!("更新 Mod · {server}"),
-                format!("{summary}\n\n按以上计划执行更新？"),
+                pick(
+                    self.lang,
+                    format!("更新 Mod · {server}"),
+                    format!("Update mods · {server}"),
+                ),
+                pick(
+                    self.lang,
+                    format!("{summary}\n\n按以上计划执行更新？"),
+                    format!("{summary}\n\napply this update plan?"),
+                ),
             ),
             Pending::ModUpdateApply(server),
         );
@@ -1948,7 +2376,7 @@ impl App {
         id: &str,
         version: &str,
         pending: Vec<ChoiceItem>,
-        verb: &str,
+        verb: PluginVerb,
         setup: bool,
         error: Option<String>,
     ) {
@@ -1957,12 +2385,28 @@ impl App {
             return;
         }
         let setup_toast = if setup {
-            format!("；可运行 `mcsup plugin setup {id}` 补全配置")
+            pick(
+                self.lang,
+                format!("；可运行 `mcsup plugin setup {id}` 补全配置"),
+                format!("; run `mcsup plugin setup {id}` to finish configuration"),
+            )
         } else {
             String::new()
         };
         if pending.is_empty() {
-            self.set_toast(format!("已{verb}插件 {id} {version}{setup_toast}"));
+            let done = match verb {
+                PluginVerb::Install => pick(
+                    self.lang,
+                    format!("已安装插件 {id} {version}{setup_toast}"),
+                    format!("installed plugin {id} {version}{setup_toast}"),
+                ),
+                PluginVerb::Update => pick(
+                    self.lang,
+                    format!("已更新插件 {id} {version}{setup_toast}"),
+                    format!("updated plugin {id} {version}{setup_toast}"),
+                ),
+            };
+            self.set_toast(done);
             self.refresh_tab();
             return;
         }
@@ -1971,16 +2415,34 @@ impl App {
             .map(|item| format!("- {}", item.label))
             .collect();
         let setup_note = if setup {
-            format!("\n\n注意：该插件声明了安装配置，授权后可用 `mcsup plugin setup {id}` 补全。")
+            pick(
+                self.lang,
+                format!(
+                    "\n\n注意：该插件声明了安装配置，授权后可用 `mcsup plugin setup {id}` 补全。"
+                ),
+                format!(
+                    "\n\nnote: this plugin declares setup configuration; run `mcsup plugin setup {id}` after granting."
+                ),
+            )
         } else {
             String::new()
         };
-        let message = format!(
-            "插件 {id} {version} 申请以下权限：\n{}\n\n授予以上权限？{setup_note}",
-            lines.join("\n")
+        let message = pick(
+            self.lang,
+            format!(
+                "插件 {id} {version} 申请以下权限：\n{}\n\n授予以上权限？{setup_note}",
+                lines.join("\n")
+            ),
+            format!(
+                "plugin {id} {version} requests the following permissions:\n{}\n\ngrant them?{setup_note}",
+                lines.join("\n")
+            ),
         );
         self.open_confirm(
-            Confirm::new("授予插件权限", message),
+            Confirm::new(
+                pick(self.lang, "授予插件权限", "Grant plugin permissions"),
+                message,
+            ),
             Pending::PluginGrant {
                 id: id.to_owned(),
                 caps: pending,
@@ -2005,11 +2467,20 @@ impl App {
             self.set_toast(err);
             return;
         }
-        let message = format!(
-            "首次连接 {name}（{target}）\n对端：{server_name}（{agent_version}）\n指纹：{fingerprint}\n\n确认信任这台机器并配对？"
+        let message = pick(
+            self.lang,
+            format!(
+                "首次连接 {name}（{target}）\n对端：{server_name}（{agent_version}）\n指纹：{fingerprint}\n\n确认信任这台机器并配对？"
+            ),
+            format!(
+                "first connection to {name} ({target})\npeer: {server_name} ({agent_version})\nfingerprint: {fingerprint}\n\ntrust this machine and pair?"
+            ),
         );
         self.open_confirm(
-            Confirm::new("确认远端指纹", message),
+            Confirm::new(
+                pick(self.lang, "确认远端指纹", "Confirm remote fingerprint"),
+                message,
+            ),
             Pending::RemoteConnect {
                 target: target.to_owned(),
                 name: name.to_owned(),
@@ -2023,13 +2494,21 @@ impl App {
     /// 建服最后一步：输入名称
     fn open_create_name_form(&mut self) {
         use super::form::Field;
-        let fields = vec![Field::text("name", "服务器名", "")];
-        let title = self
-            .create_modpack_title
-            .as_deref()
-            .map_or("新建服务器 · 命名".to_owned(), |title| {
-                format!("新建服务器 · {title}")
-            });
+        let fields = vec![Field::text(
+            "name",
+            pick(self.lang, "服务器名", "server name"),
+            "",
+        )];
+        let title = self.create_modpack_title.as_deref().map_or(
+            pick(self.lang, "新建服务器 · 命名", "Create server · Name"),
+            |title| {
+                pick(
+                    self.lang,
+                    format!("新建服务器 · {title}"),
+                    format!("Create server · {title}"),
+                )
+            },
+        );
         self.modal = Some(Modal::Form {
             form: Form::new(title, fields),
             purpose: FormPurpose::ServerCreate,
@@ -2052,30 +2531,39 @@ impl App {
     }
 
     /// 执行确认后的动作
+    #[allow(clippy::too_many_lines)] // 确认动作的集中分派表
     fn execute_pending(&mut self, pending: Pending) {
         match pending {
             Pending::Delete(snap) => {
                 let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-                    self.set_toast("未选择服务器".to_owned());
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return;
                 };
-                self.set_toast(format!("删除快照 {snap}…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("删除快照 {snap}…"),
+                    format!("deleting snapshot {snap}…"),
+                ));
                 self.source.backup_delete(&server, &snap);
             }
             Pending::Restore(snap) => {
                 let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-                    self.set_toast("未选择服务器".to_owned());
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return;
                 };
-                self.set_toast(format!("恢复快照 {snap}…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("恢复快照 {snap}…"),
+                    format!("restoring snapshot {snap}…"),
+                ));
                 self.source.backup_restore(&server, &snap);
             }
             Pending::Prune => {
                 let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-                    self.set_toast("未选择服务器".to_owned());
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return;
                 };
-                self.set_toast("清理中…".to_owned());
+                self.set_toast(pick(self.lang, "清理中…", "pruning…"));
                 self.source.backup_prune(&server);
             }
             Pending::JavaUninstall(path) => {
@@ -2098,7 +2586,11 @@ impl App {
                 }
             }
             Pending::ModFixApply(server) => {
-                self.set_toast(format!("正在执行 {server} 的修复…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在执行 {server} 的修复…"),
+                    format!("applying fix for {server}…"),
+                ));
                 self.source.mod_fix_apply(&server);
             }
             Pending::ModRemove { server, file } => {
@@ -2106,11 +2598,19 @@ impl App {
                 self.finish_mods(result);
             }
             Pending::ModUpdateApply(server) => {
-                self.set_toast(format!("正在更新 {server} 的 Mod…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在更新 {server} 的 Mod…"),
+                    format!("updating mods of {server}…"),
+                ));
                 self.source.mod_update_apply(&server);
             }
             Pending::ServerInstall(server) => {
-                self.set_toast(format!("正在安装 {server} 的核心…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在安装 {server} 的核心…"),
+                    format!("installing core of {server}…"),
+                ));
                 self.source.server_install(&server);
             }
             Pending::PluginRemove(id) => {
@@ -2126,11 +2626,15 @@ impl App {
                 self.finish_sync(result);
             }
             Pending::PluginUpdate(id) => {
-                self.set_toast(format!("正在更新插件 {id}…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在更新插件 {id}…"),
+                    format!("updating plugin {id}…"),
+                ));
                 self.source.plugin_update(&id);
             }
             Pending::PluginInstall(source) => {
-                self.set_toast("正在安装插件…".to_owned());
+                self.set_toast(pick(self.lang, "正在安装插件…", "installing plugin…"));
                 self.source.plugin_install(&source);
             }
             Pending::PluginGrant { id, caps } => {
@@ -2149,7 +2653,11 @@ impl App {
                 code,
                 read_only,
             } => {
-                self.set_toast(format!("正在配对 {name}…"));
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在配对 {name}…"),
+                    format!("pairing {name}…"),
+                ));
                 self.source
                     .remote_enroll(&target, &name, &fingerprint, &code, read_only);
             }
@@ -2206,7 +2714,11 @@ impl App {
         };
         let major = get("major");
         let package = get("package");
-        self.set_toast(format!("安装 Java {major}（{package}）…"));
+        self.set_toast(pick(
+            self.lang,
+            format!("安装 Java {major}（{package}）…"),
+            format!("installing Java {major} ({package})…"),
+        ));
         self.source.java_install(&major, &package);
     }
 
@@ -2218,17 +2730,21 @@ impl App {
             .map(|(_, v)| v.trim().to_owned())
             .unwrap_or_default();
         if name.is_empty() {
-            self.set_toast("服务器名不能为空".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "服务器名不能为空",
+                "server name cannot be empty",
+            ));
             // 保留在命名步骤，方便直接补填
             self.open_create_name_form();
             return;
         }
         let Some(variant) = self.create_variant.clone() else {
-            self.set_toast("未选择变体".to_owned());
+            self.set_toast(pick(self.lang, "未选择变体", "no variant selected"));
             return;
         };
         let Some(version) = self.create_version.clone() else {
-            self.set_toast("未选择版本".to_owned());
+            self.set_toast(pick(self.lang, "未选择版本", "no version selected"));
             return;
         };
         let source = self.create_source.clone();
@@ -2239,11 +2755,19 @@ impl App {
             .unwrap_or_else(|| variant.clone());
         self.reset_create_state();
         if let (Some(source), Some(project)) = (source, project) {
-            self.set_toast(format!("正在创建 {name}（{title} {version}）…"));
+            self.set_toast(pick(
+                self.lang,
+                format!("正在创建 {name}（{title} {version}）…"),
+                format!("creating {name} ({title} {version})…"),
+            ));
             self.source
                 .server_create_modpack(&name, &source, &project, &version);
         } else {
-            self.set_toast(format!("正在创建 {name}（{variant} {version}）…"));
+            self.set_toast(pick(
+                self.lang,
+                format!("正在创建 {name}（{variant} {version}）…"),
+                format!("creating {name} ({variant} {version})…"),
+            ));
             self.source.server_create(&name, &version, &variant);
         }
     }
@@ -2262,14 +2786,26 @@ impl App {
         let code = get("code");
         let read_only = get("read_only").eq_ignore_ascii_case("true");
         if target.is_empty() {
-            self.set_toast("远端地址不能为空".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "远端地址不能为空",
+                "remote address cannot be empty",
+            ));
             return;
         }
         if code.is_empty() {
-            self.set_toast("配对码不能为空".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "配对码不能为空",
+                "pairing code cannot be empty",
+            ));
             return;
         }
-        self.set_toast(format!("正在探测 {target}…"));
+        self.set_toast(pick(
+            self.lang,
+            format!("正在探测 {target}…"),
+            format!("probing {target}…"),
+        ));
         self.source.remote_probe(&target, &name, &code, read_only);
     }
 
@@ -2281,11 +2817,22 @@ impl App {
             .map(|(_, v)| v.trim().to_owned())
             .unwrap_or_default();
         if source.is_empty() {
-            self.set_toast("插件来源不能为空".to_owned());
+            self.set_toast(pick(
+                self.lang,
+                "插件来源不能为空",
+                "plugin source cannot be empty",
+            ));
             return;
         }
         self.open_confirm(
-            Confirm::new("安装插件", format!("确认安装插件？\n来源：{source}")),
+            Confirm::new(
+                pick(self.lang, "安装插件", "Install plugin"),
+                pick(
+                    self.lang,
+                    format!("确认安装插件？\n来源：{source}"),
+                    format!("install this plugin?\nsource: {source}"),
+                ),
+            ),
             Pending::PluginInstall(source),
         );
     }
@@ -2306,33 +2853,57 @@ impl App {
         match cmd {
             LocalCmd::Theme(arg) => {
                 if arg.is_empty() {
-                    self.set_toast(format!("当前主题：{}", self.theme_name));
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("当前主题：{}", self.theme_name),
+                        format!("current theme: {}", self.theme_name),
+                    ));
                 } else if arg == "next" {
                     self.cycle_theme();
                 } else if self.set_theme(&arg) {
-                    self.set_toast(format!("主题：{}", self.theme_name));
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("主题：{}", self.theme_name),
+                        format!("theme: {}", self.theme_name),
+                    ));
                 } else {
-                    self.set_toast(format!("未知主题：{arg}"));
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("未知主题：{arg}"),
+                        format!("unknown theme: {arg}"),
+                    ));
                 }
             }
             LocalCmd::Echo(msg) => self.set_toast(msg),
             LocalCmd::Clear => {
                 self.console.clear();
-                self.set_toast("已清空控制台显示".to_owned());
+                self.set_toast(pick(
+                    self.lang,
+                    "已清空控制台显示",
+                    "console display cleared",
+                ));
             }
             LocalCmd::Reload => {
                 self.reload_workspace();
                 self.reload_console();
                 self.refresh_tab();
-                self.set_toast("已刷新".to_owned());
+                self.set_toast(pick(self.lang, "已刷新", "refreshed"));
             }
             LocalCmd::Sort(arg) => {
                 if arg.is_empty() {
                     self.sort_next();
                 } else if self.sort_by_key(&arg) {
-                    self.set_toast(format!("排序：{arg}"));
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("排序：{arg}"),
+                        format!("sort: {arg}"),
+                    ));
                 } else {
-                    self.set_toast(format!("未知排序键：{arg}"));
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("未知排序键：{arg}"),
+                        format!("unknown sort key: {arg}"),
+                    ));
                 }
             }
             LocalCmd::Notice(arg) => self.configure_notice(&arg),
@@ -2354,10 +2925,18 @@ impl App {
                 Corner::BottomLeft => "left-bottom",
                 Corner::TopLeft => "left-top",
             };
-            self.set_toast(format!(
-                "通知角落：{corner} · 宽度 {} · 边框 {}",
-                cfg.max_width,
-                if cfg.border { "on" } else { "off" }
+            self.set_toast(pick(
+                self.lang,
+                format!(
+                    "通知角落：{corner} · 宽度 {} · 边框 {}",
+                    cfg.max_width,
+                    if cfg.border { "on" } else { "off" }
+                ),
+                format!(
+                    "notice corner: {corner} · width {} · border {}",
+                    cfg.max_width,
+                    if cfg.border { "on" } else { "off" }
+                ),
             ));
             return;
         }
@@ -2372,19 +2951,27 @@ impl App {
             ("width", Some(n)) => match n.parse::<u16>() {
                 Ok(w) if w >= 16 => cfg.max_width = w,
                 _ => {
-                    self.set_toast("宽度需为 ≥16 的整数".to_owned());
+                    self.set_toast(pick(
+                        self.lang,
+                        "宽度需为 ≥16 的整数",
+                        "width must be an integer ≥16",
+                    ));
                     return;
                 }
             },
             ("border", Some("on")) => cfg.border = true,
             ("border", Some("off")) => cfg.border = false,
             _ => {
-                self.set_toast("用法：:notice br|tr|bl|tl | width <n> | border on|off");
+                self.set_toast(pick(
+                    self.lang,
+                    "用法：:notice br|tr|bl|tl | width <n> | border on|off",
+                    "usage: :notice br|tr|bl|tl | width <n> | border on|off",
+                ));
                 return;
             }
         }
         self.notice.set_config(cfg);
-        self.set_toast("通知配置已更新".to_owned());
+        self.set_toast(pick(self.lang, "通知配置已更新", "notice config updated"));
     }
 
     /// 排序键循环
@@ -2394,7 +2981,11 @@ impl App {
         let next = Theme::next_name(self.theme_name);
         self.theme_name = next;
         self.theme = Theme::by_name(next).unwrap_or_default();
-        self.set_toast(format!("主题：{next}"));
+        self.set_toast(pick(
+            self.lang,
+            format!("主题：{next}"),
+            format!("theme: {next}"),
+        ));
     }
 
     fn set_theme(&mut self, arg: &str) -> bool {
@@ -2422,7 +3013,11 @@ impl App {
             .unwrap_or(0);
         let next = Self::SORT_KEYS[(idx + 1) % Self::SORT_KEYS.len()];
         self.sort_by_key(next);
-        self.set_toast(format!("排序：{next}"));
+        self.set_toast(pick(
+            self.lang,
+            format!("排序：{next}"),
+            format!("sort: {next}"),
+        ));
     }
 
     fn sort_by_key(&mut self, key: &str) -> bool {
@@ -3036,7 +3631,7 @@ mod tests {
     #[test]
     fn remote_connect_probes_then_confirms_fingerprint() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         let pairs = vec![
             ("target".to_owned(), "127.0.0.1".to_owned()),
             ("name".to_owned(), String::new()),
@@ -3086,7 +3681,7 @@ mod tests {
     #[test]
     fn plugin_install_grants_pending_capabilities() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         a.submit_plugin_install(&[("source".to_owned(), "github.com/o/r".to_owned())]);
         match &a.modal {
             Some(Modal::Confirm { pending, .. }) => {
@@ -3109,7 +3704,7 @@ mod tests {
                 id: "files:write".to_owned(),
                 label: "files:write（写入服务器文件）".to_owned(),
             }],
-            verb: "安装",
+            verb: PluginVerb::Install,
             setup: false,
             error: None,
         })
@@ -3148,7 +3743,7 @@ mod tests {
     #[test]
     fn mod_fix_plans_then_confirms_and_applies() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         a.apply(Action::Run("server.mod.fix"));
         match &a.modal {
             Some(Modal::Picker { purpose, .. }) => {
@@ -3215,7 +3810,7 @@ mod tests {
     #[test]
     fn mod_disable_and_remove_use_selected_row() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         a.apply(Action::Run("server.mod.disable"));
         assert!(
             a.toast
@@ -3265,7 +3860,7 @@ mod tests {
     #[test]
     fn mod_update_plans_then_confirms_and_applies() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         a.apply(Action::Run("server.mod.update"));
         assert!(
             a.toast
@@ -3473,7 +4068,7 @@ mod tests {
     #[test]
     fn workspace_init_and_doctor_actions() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         a.apply(Action::Run("workspace.init"));
         assert!(matches!(
             a.modal,
@@ -3509,7 +4104,7 @@ mod tests {
     #[test]
     fn plugin_logs_and_remote_reconnect_actions() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         a.apply(Action::Tab(6));
         a.apply(Action::Run("plugin.logs"));
         assert!(
@@ -3535,7 +4130,7 @@ mod tests {
     #[test]
     fn console_refresh_message_updates_current_server_only() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         tx.send(Msg::Console {
             server: "survival".to_owned(),
             lines: Some(vec![ConsoleLine {
@@ -3599,7 +4194,7 @@ mod tests {
 
         let mut a = app();
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut a2 = App::with_channel(Box::new(SampleSource::new()), rx);
+        let mut a2 = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
         // 两条同优先级进行中任务：FIFO，队首先展示
         tx.send(Msg::Notice(
             Notice::progress("create:survival", "survival", "下载中…").with_bytes(10, Some(100)),

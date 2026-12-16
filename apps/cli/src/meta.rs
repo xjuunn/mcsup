@@ -29,6 +29,11 @@ pub(crate) fn about() -> &'static str {
     )
 }
 
+#[must_use]
+pub(crate) fn remote_refresh() -> &'static str {
+    t("刷新远端缓存", "refresh the remote cache")
+}
+
 // ---- 全局参数 ----
 
 #[must_use]

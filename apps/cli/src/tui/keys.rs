@@ -9,6 +9,9 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use crate::i18n::{BiText, bi};
+use crate::locale::Lang;
+
 /// 交互模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -187,7 +190,7 @@ pub(crate) enum Action {
     /// 服务命令（骨架阶段只提示接线中）
     Run(&'static str),
     /// 一次性提示
-    Hint(&'static str),
+    Hint(BiText),
 }
 
 /// 一条绑定：`mode` 下依次按 `keys` 触发 `action`
@@ -199,7 +202,7 @@ pub(crate) struct Binding {
     /// 语义动作
     pub(crate) action: Action,
     /// 说明（which-key / 帮助）
-    pub(crate) desc: &'static str,
+    pub(crate) desc: BiText,
 }
 
 macro_rules! bind {
@@ -218,449 +221,657 @@ macro_rules! bind {
 /// 顺序不影响匹配（`resolve` 按前缀扫描）；把常用的放前面便于阅读。
 pub(crate) static BINDINGS: &[Binding] = &[
     // ---- 全局 / Normal ----
-    bind!(Normal, [k('q')], Action::Quit, "退出"),
-    bind!(Normal, [ctrl('c')], Action::Quit, "强制退出"),
-    bind!(Normal, [k('?')], Action::ToggleHelp, "帮助"),
-    bind!(Normal, [k(':')], Action::EnterCommand, "命令模式"),
-    bind!(Normal, [k('/')], Action::EnterSearch, "搜索"),
-    bind!(Normal, [named(KeyCode::Esc)], Action::Back, "返回"),
-    bind!(Normal, [named(KeyCode::Tab)], Action::NextTab, "下一页签"),
+    bind!(Normal, [k('q')], Action::Quit, bi("退出", "quit")),
+    bind!(
+        Normal,
+        [ctrl('c')],
+        Action::Quit,
+        bi("强制退出", "force quit")
+    ),
+    bind!(Normal, [k('?')], Action::ToggleHelp, bi("帮助", "help")),
+    bind!(
+        Normal,
+        [k(':')],
+        Action::EnterCommand,
+        bi("命令模式", "command mode")
+    ),
+    bind!(Normal, [k('/')], Action::EnterSearch, bi("搜索", "search")),
+    bind!(
+        Normal,
+        [named(KeyCode::Esc)],
+        Action::Back,
+        bi("返回", "back")
+    ),
+    bind!(
+        Normal,
+        [named(KeyCode::Tab)],
+        Action::NextTab,
+        bi("下一页签", "next tab")
+    ),
     bind!(
         Normal,
         [named(KeyCode::BackTab)],
         Action::PrevTab,
-        "上一页签"
+        bi("上一页签", "previous tab")
     ),
-    bind!(Normal, [k(']')], Action::NextTab, "下一页签"),
-    bind!(Normal, [k('[')], Action::PrevTab, "上一页签"),
-    bind!(Normal, [k('1')], Action::Tab(1), "页签：服务器"),
-    bind!(Normal, [k('2')], Action::Tab(2), "页签：备份"),
-    bind!(Normal, [k('3')], Action::Tab(3), "页签：Mod"),
-    bind!(Normal, [k('4')], Action::Tab(4), "页签：Java"),
-    bind!(Normal, [k('5')], Action::Tab(5), "页签：远端"),
-    bind!(Normal, [k('6')], Action::Tab(6), "页签：插件"),
-    bind!(Normal, [k('7')], Action::Tab(7), "页签：配置"),
-    bind!(Normal, [k('8')], Action::Tab(8), "页签：帮助"),
-    bind!(Normal, [k('h')], Action::Pane(0), "聚焦列表"),
-    bind!(Normal, [k('l')], Action::OpenConsole, "聚焦控制台"),
+    bind!(
+        Normal,
+        [k(']')],
+        Action::NextTab,
+        bi("下一页签", "next tab")
+    ),
+    bind!(
+        Normal,
+        [k('[')],
+        Action::PrevTab,
+        bi("上一页签", "previous tab")
+    ),
+    bind!(
+        Normal,
+        [k('1')],
+        Action::Tab(1),
+        bi("页签：服务器", "tab: servers")
+    ),
+    bind!(
+        Normal,
+        [k('2')],
+        Action::Tab(2),
+        bi("页签：备份", "tab: backups")
+    ),
+    bind!(
+        Normal,
+        [k('3')],
+        Action::Tab(3),
+        bi("页签：Mod", "tab: mods")
+    ),
+    bind!(
+        Normal,
+        [k('4')],
+        Action::Tab(4),
+        bi("页签：Java", "tab: java")
+    ),
+    bind!(
+        Normal,
+        [k('5')],
+        Action::Tab(5),
+        bi("页签：远端", "tab: remotes")
+    ),
+    bind!(
+        Normal,
+        [k('6')],
+        Action::Tab(6),
+        bi("页签：插件", "tab: plugins")
+    ),
+    bind!(
+        Normal,
+        [k('7')],
+        Action::Tab(7),
+        bi("页签：配置", "tab: config")
+    ),
+    bind!(
+        Normal,
+        [k('8')],
+        Action::Tab(8),
+        bi("页签：帮助", "tab: help")
+    ),
+    bind!(
+        Normal,
+        [k('h')],
+        Action::Pane(0),
+        bi("聚焦列表", "focus list")
+    ),
+    bind!(
+        Normal,
+        [k('l')],
+        Action::OpenConsole,
+        bi("聚焦控制台", "focus console")
+    ),
     // 导航
-    bind!(Normal, [k('j')], Action::MoveDown, "下移"),
-    bind!(Normal, [k('k')], Action::MoveUp, "上移"),
-    bind!(Normal, [named(KeyCode::Down)], Action::MoveDown, "下移"),
-    bind!(Normal, [named(KeyCode::Up)], Action::MoveUp, "上移"),
-    bind!(Normal, [ctrl('d')], Action::HalfPageDown, "下半页"),
-    bind!(Normal, [ctrl('u')], Action::HalfPageUp, "上半页"),
-    bind!(Normal, [k('g'), k('g')], Action::MoveTop, "到顶"),
-    bind!(Normal, [k('G')], Action::MoveBottom, "到底"),
-    bind!(Normal, [named(KeyCode::Enter)], Action::Confirm, "打开"),
-    bind!(Normal, [k('o')], Action::OpenConsole, "打开控制台"),
-    bind!(Normal, [k('i')], Action::FocusInput, "聚焦输入"),
-    bind!(Normal, [k('v')], Action::EnterSelect, "多选"),
-    bind!(Normal, [k('y')], Action::YankName, "复制名称"),
-    bind!(Normal, [k('p')], Action::PasteName, "粘贴"),
+    bind!(Normal, [k('j')], Action::MoveDown, bi("下移", "move down")),
+    bind!(Normal, [k('k')], Action::MoveUp, bi("上移", "move up")),
+    bind!(
+        Normal,
+        [named(KeyCode::Down)],
+        Action::MoveDown,
+        bi("下移", "move down")
+    ),
+    bind!(
+        Normal,
+        [named(KeyCode::Up)],
+        Action::MoveUp,
+        bi("上移", "move up")
+    ),
+    bind!(
+        Normal,
+        [ctrl('d')],
+        Action::HalfPageDown,
+        bi("下半页", "half page down")
+    ),
+    bind!(
+        Normal,
+        [ctrl('u')],
+        Action::HalfPageUp,
+        bi("上半页", "half page up")
+    ),
+    bind!(
+        Normal,
+        [k('g'), k('g')],
+        Action::MoveTop,
+        bi("到顶", "go to top")
+    ),
+    bind!(
+        Normal,
+        [k('G')],
+        Action::MoveBottom,
+        bi("到底", "go to bottom")
+    ),
+    bind!(
+        Normal,
+        [named(KeyCode::Enter)],
+        Action::Confirm,
+        bi("打开", "open")
+    ),
+    bind!(
+        Normal,
+        [k('o')],
+        Action::OpenConsole,
+        bi("打开控制台", "open console")
+    ),
+    bind!(
+        Normal,
+        [k('i')],
+        Action::FocusInput,
+        bi("聚焦输入", "focus input")
+    ),
+    bind!(
+        Normal,
+        [k('v')],
+        Action::EnterSelect,
+        bi("多选", "multi-select")
+    ),
+    bind!(
+        Normal,
+        [k('y')],
+        Action::YankName,
+        bi("复制名称", "copy name")
+    ),
+    bind!(Normal, [k('p')], Action::PasteName, bi("粘贴", "paste")),
     // Select
-    bind!(Select, [k('j')], Action::MoveDown, "扩展下移"),
-    bind!(Select, [k('k')], Action::MoveUp, "扩展上移"),
-    bind!(Select, [k('x')], Action::SelectToggle, "切换选中"),
-    bind!(Select, [k('%')], Action::SelectAll, "全选"),
-    bind!(Select, [k(';')], Action::SelectCollapse, "收起"),
-    bind!(Select, [named(KeyCode::Esc)], Action::Back, "清空选择"),
+    bind!(
+        Select,
+        [k('j')],
+        Action::MoveDown,
+        bi("扩展下移", "extend down")
+    ),
+    bind!(
+        Select,
+        [k('k')],
+        Action::MoveUp,
+        bi("扩展上移", "extend up")
+    ),
+    bind!(
+        Select,
+        [k('x')],
+        Action::SelectToggle,
+        bi("切换选中", "toggle selection")
+    ),
+    bind!(
+        Select,
+        [k('%')],
+        Action::SelectAll,
+        bi("全选", "select all")
+    ),
+    bind!(
+        Select,
+        [k(';')],
+        Action::SelectCollapse,
+        bi("收起", "collapse")
+    ),
+    bind!(
+        Select,
+        [named(KeyCode::Esc)],
+        Action::Back,
+        bi("清空选择", "clear selection")
+    ),
     // ---- Space leader：高频动作平铺 ----
-    bind!(Normal, [SPACE, k('s')], Action::Run("server.start"), "启动"),
-    bind!(Normal, [SPACE, k('x')], Action::Run("server.stop"), "停止"),
+    bind!(
+        Normal,
+        [SPACE, k('s')],
+        Action::Run("server.start"),
+        bi("启动", "start")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('x')],
+        Action::Run("server.stop"),
+        bi("停止", "stop")
+    ),
     bind!(
         Normal,
         [SPACE, k('R')],
         Action::Run("server.restart"),
-        "重启"
+        bi("重启", "restart")
     ),
-    bind!(Normal, [SPACE, k('c')], Action::OpenConsole, "打开控制台"),
+    bind!(
+        Normal,
+        [SPACE, k('c')],
+        Action::OpenConsole,
+        bi("打开控制台", "open console")
+    ),
     bind!(
         Normal,
         [SPACE, k('l')],
         Action::Run("server.logs"),
-        "查看日志"
+        bi("查看日志", "view logs")
     ),
     bind!(
         Normal,
         [SPACE, k('b')],
         Action::Run("server.backup.create"),
-        "备份"
+        bi("备份", "backup")
     ),
     bind!(
         Normal,
         [SPACE, k('e')],
         Action::Run("server.props"),
-        "编辑属性"
+        bi("编辑属性", "edit properties")
     ),
-    bind!(Normal, [SPACE, k('S')], Action::ServerSettings, "服务设置"),
+    bind!(
+        Normal,
+        [SPACE, k('S')],
+        Action::ServerSettings,
+        bi("服务设置", "server settings")
+    ),
     bind!(
         Normal,
         [SPACE, k('N')],
         Action::Run("server.create"),
-        "新建服务器"
+        bi("新建服务器", "create server")
     ),
     bind!(
         Normal,
         [SPACE, k('d')],
         Action::Run("server.remove"),
-        "删除"
+        bi("删除", "remove")
     ),
-    bind!(Normal, [SPACE, k('f')], Action::EnterSearch, "过滤/查找"),
-    bind!(Normal, [SPACE, k('?')], Action::ToggleKeymap, "键位帮助"),
-    bind!(Normal, [SPACE, k('q')], Action::Quit, "退出"),
-    bind!(Normal, [SPACE, SPACE], Action::EnterCommand, "命令面板"),
+    bind!(
+        Normal,
+        [SPACE, k('f')],
+        Action::EnterSearch,
+        bi("过滤/查找", "filter / find")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('?')],
+        Action::ToggleKeymap,
+        bi("键位帮助", "keymap help")
+    ),
+    bind!(Normal, [SPACE, k('q')], Action::Quit, bi("退出", "quit")),
+    bind!(
+        Normal,
+        [SPACE, SPACE],
+        Action::EnterCommand,
+        bi("命令面板", "command palette")
+    ),
     // ---- Space 子菜单 ----
     // 备份
     bind!(
         Normal,
         [SPACE, k('B'), k('c')],
         Action::Run("server.backup.create"),
-        "备份：创建"
+        bi("备份：创建", "backups: create")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('l')],
         Action::Run("server.backup.list"),
-        "备份：列表"
+        bi("备份：列表", "backups: list")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('r')],
         Action::Run("server.backup.restore"),
-        "备份：恢复"
+        bi("备份：恢复", "backups: restore")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('d')],
         Action::Run("server.backup.delete"),
-        "备份：删除"
+        bi("备份：删除", "backups: delete")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('v')],
         Action::Run("server.backup.verify"),
-        "备份：校验"
+        bi("备份：校验", "backups: verify")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('p')],
         Action::Run("server.backup.prune"),
-        "备份：清理"
+        bi("备份：清理", "backups: prune")
     ),
     // Mod
     bind!(
         Normal,
         [SPACE, k('m'), k('l')],
         Action::Run("server.mod.list"),
-        "Mod：列表"
+        bi("Mod：列表", "mods: list")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('a')],
         Action::Run("server.mod.add"),
-        "Mod：添加"
+        bi("Mod：添加", "mods: add")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('r')],
         Action::Run("server.mod.remove"),
-        "Mod：移除"
+        bi("Mod：移除", "mods: remove")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('D')],
         Action::Run("server.mod.disable"),
-        "Mod：停用"
+        bi("Mod：停用", "mods: disable")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('u')],
         Action::Run("server.mod.update"),
-        "Mod：更新"
+        bi("Mod：更新", "mods: update")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('o')],
         Action::Run("server.mod.outdated"),
-        "Mod：过时"
+        bi("Mod：过时", "mods: outdated")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('f')],
         Action::Run("server.mod.fix"),
-        "Mod：修复"
+        bi("Mod：修复", "mods: fix")
     ),
     // Java
     bind!(
         Normal,
         [SPACE, k('j'), k('l')],
         Action::Run("java.list"),
-        "Java：列表"
+        bi("Java：列表", "java: list")
     ),
     bind!(
         Normal,
         [SPACE, k('j'), k('s')],
         Action::Run("java.scan"),
-        "Java：扫描"
+        bi("Java：扫描", "java: scan")
     ),
     bind!(
         Normal,
         [SPACE, k('j'), k('i')],
         Action::Run("java.install"),
-        "Java：安装"
+        bi("Java：安装", "java: install")
     ),
     bind!(
         Normal,
         [SPACE, k('j'), k('u')],
         Action::Run("java.uninstall"),
-        "Java：卸载"
+        bi("Java：卸载", "java: uninstall")
     ),
     // Remote
     bind!(
         Normal,
         [SPACE, k('r'), k('l')],
         Action::Run("remote.list"),
-        "远端：列表"
+        bi("远端：列表", "remotes: list")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('c')],
         Action::Run("remote.connect"),
-        "远端：连接"
+        bi("远端：连接", "remotes: connect")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('s')],
         Action::Run("remote.status"),
-        "远端：状态"
+        bi("远端：状态", "remotes: status")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('p')],
         Action::Run("remote.ping"),
-        "远端：ping"
+        bi("远端：ping", "remotes: ping")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('d')],
         Action::Run("remote.disconnect"),
-        "远端：断开"
+        bi("远端：断开", "remotes: disconnect")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('v')],
         Action::Run("remote.revoke"),
-        "远端：撤销"
+        bi("远端：撤销", "remotes: revoke")
     ),
     // Workspace
     bind!(
         Normal,
         [SPACE, k('w'), k('i')],
         Action::Run("workspace.init"),
-        "工作区：初始化"
+        bi("工作区：初始化", "workspaces: init")
     ),
     bind!(
         Normal,
         [SPACE, k('w'), k('l')],
         Action::Run("workspace.list"),
-        "工作区：列表"
+        bi("工作区：列表", "workspaces: list")
     ),
     bind!(
         Normal,
         [SPACE, k('w'), k('u')],
         Action::Run("workspace.use"),
-        "工作区：切换"
+        bi("工作区：切换", "workspaces: use")
     ),
     bind!(
         Normal,
         [SPACE, k('w'), k('r')],
         Action::Run("workspace.remove"),
-        "工作区：删除"
+        bi("工作区：删除", "workspaces: remove")
     ),
     bind!(
         Normal,
         [SPACE, k('w'), k('d')],
         Action::Run("workspace.doctor"),
-        "工作区：体检"
+        bi("工作区：体检", "workspaces: doctor")
     ),
     // Plugin（代表性子集，其余按同法扩展）
     bind!(
         Normal,
         [SPACE, k('P'), k('l')],
         Action::Run("plugin.list"),
-        "插件：列表"
+        bi("插件：列表", "plugins: list")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('i')],
         Action::Run("plugin.install"),
-        "插件：安装"
+        bi("插件：安装", "plugins: install")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('u')],
         Action::Run("plugin.update"),
-        "插件：更新"
+        bi("插件：更新", "plugins: update")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('k')],
         Action::Run("plugin.rollback"),
-        "插件：回滚"
+        bi("插件：回滚", "plugins: rollback")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('e')],
         Action::Run("plugin.enable"),
-        "插件：启用"
+        bi("插件：启用", "plugins: enable")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('D')],
         Action::Run("plugin.disable"),
-        "插件：停用"
+        bi("插件：停用", "plugins: disable")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('s')],
         Action::Run("plugin.start"),
-        "插件：启动"
+        bi("插件：启动", "plugins: start")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('x')],
         Action::Run("plugin.stop"),
-        "插件：停止"
+        bi("插件：停止", "plugins: stop")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('t')],
         Action::Run("plugin.status"),
-        "插件：状态"
+        bi("插件：状态", "plugins: status")
     ),
     // Goto（`g` 前缀同款，两段）
     bind!(
         Normal,
         [SPACE, k('g'), k('s')],
         Action::Pane(0),
-        "跳转：服务器"
+        bi("跳转：服务器", "goto: servers")
     ),
     bind!(
         Normal,
         [SPACE, k('g'), k('d')],
         Action::Pane(1),
-        "跳转：详情/控制台"
+        bi("跳转：详情/控制台", "goto: detail/console")
     ),
     bind!(
         Normal,
         [SPACE, k('g'), k('b')],
         Action::Run("server.backup.list"),
-        "跳转：备份"
+        bi("跳转：备份", "goto: backups")
     ),
     bind!(
         Normal,
         [SPACE, k('g'), k('j')],
         Action::Run("java.list"),
-        "跳转：Java"
+        bi("跳转：Java", "goto: java")
     ),
     bind!(
         Normal,
         [SPACE, k('g'), k('p')],
         Action::Run("plugin.list"),
-        "跳转：插件"
+        bi("跳转：插件", "goto: plugins")
     ),
     bind!(
         Normal,
         [SPACE, k('g'), k('r')],
         Action::Run("remote.list"),
-        "跳转：远端"
+        bi("跳转：远端", "goto: remotes")
     ),
     // View
     bind!(
         Normal,
         [SPACE, k('v'), k('t')],
         Action::CycleTheme,
-        "视图：切换主题"
+        bi("视图：切换主题", "view: cycle theme")
     ),
     bind!(
         Normal,
         [SPACE, k('v'), k('s')],
         Action::CycleSort,
-        "视图：切换排序"
+        bi("视图：切换排序", "view: cycle sort")
     ),
     bind!(
         Normal,
         [SPACE, k('v'), k('c')],
-        Action::Hint("列开关：功能接线中"),
-        "视图：列"
+        Action::Hint(bi("列开关：功能接线中", "column toggle: not wired yet")),
+        bi("视图：列", "view: columns")
     ),
     bind!(
         Normal,
         [SPACE, k('v'), k('z')],
-        Action::Hint("最大化面板：功能接线中"),
-        "视图：最大化"
+        Action::Hint(bi(
+            "最大化面板：功能接线中",
+            "maximize panel: not wired yet"
+        )),
+        bi("视图：最大化", "view: maximize")
     ),
     // Config
     bind!(
         Normal,
         [SPACE, k('C'), k('s')],
         Action::Run("config.show"),
-        "配置：查看"
+        bi("配置：查看", "config: show")
     ),
     bind!(
         Normal,
         [SPACE, k('C'), k('e')],
         Action::Run("config.set"),
-        "配置：设置"
+        bi("配置：设置", "config: set")
     ),
     bind!(
         Normal,
         [SPACE, k('C'), k('u')],
         Action::Run("config.unset"),
-        "配置：重置"
+        bi("配置：重置", "config: unset")
     ),
     bind!(
         Normal,
         [SPACE, k('C'), k('E')],
         Action::Run("config.edit"),
-        "配置：编辑"
+        bi("配置：编辑", "config: edit")
     ),
     // 跳转前缀 `g`
-    bind!(Normal, [k('g'), k('s')], Action::Pane(0), "跳转：服务器"),
+    bind!(
+        Normal,
+        [k('g'), k('s')],
+        Action::Pane(0),
+        bi("跳转：服务器", "goto: servers")
+    ),
     bind!(
         Normal,
         [k('g'), k('b')],
         Action::Run("server.backup.list"),
-        "跳转：备份"
+        bi("跳转：备份", "goto: backups")
     ),
     bind!(
         Normal,
         [k('g'), k('j')],
         Action::Run("java.list"),
-        "跳转：Java"
+        bi("跳转：Java", "goto: java")
     ),
     bind!(
         Normal,
         [k('g'), k('r')],
         Action::Run("remote.list"),
-        "跳转：远端"
+        bi("跳转：远端", "goto: remotes")
     ),
 ];
 
 /// 子菜单前缀 → 组名（供 which-key 标注，leaf 绑定只给具体动作说明）
-static MENUS: &[(Mode, &[Chord], &str)] = &[
-    (Mode::Normal, &[SPACE], "Space"),
-    (Mode::Normal, &[SPACE, k('B')], "备份"),
-    (Mode::Normal, &[SPACE, k('m')], "Mod"),
-    (Mode::Normal, &[SPACE, k('j')], "Java"),
-    (Mode::Normal, &[SPACE, k('r')], "远端"),
-    (Mode::Normal, &[SPACE, k('w')], "工作区"),
-    (Mode::Normal, &[SPACE, k('P')], "插件"),
-    (Mode::Normal, &[SPACE, k('g')], "跳转"),
-    (Mode::Normal, &[SPACE, k('v')], "视图"),
-    (Mode::Normal, &[SPACE, k('C')], "配置"),
-    (Mode::Normal, &[k('g')], "跳转"),
+static MENUS: &[(Mode, &[Chord], BiText)] = &[
+    (Mode::Normal, &[SPACE], bi("Space", "Space")),
+    (Mode::Normal, &[SPACE, k('B')], bi("备份", "backup")),
+    (Mode::Normal, &[SPACE, k('m')], bi("Mod", "Mod")),
+    (Mode::Normal, &[SPACE, k('j')], bi("Java", "Java")),
+    (Mode::Normal, &[SPACE, k('r')], bi("远端", "remotes")),
+    (Mode::Normal, &[SPACE, k('w')], bi("工作区", "workspaces")),
+    (Mode::Normal, &[SPACE, k('P')], bi("插件", "plugins")),
+    (Mode::Normal, &[SPACE, k('g')], bi("跳转", "goto")),
+    (Mode::Normal, &[SPACE, k('v')], bi("视图", "view")),
+    (Mode::Normal, &[SPACE, k('C')], bi("配置", "config")),
+    (Mode::Normal, &[k('g')], bi("跳转", "goto")),
 ];
 
 /// 解析结果
@@ -698,7 +909,11 @@ pub(crate) fn resolve(mode: Mode, prefix: &[Chord], chord: Chord) -> Resolve {
 }
 
 /// 某个前缀下的可续键与说明（which-key）
-pub(crate) fn continuations(mode: Mode, prefix: &[Chord]) -> Vec<(Chord, &'static str)> {
+pub(crate) fn continuations(
+    mode: Mode,
+    prefix: &[Chord],
+    lang: Lang,
+) -> Vec<(Chord, &'static str)> {
     let mut out: Vec<(Chord, &'static str)> = Vec::new();
     for b in BINDINGS.iter().filter(|b| b.mode == mode) {
         if b.keys.len() <= prefix.len() || b.keys[..prefix.len()] != *prefix {
@@ -710,18 +925,18 @@ pub(crate) fn continuations(mode: Mode, prefix: &[Chord]) -> Vec<(Chord, &'stati
         }
         let mut child: Vec<Chord> = prefix.to_vec();
         child.push(next);
-        let label = menu_label(mode, &child).unwrap_or(b.desc);
+        let label = menu_label(mode, &child, lang).unwrap_or_else(|| b.desc.get(lang));
         out.push((next, label));
     }
     out
 }
 
 /// 某前缀若是子菜单，返回组名
-fn menu_label(mode: Mode, prefix: &[Chord]) -> Option<&'static str> {
+fn menu_label(mode: Mode, prefix: &[Chord], lang: Lang) -> Option<&'static str> {
     MENUS
         .iter()
         .find(|(m, keys, _)| *m == mode && *keys == prefix)
-        .map(|(_, _, label)| *label)
+        .map(|(_, _, label)| label.get(lang))
 }
 
 /// 全部绑定（供帮助页按模式列出）
@@ -774,10 +989,12 @@ mod tests {
 
     #[test]
     fn which_key_lists_continuations() {
-        let items = continuations(Mode::Normal, &[SPACE]);
+        let items = continuations(Mode::Normal, &[SPACE], Lang::Zh);
         assert!(items.iter().any(|(k, d)| *k == c('s') && *d == "启动"));
         assert!(items.iter().any(|(k, d)| *k == c('m') && *d == "Mod"));
         assert!(items.iter().any(|(k, d)| *k == c('B') && *d == "备份"));
+        let en = continuations(Mode::Normal, &[SPACE], Lang::En);
+        assert!(en.iter().any(|(k, d)| *k == c('s') && *d == "start"));
     }
 
     #[test]
