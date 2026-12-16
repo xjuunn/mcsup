@@ -34,9 +34,13 @@ pub struct RoutingSupervisor {
     remotes: HashMap<RemoteName, RemoteSupervisor>,
     /// 组合服务器仓库：id → 来源的唯一真相源
     servers: Arc<dyn port::ServerRepository>,
-    /// id → 来源缓存：CLI 一个进程只跑一条命令，来源在进程内不会变；
-    /// 缓存避免每个操作都重新向所有远端拉一次列表（N+1）
-    origins: std::sync::OnceLock<Arc<HashMap<ServerId, Origin>>>,
+    /// id → 来源缓存
+    ///
+    /// 不能像单命令 CLI 那样只用 `OnceLock` 永久缓存：TUI 是**长驻进程**，
+    /// 运行期间会新建 / 删除服务器，来源集合会变。缓存只在命中时复用；查不到
+    /// 某个 id 时按需重读一次组合仓库（见 [`Self::origin_map_refresh`]），
+    /// 避免每个正常操作都全量拉一次远端列表（N+1）。
+    origins: std::sync::Mutex<Option<Arc<HashMap<ServerId, Origin>>>>,
 }
 
 impl std::fmt::Debug for RoutingSupervisor {
@@ -63,15 +67,40 @@ impl RoutingSupervisor {
             local,
             remotes,
             servers,
-            origins: std::sync::OnceLock::new(),
+            origins: std::sync::Mutex::new(None),
         }
     }
 
-    /// 取（必要时构建）id → 来源的缓存
+    /// 取当前缓存（若尚未构建则构建一次）
     fn origin_map(&self) -> Result<Arc<HashMap<ServerId, Origin>>, SupervisorError> {
-        if let Some(map) = self.origins.get() {
+        let mut guard = self
+            .origins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(map) = guard.as_ref() {
             return Ok(Arc::clone(map));
         }
+        let map = self.load_origins()?;
+        *guard = Some(Arc::clone(&map));
+        Ok(map)
+    }
+
+    /// 强制重读组合仓库并刷新缓存，返回最新映射
+    ///
+    /// 长驻进程（TUI）在新建 / 删除服务器后来源集合会变；缓存未命中时调用这里
+    /// 重新拉一次，保证新登记的服务器能被解析、被删除的不再命中旧来源。
+    fn origin_map_refresh(&self) -> Result<Arc<HashMap<ServerId, Origin>>, SupervisorError> {
+        let mut guard = self
+            .origins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = self.load_origins()?;
+        *guard = Some(Arc::clone(&map));
+        Ok(map)
+    }
+
+    /// 从组合仓库重新构建 id → 来源映射（不加锁，供持锁方调用）
+    fn load_origins(&self) -> Result<Arc<HashMap<ServerId, Origin>>, SupervisorError> {
         let sourced = self
             .servers
             .list_sourced()
@@ -80,17 +109,18 @@ impl RoutingSupervisor {
             .into_iter()
             .map(|entry| (entry.value.id, entry.origin))
             .collect();
-        let map = Arc::new(map);
-        // 并发首用时可能有人先 set 了；以先到的为准，结果相同
-        let _ = self.origins.set(Arc::clone(&map));
-        Ok(map)
+        Ok(Arc::new(map))
     }
 
     /// 按 id 解析目标：`Err` 表示该 id 不属于任何已接入一侧
     fn resolve(&self, id: &ServerId) -> Result<&dyn SupervisorPort, SupervisorError> {
-        let origin = self.origin_map()?.get(id).cloned().ok_or_else(|| {
-            SupervisorError::Unreachable(format!("no such server: {}", id.as_str()))
-        })?;
+        // 先查缓存；未命中可能只是本进程启动后新登记的服务器，刷新一次再查。
+        let origin = match self.origin_map()?.get(id).cloned() {
+            Some(origin) => origin,
+            None => self.origin_map_refresh()?.get(id).cloned().ok_or_else(|| {
+                SupervisorError::Unreachable(format!("no such server: {}", id.as_str()))
+            })?,
+        };
         match origin {
             Origin::Local => Ok(self.local.as_ref()),
             Origin::Remote(name) => self
@@ -128,7 +158,9 @@ impl SupervisorPort for RoutingSupervisor {
         &self,
         servers: &[ServerRef<'_>],
     ) -> Vec<Result<Option<SupervisorStatus>, SupervisorError>> {
-        // 先查一次来源（进程内缓存），把请求按目标分桶；每桶一次调用，远端仍是单次批量 RPC
+        // 先按缓存把请求映射到来源；未命中的 id 可能只是本进程启动后新登记的，
+        // 汇总后刷新一次组合仓库再重试，仍未命中的才按「不存在」上报。
+        // 每桶一次调用，远端仍是单次批量 RPC。
         let origins = match self.origin_map() {
             Ok(origins) => origins,
             Err(err) => {
@@ -139,6 +171,23 @@ impl SupervisorPort for RoutingSupervisor {
                     .collect();
             }
         };
+        let resolved: Vec<Option<Origin>> = servers
+            .iter()
+            .map(|server| origins.get(server.id).cloned())
+            .collect();
+        // 有未知 id 时刷新一次，再补齐解析结果（已解析的保持原值，避免不必要变化）
+        let resolved = if resolved.iter().any(Option::is_none) {
+            match self.origin_map_refresh() {
+                Ok(fresh) => resolved
+                    .into_iter()
+                    .zip(servers.iter())
+                    .map(|(known, server)| known.or_else(|| fresh.get(server.id).cloned()))
+                    .collect(),
+                Err(_) => resolved,
+            }
+        } else {
+            resolved
+        };
 
         // 桶键即来源：本地 / 某台远端
         let mut buckets: Vec<(Origin, Vec<usize>)> = Vec::new();
@@ -146,8 +195,7 @@ impl SupervisorPort for RoutingSupervisor {
         let mut out: Vec<Option<Result<Option<SupervisorStatus>, SupervisorError>>> =
             (0..servers.len()).map(|_| None).collect();
         for (index, server) in servers.iter().enumerate() {
-            let origin = origins.get(server.id).cloned();
-            match origin {
+            match resolved[index].clone() {
                 Some(origin) => {
                     // 同目标的并入同一桶
                     if let Some((_, indexes)) =
