@@ -263,6 +263,8 @@ impl Notice {
 
 /// 进度条平滑系数：每帧把显示比例向目标逼近该比例（约数帧内收敛）
 const PROGRESS_EASE: f64 = 0.35;
+/// 脉冲条相位推进节拍（约 20 帧/秒，与 spinner 帧解耦）
+const PULSE_TICK: Duration = Duration::from_millis(50);
 
 /// 看板内的一条（带过期时间）
 #[derive(Debug, Clone)]
@@ -306,10 +308,14 @@ fn ratio_of(notice: &Notice) -> Option<f64> {
 pub(crate) struct NoticeBoard {
     /// 按进入顺序保存；展示者由优先级决定，见 [`Self::active`]
     entries: VecDeque<Entry>,
-    /// spinner 动画帧序号
+    /// spinner 动画帧序号（按 `config.tick` 推进）
     frame: u64,
-    /// 上次推进动画的时刻（节流，避免过度重绘）
+    /// 上次推进 spinner 帧的时刻
     last_tick: Option<Instant>,
+    /// 脉冲条相位（按更快的固定节拍推进，让不定长动画更流畅）
+    pulse: u64,
+    /// 上次推进脉冲相位的时刻
+    last_pulse: Option<Instant>,
     /// 外观与节奏配置
     config: NoticeConfig,
 }
@@ -417,7 +423,7 @@ impl NoticeBoard {
             .retain(|entry| entry.deadline.is_none_or(|deadline| now < deadline));
     }
 
-    /// 每帧推进：动画帧 + 进度平滑 + 过期清理
+    /// 每帧推进：spinner 帧 + 脉冲相位 + 进度平滑 + 过期清理
     pub(crate) fn advance(&mut self, now: Instant) {
         if self
             .last_tick
@@ -425,6 +431,16 @@ impl NoticeBoard {
         {
             self.frame = self.frame.wrapping_add(1);
             self.last_tick = Some(now);
+        }
+        // 脉冲条用更快的固定节拍（50ms，约 20 帧/秒），不跟随 spinner 的节拍，
+        // 让不定长加载动画更流畅；按实际经过时间补步，避免掉帧。
+        let elapsed = self
+            .last_pulse
+            .map_or(PULSE_TICK, |last| now.duration_since(last));
+        let steps = u64::try_from(elapsed.as_millis() / PULSE_TICK.as_millis()).unwrap_or(0);
+        if steps > 0 {
+            self.pulse = self.pulse.wrapping_add(steps);
+            self.last_pulse = Some(now);
         }
         self.expire(now);
         // 定长进度每帧按指数逼近目标比例：大跳变（如 10% → 20%）会过渡成
@@ -463,9 +479,9 @@ impl NoticeBoard {
         self.active_entry().and_then(|entry| entry.shown)
     }
 
-    /// 动画相位（每帧自增，驱动脉冲条等动画；与 spinner 字形无关）
+    /// 动画相位（脉冲条用；每 50ms 自增，与 spinner 帧解耦）
     pub(crate) fn phase(&self) -> u64 {
-        self.frame
+        self.pulse
     }
 
     /// 排队角标数：除当前展示者外，仍在进行的任务数量
