@@ -276,6 +276,8 @@ pub(crate) struct App {
     pub(crate) console_scroll: crate::tui::widgets::ScrollState,
     /// 控制台日志后台刷新是否在途
     console_loading: bool,
+    /// 当前已加载控制台的服务器名（用于避免重复连接远程服务器）
+    console_server: Option<String>,
     /// 上次控制台日志轮询时刻
     last_console_poll: std::time::Instant,
     /// 上次服务器状态刷新时刻
@@ -352,13 +354,20 @@ impl App {
     /// 带后台消息通道构造（真实运行用）
     pub(crate) fn with_channel(source: Box<dyn DataSource>, rx: Receiver<Msg>, lang: Lang) -> Self {
         let view = source.workspace();
-        let console = view
+        // 启动时只加载本地服务器的控制台；远程服务器要等用户进入控制台面板
+        // （回车 / 聚焦右侧控制台）才连接，避免打开 TUI 就触发远端认证。
+        let local_current = view
             .current()
-            .map(|s| source.console(&s.name))
+            .filter(|s| s.origin == "local")
+            .map(|s| s.name.clone());
+        let console = local_current
+            .as_deref()
+            .map(|name| source.console(name))
             .unwrap_or_default();
         let mut app = Self {
             view,
             console,
+            console_server: local_current,
             pane: Pane::List,
             tab: Tab::Servers,
             tab_rows: Vec::new(),
@@ -447,9 +456,41 @@ impl App {
         }
     }
 
+    /// 当前选中服务器是否允许拉取控制台
+    ///
+    /// 本地服务器保持原行为（选中即读取）；远程服务器只有在用户进入控制台
+    /// 面板（回车 / 聚焦右侧控制台）时才连接，避免仅移动选中项就触发远端
+    /// 认证（SSH 密码提示）。
+    fn console_allowed(&self, origin: &str) -> bool {
+        origin == "local" || self.pane == Pane::Console
+    }
+
+    /// 进入控制台面板：远程服务器在此时才按需连接并加载控制台
+    ///
+    /// 已为同一台远程服务器加载过则不重复连接（保留现有内容与滚动位置）。
+    fn focus_console(&mut self) {
+        let entering = self.pane != Pane::Console;
+        self.pane = Pane::Console;
+        if !entering {
+            return;
+        }
+        let Some((origin, name)) = self
+            .view
+            .current()
+            .map(|s| (s.origin.clone(), s.name.clone()))
+        else {
+            return;
+        };
+        if origin == "local" || self.console_server.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        self.reload_console();
+    }
+
     /// 按需异步拉取当前服务器的控制台日志
     ///
     /// 本地日志走增量读取（便宜，快刷）；远端只有一次性尾读（稍慢，降频）。
+    /// 远程服务器在未聚焦控制台时不轮询，避免选中即触发远端连接。
     fn maybe_poll_console(&mut self) {
         if self.tab != Tab::Servers || self.console_loading {
             return;
@@ -457,6 +498,9 @@ impl App {
         let Some(server) = self.view.current() else {
             return;
         };
+        if !self.console_allowed(&server.origin) {
+            return;
+        }
         let name = server.name.clone();
         self.console_loading = true;
         self.source.request_console(Some(&name));
@@ -1907,7 +1951,13 @@ impl App {
                     self.set_tab(tab);
                 }
             }
-            Action::Pane(n) => self.pane = if n == 0 { Pane::List } else { Pane::Console },
+            Action::Pane(n) => {
+                if n == 0 {
+                    self.pane = Pane::List;
+                } else {
+                    self.focus_console();
+                }
+            }
             Action::MoveUp => self.on_move(-1, false),
             Action::MoveDown => self.on_move(1, false),
             Action::HalfPageUp => self.on_move(-10, false),
@@ -1916,7 +1966,7 @@ impl App {
             Action::MoveBottom => self.on_move(0, false),
             Action::Confirm => self.on_confirm(),
             Action::OpenConsole | Action::FocusInput => {
-                self.pane = Pane::Console;
+                self.focus_console();
                 self.mode = Mode::Insert;
             }
             Action::SelectToggle => self.toggle_selection(),
@@ -2015,7 +2065,7 @@ impl App {
     fn on_confirm(&mut self) {
         match self.pane {
             Pane::List => {
-                self.pane = Pane::Console;
+                self.focus_console();
                 self.mode = Mode::Insert;
             }
             Pane::Console => self.mode = Mode::Insert,
@@ -3080,16 +3130,29 @@ impl App {
     }
 
     /// 刷新控制台历史（切换服务器 / 接真实数据时调用）
+    ///
+    /// 远程服务器在控制台未聚焦时只清空旧内容、不连接；聚焦后由
+    /// [`Self::focus_console`] 触发加载。
     pub(crate) fn reload_console(&mut self) {
         self.console_scroll.go_bottom();
         self.console_loading = false;
         // 让数据源丢弃旧服务器的增量读取器，下次拉取重新定位
         self.source.reset_console_watch();
-        self.console = self
+        let allowed = self
             .view
             .current()
-            .map(|s| self.source.console(&s.name))
-            .unwrap_or_default();
+            .is_some_and(|s| self.console_allowed(&s.origin));
+        if allowed {
+            self.console_server = self.view.current().map(|s| s.name.clone());
+            self.console = self
+                .view
+                .current()
+                .map(|s| self.source.console(&s.name))
+                .unwrap_or_default();
+        } else {
+            self.console_server = None;
+            self.console.clear();
+        }
     }
 
     /// 执行 TUI 本地命令
@@ -4823,5 +4886,171 @@ mod tests {
         assert_eq!(polls.load(Ordering::SeqCst), 1, "到点应发起一次轮询");
         a.tick();
         assert_eq!(polls.load(Ordering::SeqCst), 1, "间隔未到不应重复轮询");
+    }
+
+    fn console_spy_view() -> WorkspaceView {
+        use crate::tui::model::ServerView;
+        use crate::tui::theme::StatusKind;
+        let srv = |name: &str, origin: &str| ServerView {
+            name: name.to_owned(),
+            status: StatusKind::Stopped,
+            version: "1.21.1".to_owned(),
+            variant: "vanilla".to_owned(),
+            uptime: String::new(),
+            memory: "—".to_owned(),
+            players: "—".to_owned(),
+            origin: origin.to_owned(),
+        };
+        WorkspaceView {
+            name: "main".to_owned(),
+            servers: vec![srv("local1", "local"), srv("remote1", "prod-box")],
+            selected: 0,
+        }
+    }
+
+    type CallLog = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    struct ConsoleSpy {
+        view: WorkspaceView,
+        console_calls: CallLog,
+        poll_calls: CallLog,
+    }
+
+    impl DataSource for ConsoleSpy {
+        fn workspace(&self) -> WorkspaceView {
+            self.view.clone()
+        }
+        fn console(&self, server: &str) -> Vec<ConsoleLine> {
+            self.console_calls
+                .lock()
+                .expect("lock")
+                .push(server.to_owned());
+            vec![ConsoleLine {
+                time: String::new(),
+                level: LogLevel::Info,
+                text: format!("lines for {server}"),
+            }]
+        }
+        fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+            Vec::new()
+        }
+        fn request_console(&self, server: Option<&str>) {
+            if let Some(server) = server {
+                self.poll_calls
+                    .lock()
+                    .expect("lock")
+                    .push(server.to_owned());
+            }
+        }
+    }
+
+    fn console_spy(selected: usize) -> (ConsoleSpy, CallLog, CallLog) {
+        let console_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let poll_calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut view = console_spy_view();
+        view.selected = selected;
+        let spy = ConsoleSpy {
+            view,
+            console_calls: std::sync::Arc::clone(&console_calls),
+            poll_calls: std::sync::Arc::clone(&poll_calls),
+        };
+        (spy, console_calls, poll_calls)
+    }
+
+    /// 选中远程服务器不连接；回车进入控制台后才加载
+    #[test]
+    fn remote_console_connects_only_when_focused() {
+        let (spy, console_calls, poll_calls) = console_spy(0);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(spy), rx, Lang::Zh);
+        // 初始选中的是本地服务器：照常加载
+        assert_eq!(
+            *console_calls.lock().expect("lock"),
+            vec!["local1".to_owned()]
+        );
+        assert!(a.console.iter().any(|l| l.text.contains("local1")));
+
+        // 仅移动到远程服务器：不拉取、不轮询，清掉旧服务器内容
+        a.apply(Action::MoveDown);
+        assert_eq!(a.view.current().expect("current").name, "remote1");
+        assert_eq!(
+            *console_calls.lock().expect("lock"),
+            vec!["local1".to_owned()],
+            "选中远程服务器不应拉取控制台"
+        );
+        assert!(a.console.is_empty(), "选中远程服务器时应清空旧控制台内容");
+
+        // 轮询到点也不应连接远程
+        a.last_console_poll = std::time::Instant::now()
+            .checked_sub(CONSOLE_POLL_REMOTE + std::time::Duration::from_millis(1))
+            .expect("instant subtraction");
+        a.tick();
+        assert!(
+            poll_calls.lock().expect("lock").is_empty(),
+            "未聚焦控制台时不应轮询远程服务器"
+        );
+
+        // 回车进入控制台：此时才连接并加载
+        a.apply(Action::Confirm);
+        assert_eq!(a.pane, Pane::Console);
+        assert_eq!(
+            *console_calls.lock().expect("lock"),
+            vec!["local1".to_owned(), "remote1".to_owned()]
+        );
+        assert!(a.console.iter().any(|l| l.text.contains("remote1")));
+
+        // 返回列表再回车同一台远程：已加载过，不重复连接
+        a.apply(Action::Back); // 退出输入模式
+        a.apply(Action::Back); // 回到列表
+        assert_eq!(a.pane, Pane::List);
+        a.apply(Action::Confirm);
+        assert_eq!(
+            *console_calls.lock().expect("lock"),
+            vec!["local1".to_owned(), "remote1".to_owned()],
+            "同一台远程服务器不重复连接"
+        );
+    }
+
+    /// 聚焦控制台动作（l / o / 打开控制台）同样触发远程连接
+    #[test]
+    fn open_console_action_loads_remote() {
+        let (spy, console_calls, _poll_calls) = console_spy(0);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(spy), rx, Lang::Zh);
+        a.apply(Action::MoveDown);
+        a.apply(Action::OpenConsole);
+        assert_eq!(a.pane, Pane::Console);
+        assert_eq!(
+            *console_calls.lock().expect("lock"),
+            vec!["local1".to_owned(), "remote1".to_owned()]
+        );
+        assert!(a.console.iter().any(|l| l.text.contains("remote1")));
+    }
+
+    /// 本地服务器保持原行为：选中即加载、定时轮询照常
+    #[test]
+    fn local_console_keeps_loading_on_selection_and_poll() {
+        // 初始选中远程服务器：启动时不连接
+        let (spy, console_calls, poll_calls) = console_spy(1);
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(spy), rx, Lang::Zh);
+        assert!(console_calls.lock().expect("lock").is_empty());
+        assert!(a.console.is_empty());
+
+        // 选中本地服务器：照常加载
+        a.apply(Action::MoveUp);
+        assert_eq!(a.view.current().expect("current").name, "local1");
+        assert_eq!(
+            *console_calls.lock().expect("lock"),
+            vec!["local1".to_owned()]
+        );
+        assert!(a.console.iter().any(|l| l.text.contains("local1")));
+
+        // 本地轮询照常触发
+        a.last_console_poll = std::time::Instant::now()
+            .checked_sub(CONSOLE_POLL_LOCAL + std::time::Duration::from_millis(1))
+            .expect("instant subtraction");
+        a.tick();
+        assert_eq!(*poll_calls.lock().expect("lock"), vec!["local1".to_owned()]);
     }
 }
