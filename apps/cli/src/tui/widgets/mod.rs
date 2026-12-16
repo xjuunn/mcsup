@@ -139,13 +139,34 @@ pub(crate) fn status_bar(
     };
     frame.render_widget(Paragraph::new(Line::from(spans)), pad);
     if let Some(msg) = toast {
+        // 提示优先、且不得残留被遮挡的快捷键色块：为提示划出独立矩形，
+        // 先 Clear 并用状态栏底色铺满，再画文字。否则右对齐文字会压在快捷键
+        // 的高亮色块上——文字是提示、背景仍是色块，像花屏。
+        let text = truncate(msg, pad.width.saturating_sub(1) as usize);
+        let tw = u16::try_from(dw(&text)).unwrap_or(pad.width).min(pad.width);
+        // 右侧留 1 列内边距；宽度不足时退化为整条 pad
+        let tw = tw.saturating_add(1).min(pad.width);
+        let rect = Rect {
+            x: pad.right().saturating_sub(tw),
+            y: pad.y,
+            width: tw,
+            height: pad.height,
+        };
+        frame.render_widget(Clear, rect);
+        frame.render_widget(
+            Block::default().style(Style::default().bg(theme.footer_bg)),
+            rect,
+        );
         frame.render_widget(
             Paragraph::new(Span::styled(
-                msg.to_owned(),
-                Style::default().fg(theme.accent_alt),
+                text,
+                Style::default()
+                    .fg(theme.accent_alt)
+                    .bg(theme.footer_bg)
+                    .add_modifier(Modifier::BOLD),
             ))
             .alignment(Alignment::Right),
-            pad,
+            rect,
         );
     }
 }
@@ -857,6 +878,10 @@ pub(crate) fn notice_panel(
     }
     let rect = place(area, width, height, cfg.corner);
     frame.render_widget(Clear, rect);
+    // 先用面板底色铺满整块矩形：窄屏时面板会压在内容 / 状态栏之上，
+    // 只画边框与文字的话，未被文字覆盖的 cell 会透出下方的旧内容（如快捷键
+    // 色块），出现「文字是提示、背景是别的东西」的残影。铺底即彻底遮挡。
+    frame.render_widget(Block::default().style(Style::default().bg(theme.bg)), rect);
 
     let para = Paragraph::new(lines);
     if cfg.border {
