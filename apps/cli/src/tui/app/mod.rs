@@ -15,7 +15,7 @@ use super::edit::LineEdit;
 use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
-use super::msg::{Msg, PluginVerb};
+use super::msg::{Msg, PluginVerb, StatusUpdate};
 use super::notice::{Level, Notice, NoticeBoard};
 use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
@@ -27,12 +27,12 @@ const MOD_FIX_BY_LOG: crate::i18n::BiText = crate::i18n::bi("按启动日志归�
 
 /// 状态栏临时提示的存活时长：到点由 [`App::expire_toast`] 自动清空
 const TOAST_TTL: std::time::Duration = std::time::Duration::from_secs(3);
-/// 服务器状态刷新节拍（tick 数）：约每 0.5s 刷新一次实时状态
-const STATUS_REFRESH_TICKS: u32 = 4;
-/// 本地控制台日志刷新节拍（增量读便宜，快刷）
-const CONSOLE_TICKS_LOCAL: u32 = 2;
-/// 远端控制台日志刷新节拍（一次性尾读，降频）
-const CONSOLE_TICKS_REMOTE: u32 = 8;
+/// 服务器状态刷新间隔（按墙钟时间，不随事件频率变化）
+const STATUS_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+/// 本地控制台日志刷新间隔（增量读便宜，快刷）
+const CONSOLE_POLL_LOCAL: std::time::Duration = std::time::Duration::from_millis(250);
+/// 远端控制台日志刷新间隔（一次性尾读，降频）
+const CONSOLE_POLL_REMOTE: std::time::Duration = std::time::Duration::from_secs(1);
 /// 控制台保留的最大行数（超出从头部丢弃，避免无限增长）
 const MAX_CONSOLE_LINES: usize = 4000;
 
@@ -276,10 +276,12 @@ pub(crate) struct App {
     pub(crate) console_scroll: crate::tui::widgets::ScrollState,
     /// 控制台日志后台刷新是否在途
     console_loading: bool,
-    /// 控制台刷新节拍计数
-    console_tick: u32,
-    /// 服务器状态刷新节拍计数
-    status_tick: u32,
+    /// 上次控制台日志轮询时刻
+    last_console_poll: std::time::Instant,
+    /// 上次服务器状态刷新时刻
+    last_status_refresh: std::time::Instant,
+    /// 服务器状态刷新是否在途
+    status_loading: bool,
     /// 已请求启动、等待真正进入 Running 的服务器（名字 → 是否已见过 Starting）
     ///
     /// 启动返回 Ok 只代表进程已拉起（尚未就绪）。成功提示要等状态刷新看到
@@ -366,8 +368,9 @@ impl App {
             selection: BTreeSet::new(),
             console_scroll: crate::tui::widgets::ScrollState::new(),
             console_loading: false,
-            console_tick: 0,
-            status_tick: 0,
+            last_console_poll: std::time::Instant::now(),
+            last_status_refresh: std::time::Instant::now(),
+            status_loading: false,
             pending_start: std::collections::BTreeMap::new(),
             input: LineEdit::new(),
             command_line: LineEdit::new(),
@@ -398,22 +401,50 @@ impl App {
         app
     }
 
-    /// 排空后台消息（每帧调用）
+    /// 排空后台消息并按墙钟节拍触发后台刷新（每帧调用）
+    ///
+    /// 刷新节拍按 `Instant` 计时而不是按循环次数：快速滚轮会一帧内处理多个
+    /// 事件，按次数计数会把定时刷新放大成每几个事件一次，卡住界面。
     pub(crate) fn tick(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             self.apply_msg(msg);
         }
-        self.console_tick = self.console_tick.wrapping_add(1);
-        self.status_tick = self.status_tick.wrapping_add(1);
-        // 推进角落看板动画 + 清理过期提示（不接触终端，纯状态迁移）
         let now = std::time::Instant::now();
+        // 推进角落看板动画 + 清理过期提示（不接触终端，纯状态迁移）
         self.notice.advance(now);
         self.expire_toast(now);
         // 周期刷新服务器实时状态：长驻界面不能只在动作后刷新，否则状态会停在旧值
-        if self.status_tick.is_multiple_of(STATUS_REFRESH_TICKS) {
+        if now.duration_since(self.last_status_refresh) >= STATUS_REFRESH_INTERVAL {
+            self.last_status_refresh = now;
+            self.request_status_refresh();
+        }
+        if now.duration_since(self.last_console_poll) >= self.console_poll_interval() {
+            self.last_console_poll = now;
+            self.maybe_poll_console();
+        }
+    }
+
+    /// 当前服务器的控制台轮询间隔
+    fn console_poll_interval(&self) -> std::time::Duration {
+        match self.view.current() {
+            Some(server) if server.origin == "local" => CONSOLE_POLL_LOCAL,
+            _ => CONSOLE_POLL_REMOTE,
+        }
+    }
+
+    /// 请求后台刷新服务器实时状态
+    ///
+    /// 真实数据源异步采集并经 [`Msg::Statuses`] 回填，不阻塞界面；测试数据源
+    /// 不支持异步时回退到同步刷新。
+    fn request_status_refresh(&mut self) {
+        if self.status_loading || self.view.servers.is_empty() {
+            return;
+        }
+        if self.source.request_statuses() {
+            self.status_loading = true;
+        } else {
             self.refresh_statuses();
         }
-        self.maybe_poll_console();
     }
 
     /// 按需异步拉取当前服务器的控制台日志
@@ -426,20 +457,12 @@ impl App {
         let Some(server) = self.view.current() else {
             return;
         };
-        let interval = if server.origin == "local" {
-            CONSOLE_TICKS_LOCAL
-        } else {
-            CONSOLE_TICKS_REMOTE
-        };
-        if !self.console_tick.is_multiple_of(interval) {
-            return;
-        }
         let name = server.name.clone();
         self.console_loading = true;
         self.source.request_console(Some(&name));
     }
 
-    /// 刷新服务器实时状态，并按「启动等待」检测迁移、发成功 / 失败提示
+    /// 同步刷新服务器实时状态（测试数据源 / 不支持异步时的回退）
     ///
     /// 启动返回 `Ok` 只代表进程已拉起；真正就绪要看状态到 `Running`。这里把
     /// 状态刷新与启动结果绑定：到 Running 才报成功，中途崩溃 / 退出报失败。
@@ -447,13 +470,38 @@ impl App {
         if self.view.servers.is_empty() {
             return;
         }
-        let before: std::collections::BTreeMap<String, StatusKind> = self
-            .view
+        let before = self.status_snapshot();
+        self.source.refresh_statuses(&mut self.view);
+        self.resolve_pending_start(&before);
+    }
+
+    /// 应用后台回填的实时状态
+    fn apply_statuses(&mut self, updates: Vec<StatusUpdate>) {
+        self.status_loading = false;
+        if self.view.servers.is_empty() {
+            return;
+        }
+        let before = self.status_snapshot();
+        for update in updates {
+            if let Some(srv) = self.view.servers.iter_mut().find(|s| s.name == update.name) {
+                srv.status = update.status;
+                srv.uptime = update.uptime;
+            }
+        }
+        self.resolve_pending_start(&before);
+    }
+
+    /// 记录刷新前的状态快照（用于判断启动迁移）
+    fn status_snapshot(&self) -> std::collections::BTreeMap<String, StatusKind> {
+        self.view
             .servers
             .iter()
             .map(|s| (s.name.clone(), s.status))
-            .collect();
-        self.source.refresh_statuses(&mut self.view);
+            .collect()
+    }
+
+    /// 按刷新后的状态推进「启动等待」并发出成功 / 失败提示
+    fn resolve_pending_start(&mut self, before: &std::collections::BTreeMap<String, StatusKind>) {
         if self.pending_start.is_empty() {
             return;
         }
@@ -559,6 +607,7 @@ impl App {
             }
             Msg::Console { server, lines } => self.on_console(&server, lines),
             Msg::ConsoleAppend { server, lines } => self.on_console_append(&server, lines),
+            Msg::Statuses(updates) => self.apply_statuses(updates),
             Msg::Info { title, body, error } => match error {
                 Some(err) => self.set_toast(err),
                 None => self.open_info(title, body),
@@ -902,7 +951,7 @@ impl App {
                             text: format!("› {command}"),
                         });
                         self.console_scroll.go_bottom();
-                        self.console_tick = 7;
+                        self.maybe_poll_console();
                         self.set_toast(msg);
                     }
                     Err(err) => self.set_toast(err),
@@ -4644,5 +4693,135 @@ mod tests {
         a.handle_chord(chord(KeyCode::Left));
         a.handle_chord(chord(KeyCode::Char('X')));
         assert_eq!(a.command_line.text(), "abXc");
+    }
+
+    /// 后台状态回填：更新视图、清除在途标记，并推进「启动等待」
+    #[test]
+    fn status_message_applies_updates_and_resolves_pending_start() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
+        a.pending_start.insert("survival".to_owned(), false);
+        a.status_loading = true;
+        tx.send(Msg::Statuses(vec![StatusUpdate {
+            name: "survival".to_owned(),
+            status: StatusKind::Running,
+            uptime: "1m".to_owned(),
+        }]))
+        .unwrap();
+        a.tick();
+        assert!(!a.status_loading, "回填后应清除刷新中标记");
+        let srv = a
+            .view
+            .servers
+            .iter()
+            .find(|s| s.name == "survival")
+            .expect("survival");
+        assert_eq!(srv.status, StatusKind::Running);
+        assert_eq!(srv.uptime, "1m");
+        assert!(a.pending_start.is_empty(), "到 Running 后清空启动等待");
+        assert!(
+            a.toast
+                .as_deref()
+                .unwrap_or_default()
+                .contains("已启动 survival")
+        );
+    }
+
+    /// 状态刷新按墙钟节拍触发，且支持异步时走后台请求而非同步阻塞
+    #[test]
+    fn tick_prefers_async_status_refresh() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct AsyncSource {
+            requested: Arc<AtomicUsize>,
+            synced: Arc<AtomicUsize>,
+        }
+        impl DataSource for AsyncSource {
+            fn workspace(&self) -> WorkspaceView {
+                WorkspaceView::sample()
+            }
+            fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+                Vec::new()
+            }
+            fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+                Vec::new()
+            }
+            fn refresh_statuses(&self, _view: &mut WorkspaceView) {
+                self.synced.fetch_add(1, Ordering::SeqCst);
+            }
+            fn request_statuses(&self) -> bool {
+                self.requested.fetch_add(1, Ordering::SeqCst);
+                true
+            }
+        }
+
+        let requested = Arc::new(AtomicUsize::new(0));
+        let synced = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(
+            Box::new(AsyncSource {
+                requested: Arc::clone(&requested),
+                synced: Arc::clone(&synced),
+            }),
+            rx,
+            Lang::Zh,
+        );
+        // 把上次刷新时刻拨到间隔之前，确保本次 tick 触发刷新
+        a.last_status_refresh = std::time::Instant::now()
+            .checked_sub(STATUS_REFRESH_INTERVAL + std::time::Duration::from_millis(1))
+            .expect("instant subtraction");
+        a.tick();
+        assert_eq!(requested.load(Ordering::SeqCst), 1);
+        assert_eq!(synced.load(Ordering::SeqCst), 0, "异步源不应走同步刷新");
+        assert!(a.status_loading, "发起后台刷新后应在途");
+        // 在途期间再次 tick 不重复发起
+        a.tick();
+        assert_eq!(requested.load(Ordering::SeqCst), 1);
+        tx.send(Msg::Statuses(Vec::new())).unwrap();
+        a.tick();
+        assert!(!a.status_loading, "回填后结束在途状态");
+    }
+
+    /// 控制台轮询按墙钟节流：快速 tick（如滚轮事件触发）不放大请求频率
+    #[test]
+    fn console_poll_is_time_throttled() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountSource {
+            polls: Arc<AtomicUsize>,
+        }
+        impl DataSource for CountSource {
+            fn workspace(&self) -> WorkspaceView {
+                WorkspaceView::sample()
+            }
+            fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+                Vec::new()
+            }
+            fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+                Vec::new()
+            }
+            fn request_console(&self, _server: Option<&str>) {
+                self.polls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let polls = Arc::new(AtomicUsize::new(0));
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(
+            Box::new(CountSource {
+                polls: Arc::clone(&polls),
+            }),
+            rx,
+            Lang::Zh,
+        );
+        a.last_console_poll = std::time::Instant::now()
+            .checked_sub(CONSOLE_POLL_LOCAL + std::time::Duration::from_millis(1))
+            .expect("instant subtraction");
+        a.tick();
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "到点应发起一次轮询");
+        a.tick();
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "间隔未到不应重复轮询");
     }
 }

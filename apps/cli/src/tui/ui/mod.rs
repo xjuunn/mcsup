@@ -22,16 +22,22 @@ use crate::tui::tab::Tab;
 use crate::tui::theme::Theme;
 use crate::tui::widgets;
 
-/// 底部状态栏里的全局快捷键提示
-fn footer_hints(lang: Lang) -> Vec<(&'static str, &'static str)> {
-    const HINTS: &[(&str, crate::i18n::BiText)] = &[
+/// 底部状态栏里的全局快捷键提示（定长数组，避免每帧堆分配）
+fn footer_hints(lang: Lang) -> [(&'static str, &'static str); 5] {
+    const HINTS: [(&str, crate::i18n::BiText); 5] = [
         ("Space", crate::i18n::bi("菜单", "menu")),
         ("1-8", crate::i18n::bi("页签", "tabs")),
         (":", crate::i18n::bi("命令", "command")),
         ("?", crate::i18n::bi("帮助", "help")),
         ("q", crate::i18n::bi("退出", "quit")),
     ];
-    HINTS.iter().map(|(k, d)| (*k, d.get(lang))).collect()
+    [
+        (HINTS[0].0, HINTS[0].1.get(lang)),
+        (HINTS[1].0, HINTS[1].1.get(lang)),
+        (HINTS[2].0, HINTS[2].1.get(lang)),
+        (HINTS[3].0, HINTS[3].1.get(lang)),
+        (HINTS[4].0, HINTS[4].1.get(lang)),
+    ]
 }
 
 /// 帮助页 / 浮层里的键位概览

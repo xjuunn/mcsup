@@ -25,6 +25,10 @@ use crate::locale::Lang;
 /// 每帧轮询按键的间隔：决定界面刷新粒度（后续接实时数据时也按它做轻量刷新）
 const TICK: std::time::Duration = std::time::Duration::from_millis(120);
 
+/// 一帧内最多处理的事件数：快速滚轮会连发大量事件，先批量消费再重绘一次，
+/// 避免「一个事件一次全屏重绘」造成的积压；上限防止持续输入饿死重绘。
+const MAX_EVENTS_PER_FRAME: usize = 64;
+
 /// 运行 TUI，直到用户退出
 ///
 /// `inline` 为真时用内联视口（占用当前终端高度，退出后保留滚动历史）；否则用
@@ -96,27 +100,37 @@ fn event_loop(
     lang: Lang,
 ) -> anyhow::Result<()> {
     let mut app = App::with_channel(source, rx, lang);
+    terminal.draw(|frame| ui::draw(frame, &app))?;
 
     loop {
-        app.tick();
-        terminal.draw(|frame| ui::draw(frame, &app))?;
         if app.should_quit {
             break;
         }
         // 轮询：有按键 / 鼠标事件就折算成动作；超时则下一帧重画。
         if event::poll(TICK)? {
-            match event::read()? {
-                // 只处理按下，Windows 会产生 Release 事件
-                Event::Key(key) if key.kind != event::KeyEventKind::Release => {
-                    app.handle_chord(Chord::from_event(key));
+            // 批量消费已到达的事件：快速滚轮一次会来一串，逐事件重绘会积压；
+            // 消费完这一批再 tick + 重绘一次，界面跟手且不丢事件。
+            let mut processed = 0usize;
+            loop {
+                match event::read()? {
+                    // 只处理按下，Windows 会产生 Release 事件
+                    Event::Key(key) if key.kind != event::KeyEventKind::Release => {
+                        app.handle_chord(Chord::from_event(key));
+                    }
+                    // 鼠标（滚轮等）交给 App：滚轮滚动只影响 TUI 内部滚动区，
+                    // 不会让终端滚动缓冲区（见 setup 的鼠标捕获）。
+                    Event::Mouse(mouse) => app.handle_mouse(mouse),
+                    // Resize / 其他事件忽略，下一帧自动重排
+                    _ => {}
                 }
-                // 鼠标（滚轮等）交给 App：滚轮滚动只影响 TUI 内部滚动区，
-                // 不会让终端滚动缓冲区（见 setup 的鼠标捕获）。
-                Event::Mouse(mouse) => app.handle_mouse(mouse),
-                // Resize / 其他事件忽略，下一帧自动重排
-                _ => {}
+                processed += 1;
+                if processed >= MAX_EVENTS_PER_FRAME || !event::poll(std::time::Duration::ZERO)? {
+                    break;
+                }
             }
         }
+        app.tick();
+        terminal.draw(|frame| ui::draw(frame, &app))?;
     }
     Ok(())
 }

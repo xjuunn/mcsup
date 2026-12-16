@@ -130,6 +130,16 @@ pub(crate) trait DataSource {
     /// `view.servers[*].status/uptime`，让界面不依赖「只有动作后才刷新」。
     fn refresh_statuses(&self, _view: &mut WorkspaceView) {}
 
+    /// 异步刷新服务器实时状态：后台采集完成后经 [`Msg::Statuses`] 回填
+    ///
+    /// 返回 `true` 表示已发起后台任务，调用方等待消息；默认 `false` 表示
+    /// 数据源不支持异步刷新，调用方回退到同步的 [`Self::refresh_statuses`]。
+    ///
+    /// [`Msg::Statuses`]: super::msg::Msg::Statuses
+    fn request_statuses(&self) -> bool {
+        false
+    }
+
     /// 分析某服务器的 mod 问题（异步：结果经消息回填）
     fn mod_fix_plan(&self, _server: &str, _from_log: bool) {}
     /// 执行上次分析出的 mod 修复计划（异步：结果经消息回填）
