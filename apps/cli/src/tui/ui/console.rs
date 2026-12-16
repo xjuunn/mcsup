@@ -20,7 +20,7 @@ pub(crate) fn render(
     theme: Theme,
     title: &str,
     lines: &[ConsoleLine],
-    scroll_from_bottom: usize,
+    scroll: &crate::tui::widgets::ScrollState,
     input: &str,
     input_active: bool,
     focused: bool,
@@ -39,7 +39,7 @@ pub(crate) fn render(
     let log_area = chunks[0];
     let input_area = chunks[1];
 
-    render_logs(frame, log_area, theme, lines, scroll_from_bottom);
+    render_logs(frame, log_area, theme, lines, scroll);
     render_input(frame, input_area, theme, input, input_active);
 }
 
@@ -48,14 +48,13 @@ fn render_logs(
     area: Rect,
     theme: Theme,
     lines: &[ConsoleLine],
-    scroll_from_bottom: usize,
+    scroll: &crate::tui::widgets::ScrollState,
 ) {
     let height = area.height as usize;
     let total = lines.len();
-    // 可视窗口：从末尾往前推 scroll_from_bottom，窗口高 height
-    let end = total.saturating_sub(scroll_from_bottom);
-    let start = end.saturating_sub(height);
-    let window = &lines[start.min(total)..end.min(total)];
+    // 复用统一滚动组件换算可视窗口：贴底跟随最新，向上滚动查看更早的行
+    let (start, end) = crate::tui::widgets::scroll_window(total, height, scroll);
+    let window = &lines[start..end];
 
     let rendered: Vec<Line<'_>> = window
         .iter()
