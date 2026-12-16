@@ -6,6 +6,7 @@
 use super::model::{ChoiceItem, ConsoleLine, RowItem};
 use super::notice::{Level, Notice};
 use super::tab::Tab;
+use super::theme::StatusKind;
 
 /// 插件安装 / 更新的动作（界面按语言渲染）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,8 +17,21 @@ pub(crate) enum PluginVerb {
     Update,
 }
 
+/// 后台状态刷新回填的一台服务器
+#[derive(Debug, Clone)]
+pub(crate) struct StatusUpdate {
+    /// 服务器名（与视图中的 `ServerView::name` 一致）
+    pub(crate) name: String,
+    /// 实时运行状态
+    pub(crate) status: StatusKind,
+    /// 运行时长文案
+    pub(crate) uptime: String,
+}
+
 /// 一条后台消息
 pub(crate) enum Msg {
+    /// 后台采集的服务器实时状态（非阻塞刷新结果）
+    Statuses(Vec<StatusUpdate>),
     /// 角落看板更新：后台任务 / 任意页面把一条通知快照发来，主循环交给
     /// [`NoticeBoard`] 接管。同一 `key` 的多条消息按到达顺序覆盖。
     ///

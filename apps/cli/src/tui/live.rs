@@ -40,7 +40,7 @@ use tokio::runtime::Handle;
 use super::data::{DataSource, StartResult};
 use super::form::Field;
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, ServerView, WorkspaceView};
-use super::msg::{Msg, PluginVerb};
+use super::msg::{Msg, PluginVerb, StatusUpdate};
 use super::notice::{Level, Notice};
 use super::tab::Tab;
 use super::theme::StatusKind;
@@ -240,24 +240,7 @@ impl DataSource for LiveSource {
             .current_workspace()
             .map_or_else(|_| "main".to_owned(), |w| w.name.as_str().to_owned());
         let sourced = self.mc.registry.list_sourced().unwrap_or_default();
-        // 本地实时探测；远端状态读本地缓存，避免打开 TUI 时为远端建连/读钥匙串
-        let local_names: std::collections::HashSet<String> = sourced
-            .iter()
-            .filter(|item| item.origin.is_local())
-            .map(|item| item.value.meta.name.as_str().to_owned())
-            .collect();
-        let local_statuses = self.mc.lifecycle.statuses_for(&local_names).ok();
-        let mut remote_statuses: std::collections::HashMap<
-            String,
-            Option<mcsup::port::SupervisorStatus>,
-        > = std::collections::HashMap::new();
-        for item in &sourced {
-            if let mcsup::port::Origin::Remote(name) = &item.origin {
-                for (bare, status) in crate::remote_cache::cache_for(name).decoded_statuses() {
-                    remote_statuses.entry(bare).or_insert(status);
-                }
-            }
-        }
+        let statuses = live_statuses(&self.mc);
         let servers = sourced
             .into_iter()
             .map(|sourced| {
@@ -271,24 +254,10 @@ impl DataSource for LiveSource {
                 } else {
                     origin.qualify(&bare)
                 };
-                let live = if origin.is_local() {
-                    local_statuses
-                        .as_ref()
-                        .and_then(|m| m.get(&bare))
-                        .and_then(|r| r.as_ref().ok())
-                        .and_then(|o| o.as_ref())
-                } else {
-                    remote_statuses
-                        .get(&bare)
-                        .and_then(|status| status.as_ref())
-                };
-                let (status, uptime) = match live {
-                    Some(st) => (
-                        map_status(st.status),
-                        st.uptime.map(fmt_dur).unwrap_or_default(),
-                    ),
-                    None => (StatusKind::Stopped, String::new()),
-                };
+                let (status, uptime) = statuses
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or((StatusKind::Stopped, String::new()));
                 ServerView {
                     name: key,
                     status,
@@ -325,15 +294,33 @@ impl DataSource for LiveSource {
     }
 
     fn refresh_statuses(&self, view: &mut WorkspaceView) {
-        // 复用 workspace() 的实时状态采集，只把 status/uptime 回填到现有行，
-        // 不重建列表——保留用户的排序、选中与行位置。
-        let fresh = self.workspace();
+        // 只把 status/uptime 回填到现有行，不重建列表——保留用户的排序、选中与行位置。
+        let statuses = live_statuses(&self.mc);
         for srv in &mut view.servers {
-            if let Some(updated) = fresh.servers.iter().find(|s| s.name == srv.name) {
-                srv.status = updated.status;
-                srv.uptime.clone_from(&updated.uptime);
+            if let Some((status, uptime)) = statuses.get(&srv.name) {
+                srv.status = *status;
+                srv.uptime.clone_from(uptime);
             }
         }
+    }
+
+    fn request_statuses(&self) -> bool {
+        // 采集状态要读注册表、探测本地进程、读远端缓存，全部放到后台线程，
+        // 避免阻塞 TUI 事件循环（快速滚动时尤其明显）。
+        let mc = Arc::clone(&self.mc);
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let updates = live_statuses(&mc)
+                .into_iter()
+                .map(|(name, (status, uptime))| StatusUpdate {
+                    name,
+                    status,
+                    uptime,
+                })
+                .collect();
+            let _ = tx.send(Msg::Statuses(updates));
+        });
+        true
     }
 
     fn request_console(&self, server: Option<&str>) {
@@ -2854,6 +2841,58 @@ fn to_console_line(line: String) -> ConsoleLine {
         level: LogLevel::parse(&line),
         text: line,
     }
+}
+
+/// 采集各服务器的实时状态（键与 `ServerView::name` 一致）
+///
+/// 本地实时探测；远端状态读本地缓存，避免打开 TUI 时为远端建连/读钥匙串。
+fn live_statuses(mc: &Mcsup) -> std::collections::HashMap<String, (StatusKind, String)> {
+    let sourced = mc.registry.list_sourced().unwrap_or_default();
+    let local_names: std::collections::HashSet<String> = sourced
+        .iter()
+        .filter(|item| item.origin.is_local())
+        .map(|item| item.value.meta.name.as_str().to_owned())
+        .collect();
+    let local_statuses = mc.lifecycle.statuses_for(&local_names).ok();
+    let mut remote_statuses: std::collections::HashMap<
+        String,
+        Option<mcsup::port::SupervisorStatus>,
+    > = std::collections::HashMap::new();
+    for item in &sourced {
+        if let mcsup::port::Origin::Remote(name) = &item.origin {
+            for (bare, status) in crate::remote_cache::cache_for(name).decoded_statuses() {
+                remote_statuses.entry(bare).or_insert(status);
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::with_capacity(sourced.len());
+    for item in &sourced {
+        let origin = &item.origin;
+        let bare = item.value.meta.name.as_str();
+        let key = if origin.is_local() {
+            bare.to_owned()
+        } else {
+            origin.qualify(bare)
+        };
+        let live = if origin.is_local() {
+            local_statuses
+                .as_ref()
+                .and_then(|m| m.get(bare))
+                .and_then(|r| r.as_ref().ok())
+                .and_then(|o| o.as_ref())
+        } else {
+            remote_statuses.get(bare).and_then(|status| status.as_ref())
+        };
+        let (status, uptime) = match live {
+            Some(st) => (
+                map_status(st.status),
+                st.uptime.map(fmt_dur).unwrap_or_default(),
+            ),
+            None => (StatusKind::Stopped, String::new()),
+        };
+        out.insert(key, (status, uptime));
+    }
+    out
 }
 
 fn map_status(status: ServerStatus) -> StatusKind {

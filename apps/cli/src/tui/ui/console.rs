@@ -68,10 +68,15 @@ fn render_logs(
                 LogLevel::Info => theme.fg,
                 LogLevel::Other => theme.dim,
             };
-            Line::from(vec![
-                Span::styled(format!("{} ", l.time), Style::default().fg(theme.faint)),
-                Span::styled(l.text.clone(), Style::default().fg(color)),
-            ])
+            // 直接借用日志文本，避免每帧为可见行复制字符串
+            if l.time.is_empty() {
+                Line::from(Span::styled(l.text.as_str(), Style::default().fg(color)))
+            } else {
+                Line::from(vec![
+                    Span::styled(format!("{} ", l.time), Style::default().fg(theme.faint)),
+                    Span::styled(l.text.as_str(), Style::default().fg(color)),
+                ])
+            }
         })
         .collect();
 
