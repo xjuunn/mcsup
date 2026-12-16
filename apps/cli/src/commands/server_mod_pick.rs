@@ -22,7 +22,7 @@ use crate::locale::Lang;
 use crate::output::Printer;
 use crate::progress::TaskSpinner;
 use crate::prompts::{
-    Backable, EnterMode, NEXT_PAGE, PREV_PAGE, ScopeHint, ScopedChoice, Single,
+    Backable, EnterMode, ScopeHint, ScopedChoice, Single, next_page, prev_page,
     select_filter_backable, with_pagers,
 };
 use anyhow::Result;
@@ -216,7 +216,11 @@ async fn browse_results(
         .iter()
         .map(|hit| {
             if hit.client_only {
-                format!("{} · {}（上游标注仅客户端）", hit.title, hit.id)
+                pick(
+                    lang,
+                    format!("{} · {}（上游标注仅客户端）", hit.title, hit.id),
+                    format!("{} · {} (upstream marks it client-only)", hit.title, hit.id),
+                )
             } else {
                 format!("{} · {}", hit.title, hit.id)
             }
@@ -234,6 +238,7 @@ async fn browse_results(
         search.offset,
         search.total,
         page,
+        lang,
     );
 
     // 0 条也要进入选择器：空列表 + Esc 返回上一级，而不是让整个命令退出
@@ -256,14 +261,24 @@ async fn browse_results(
     )? {
         Backable::Back => Ok(Browse::Back),
         Backable::Search(keyword) => Ok(Browse::Search(keyword)),
-        Backable::Picked(picked) if picked == NEXT_PAGE => Ok(Browse::Page(page.saturating_add(1))),
-        Backable::Picked(picked) if picked == PREV_PAGE => Ok(Browse::Page(page.saturating_sub(1))),
+        Backable::Picked(picked) if picked == next_page(lang) => {
+            Ok(Browse::Page(page.saturating_add(1)))
+        }
+        Backable::Picked(picked) if picked == prev_page(lang) => {
+            Ok(Browse::Page(page.saturating_sub(1)))
+        }
         Backable::Picked(picked) => labels
             .iter()
             .position(|label| *label == picked)
             .and_then(|index| hits.into_iter().nth(index))
             .map(|project| Browse::Pick(Box::new(project)))
-            .ok_or_else(|| anyhow::anyhow!("invalid choice: {picked}")),
+            .ok_or_else(|| {
+                anyhow::anyhow!(pick(
+                    lang,
+                    format!("无效选择: {picked}"),
+                    format!("invalid choice: {picked}"),
+                ))
+            }),
     }
 }
 
@@ -427,7 +442,7 @@ fn pick_version(
     let shown: Vec<&ContentCandidate> = candidates.iter().take(VERSION_SHOW_LIMIT).collect();
     let choices: Vec<ScopedChoice> = shown
         .iter()
-        .map(|candidate| ScopedChoice::new(version_label(candidate), false))
+        .map(|candidate| ScopedChoice::new(version_label(lang, candidate), false))
         .collect();
     let label = pick(
         lang,
@@ -446,60 +461,93 @@ fn pick_version(
     )? {
         Backable::Back => Ok(None),
         // 版本候选就是全部可选值，不存在「按关键词去远端搜」这一步
-        Backable::Search(_) => Err(anyhow::anyhow!("version pick does not take a keyword")),
+        Backable::Search(_) => Err(anyhow::anyhow!(pick(
+            lang,
+            "版本选择不接受搜索关键词",
+            "version pick does not take a keyword",
+        ))),
         Backable::Picked(picked) => shown
             .into_iter()
-            .find(|candidate| version_label(candidate) == picked)
+            .find(|candidate| version_label(lang, candidate) == picked)
             .cloned()
             .map(Some)
-            .ok_or_else(|| anyhow::anyhow!("invalid choice: {picked}")),
+            .ok_or_else(|| {
+                anyhow::anyhow!(pick(
+                    lang,
+                    format!("无效选择: {picked}"),
+                    format!("invalid choice: {picked}"),
+                ))
+            }),
     }
 }
 
 /// 版本列表里的一行展示
-fn version_label(candidate: &ContentCandidate) -> String {
+fn version_label(lang: Lang, candidate: &ContentCandidate) -> String {
     format!(
         "{} · {} · MC {} · {}",
         candidate.version_number,
         candidate.channel,
-        join_versions(&candidate.game_versions),
+        join_versions(lang, &candidate.game_versions),
         candidate.loaders.join(",")
     )
 }
 
 /// 版本号列表压缩展示：超过 6 个用「等 N 个」收尾
-fn join_versions(versions: &[String]) -> String {
+fn join_versions(lang: Lang, versions: &[String]) -> String {
     const SHOW: usize = 6;
     if versions.len() <= SHOW {
         return versions.join(", ");
     }
-    format!("{} 等 {} 个", versions[..SHOW].join(", "), versions.len())
+    pick(
+        lang,
+        format!("{} 等 {} 个", versions[..SHOW].join(", "), versions.len()),
+        format!(
+            "{} and {} more",
+            versions[..SHOW].join(", "),
+            versions.len()
+        ),
+    )
 }
 
 /// 详情字段：标签 + 值，顺序即展示顺序
 ///
 /// 可选字段（slug / 作者）缺省时不占行。
-fn detail_rows(project: &ContentProject) -> Vec<(&'static str, String)> {
-    let mut rows = vec![("标题", project.title.clone()), ("ID", project.id.clone())];
+fn detail_rows(lang: Lang, project: &ContentProject) -> Vec<(&'static str, String)> {
+    let mut rows = vec![
+        (text(lang, "标题", "title"), project.title.clone()),
+        ("ID", project.id.clone()),
+    ];
     if let Some(slug) = project.slug.as_deref() {
         rows.push(("slug", slug.to_owned()));
     }
     if let Some(author) = project.author.as_deref() {
-        rows.push(("作者", author.to_owned()));
+        rows.push((text(lang, "作者", "author"), author.to_owned()));
     }
     let mut kinds: Vec<&str> = project.kinds().iter().map(|kind| kind.as_str()).collect();
     kinds.dedup();
-    rows.push(("类别", kinds.join(", ")));
-    rows.push(("加载器", project.loaders.join(", ")));
-    rows.push(("游戏版本", join_versions(&project.game_versions)));
-    rows.push(("下载量", project.downloads.to_string()));
-    rows.push(("简介", project.description.clone()));
+    rows.push((text(lang, "类别", "kinds"), kinds.join(", ")));
+    rows.push((text(lang, "加载器", "loaders"), project.loaders.join(", ")));
+    rows.push((
+        text(lang, "游戏版本", "game versions"),
+        join_versions(lang, &project.game_versions),
+    ));
+    rows.push((
+        text(lang, "下载量", "downloads"),
+        project.downloads.to_string(),
+    ));
+    rows.push((
+        text(lang, "简介", "description"),
+        project.description.clone(),
+    ));
     rows
 }
 
 /// 展示项目详情（人类模式；JSON 模式下向导不会启动）
 fn print_detail(project: &ContentProject, printer: Printer) {
-    printer.print_section(&crate::output::render_fields(&detail_rows(project)));
+    printer.print_section(&crate::output::render_fields(&detail_rows(
+        printer.lang(),
+        project,
+    )));
 }
 
 #[cfg(test)]
@@ -538,7 +586,7 @@ mod tests {
             date_published: "2026-01-01T00:00:00Z".to_owned(),
             score: 100,
         };
-        let label = version_label(&candidate);
+        let label = version_label(Lang::Zh, &candidate);
         assert!(label.contains("1.2.3"), "{label}");
         assert!(label.contains("fabric"), "{label}");
         assert!(label.contains("1.21.1"), "{label}");
@@ -586,7 +634,7 @@ mod tests {
             icon_url: None,
             client_only: false,
         };
-        let labels: Vec<&str> = detail_rows(&project)
+        let labels: Vec<&str> = detail_rows(Lang::Zh, &project)
             .iter()
             .map(|(label, _)| *label)
             .collect();

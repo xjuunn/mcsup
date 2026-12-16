@@ -10,6 +10,8 @@ use crate::commands::plugin_bindings::{BoundPlugins, StartGate, spawn_watch};
 use crate::commands::plugin_host;
 use crate::config;
 use crate::diagnostic::AppDiagnostic;
+use crate::i18n::pick;
+use crate::locale::Lang;
 use crate::output::{OutputFormat, Printer, compact_table};
 use crate::progress::TaskSpinner;
 use anyhow::{Context, Result, anyhow};
@@ -91,11 +93,7 @@ pub(crate) fn run(action: PluginAction, printer: Printer) -> Result<()> {
 }
 
 /// 隐藏入口：运行宿主直到收到 `shutdown`
-pub(crate) fn run_host(
-    data_dir: Option<PathBuf>,
-    idle_timeout: u64,
-    lang: crate::locale::Lang,
-) -> Result<()> {
+pub(crate) fn run_host(data_dir: Option<PathBuf>, idle_timeout: u64, lang: Lang) -> Result<()> {
     let data_dir = data_dir.unwrap_or_else(config::platform_data_dir);
     let mcsup = Arc::new(bootstrap::open_mcsup().context("装配插件宿主")?);
     let host = mcsup
@@ -135,23 +133,23 @@ fn open_bound() -> Result<(PluginService, BoundPlugins)> {
     Ok((mcsup.plugins.clone(), BoundPlugins::new(&mcsup)))
 }
 
-fn parse_id(raw: &str, lang: crate::locale::Lang) -> Result<PluginId> {
+fn parse_id(raw: &str, lang: Lang) -> Result<PluginId> {
     PluginId::parse(raw).map_err(|err| {
         // 单行、随 `--lang` 切换：不留「中文 + 英文」两行说同一件事。领域
         // 错误只用来区分「格式不符」与「保留名」，文案由这里按语言给。
         AppDiagnostic::usage(
-            crate::i18n::pick(
+            pick(
                 lang,
                 format!("插件 id 非法: {raw}"),
                 format!("invalid plugin id: {raw}"),
             ),
             Some(match err.reason {
-                mcsup::domain::plugin::IdReject::Format => crate::i18n::pick(
+                mcsup::domain::plugin::IdReject::Format => pick(
                     lang,
                     "id 只允许小写字母、数字与连字符，首字符必须是字母，长度 2..=64",
                     "ids match ^[a-z][a-z0-9-]{1,63}$: lowercase letters, digits and dashes only",
                 ),
-                mcsup::domain::plugin::IdReject::Reserved => crate::i18n::pick(
+                mcsup::domain::plugin::IdReject::Reserved => pick(
                     lang,
                     format!("{raw} 是平台保留名（mcsup / core / mod）"),
                     format!("{raw} is reserved by the platform (mcsup / core / mod)"),
@@ -162,16 +160,16 @@ fn parse_id(raw: &str, lang: crate::locale::Lang) -> Result<PluginId> {
     })
 }
 
-fn parse_capability(raw: &str, lang: crate::locale::Lang) -> Result<Capability> {
+fn parse_capability(raw: &str, lang: Lang) -> Result<Capability> {
     Capability::parse(raw).map_err(|_| {
         let available = Capability::ALL.map(Capability::as_str).join(" / ");
         AppDiagnostic::usage(
-            crate::i18n::pick(
+            pick(
                 lang,
                 format!("能力名非法: {raw}"),
                 format!("unknown capability: {raw}"),
             ),
-            Some(crate::i18n::pick(
+            Some(pick(
                 lang,
                 format!("可用能力：{available}"),
                 format!("available capabilities: {available}"),
@@ -195,7 +193,7 @@ fn list(printer: Printer, json: bool) -> Result<()> {
     let records = service.list()?;
     if printer.is_human() {
         if records.is_empty() {
-            printer.print_section(&crate::i18n::pick(
+            printer.print_section(&pick(
                 printer.lang(),
                 "还没有安装插件",
                 "no plugins installed",
@@ -203,7 +201,17 @@ fn list(printer: Printer, json: bool) -> Result<()> {
             return Ok(());
         }
         let mut table = compact_table();
-        table.set_header(["ID", "版本", "状态", "启用", "待确认", "安全"]);
+        let h = |zh: &'static str, en: &'static str| {
+            comfy_table::Cell::new(pick(printer.lang(), zh, en))
+        };
+        table.set_header([
+            h("ID", "ID"),
+            h("版本", "version"),
+            h("状态", "state"),
+            h("启用", "enabled"),
+            h("待确认", "pending"),
+            h("安全", "security"),
+        ]);
         for record in &records {
             let state = service.status(&record.id).map_or_else(
                 |_| record.last_state.as_str().to_owned(),
@@ -299,21 +307,21 @@ fn approve_pending(
     }
     if printer.is_human() {
         let lang = printer.lang();
-        let mut lines = vec![crate::i18n::pick(
+        let mut lines = vec![pick(
             lang,
             "插件申请以下权限：",
             "the plugin requests these capabilities:",
         )];
         for cap in pending {
             let (zh, en) = capability_summary(*cap);
-            lines.push(format!("  - {cap}  {}", crate::i18n::pick(lang, zh, en)));
+            lines.push(format!("  - {cap}  {}", pick(lang, zh, en)));
         }
         printer.print_section(&lines.join("\n"));
     }
     let confirmed = if printer.is_interactive() {
         crate::prompts::confirm_or_yes(
             printer,
-            &crate::i18n::pick(
+            &pick(
                 printer.lang(),
                 "授予以上权限？",
                 "grant these capabilities?",
@@ -438,7 +446,7 @@ fn run_setup(
                 // 必填项没有现有值可沿用：留空就是没填，必须重问，不能记一笔
                 // `missing` 就滑过去（那等于回车跳过必填）。
                 if field.required && !kept {
-                    printer.print_section(&crate::i18n::pick(
+                    printer.print_section(&pick(
                         lang,
                         format!("{} 为必填项，不能留空，请重新输入", field.label),
                         format!(
@@ -454,7 +462,7 @@ fn run_setup(
                 if kept {
                     break None;
                 }
-                printer.print_section(&crate::i18n::pick(
+                printer.print_section(&pick(
                     lang,
                     format!("{} 为必填项，请重新输入", field.label),
                     format!("{} is required; please try again", field.label),
@@ -467,7 +475,7 @@ fn run_setup(
                 &field.path,
             ) {
                 Ok(()) => break Some(value),
-                Err(err) => printer.print_section(&crate::i18n::pick(
+                Err(err) => printer.print_section(&pick(
                     lang,
                     format!("{} 无效：{err}", field.label),
                     format!("{} is invalid: {err}", field.label),
@@ -511,7 +519,7 @@ fn prompt_interactive_field(
     if keeps {
         let again = crate::prompts::confirm_or_yes(
             printer,
-            &crate::i18n::pick(
+            &pick(
                 lang,
                 format!("{} 已设置，要重新授权吗？", field.label),
                 format!("{} is already set; authorize again?", field.label),
@@ -533,7 +541,7 @@ fn prompt_interactive_field(
             let text = crate::prompts::input_secret(lang, &field.label, "")?;
             let text = text.trim().to_owned();
             if text.is_empty() {
-                printer.print_section(&crate::i18n::pick(
+                printer.print_section(&pick(
                     lang,
                     "不能为空，请重新输入",
                     "cannot be blank; please try again",
@@ -542,7 +550,7 @@ fn prompt_interactive_field(
             }
             Ok(BTreeMap::from([(field.path.clone(), text)]))
         } else {
-            printer.print_section(&crate::i18n::pick(
+            printer.print_section(&pick(
                 lang,
                 format!("正在启动插件完成 {} 登录…", field.label),
                 format!("starting the plugin to complete {} login…", field.label),
@@ -550,24 +558,24 @@ fn prompt_interactive_field(
             run_setup_hook(record, field, &interactive_paths, printer)
         };
         match attempt {
-            Ok(values) => match validate_interactive_values(fillable, field, &values) {
+            Ok(values) => match validate_interactive_values(fillable, field, &values, lang) {
                 Ok(()) => return Ok(Some(values)),
                 Err(reason) => printer.print_section(&reason),
             },
-            Err(err) => printer.print_section(&crate::i18n::pick(
+            Err(err) => printer.print_section(&pick(
                 lang,
                 format!("登录失败：{err}"),
                 format!("login failed: {err}"),
             )),
         }
         let options = vec![
-            crate::i18n::pick(lang, "重试", "retry"),
-            crate::i18n::pick(lang, "手工粘贴", "paste manually"),
-            crate::i18n::pick(lang, "跳过", "skip"),
+            pick(lang, "重试", "retry"),
+            pick(lang, "手工粘贴", "paste manually"),
+            pick(lang, "跳过", "skip"),
         ];
         let picked = crate::prompts::select_choice(
             lang,
-            &crate::i18n::pick(lang, "接下来怎么做？", "what next?"),
+            &pick(lang, "接下来怎么做？", "what next?"),
             &options,
             None,
             "",
@@ -656,23 +664,42 @@ fn validate_interactive_values(
     fillable: &FillableFields,
     trigger: &ResolvedSetupField,
     values: &BTreeMap<String, String>,
+    lang: Lang,
 ) -> std::result::Result<(), String> {
     if !values.contains_key(&trigger.path) {
-        return Err(format!("登录结果没有返回 {}", trigger.path));
+        return Err(pick(
+            lang,
+            format!("登录结果没有返回 {}", trigger.path),
+            format!("login result did not return {}", trigger.path),
+        ));
     }
     for (path, text) in values {
         let Some(schema) = fillable.get(path) else {
-            return Err(format!("登录结果包含不允许回填的配置路径 {path}"));
+            return Err(pick(
+                lang,
+                format!("登录结果包含不允许回填的配置路径 {path}"),
+                format!("login result contains a config path that cannot be filled: {path}"),
+            ));
         };
         if text.trim().is_empty() {
-            return Err(format!("{path} 为空"));
+            return Err(pick(
+                lang,
+                format!("{path} 为空"),
+                format!("{path} is empty"),
+            ));
         }
         mcsup::domain::plugin::schema::validate_instance(
             schema,
             &Value::String(text.clone()),
             path,
         )
-        .map_err(|err| format!("{path} 无效：{err}"))?;
+        .map_err(|err| {
+            pick(
+                lang,
+                format!("{path} 无效：{err}"),
+                format!("{path} is invalid: {err}"),
+            )
+        })?;
     }
     Ok(())
 }
@@ -833,7 +860,7 @@ impl<'a> SetupUi<'a> {
                 }
                 let label = event.get("label").and_then(Value::as_str).map_or_else(
                     || {
-                        crate::i18n::pick(
+                        pick(
                             self.printer.lang(),
                             "用手机扫描二维码：",
                             "scan the QR code:",
@@ -1032,7 +1059,7 @@ fn setup_options<'a>(field: &'a ResolvedSetupField, servers: &'a [String]) -> &'
 /// 单选：候选 + 当前值（即使已不在候选里）＋ schema 默认值定位光标
 fn select_one(
     field: &ResolvedSetupField,
-    lang: crate::locale::Lang,
+    lang: Lang,
     existing: Option<&Value>,
     offered: &[String],
     help: &str,
@@ -1064,7 +1091,7 @@ fn select_one(
 /// 多选：候选 + 当前值（即使已不在候选里）
 fn select_list(
     field: &ResolvedSetupField,
-    lang: crate::locale::Lang,
+    lang: Lang,
     existing: Option<&Value>,
     offered: &[String],
     help: &str,
@@ -1107,7 +1134,7 @@ fn select_list(
 /// 自由文本；留空表示跳过（必填项由调用方重问）
 fn prompt_text(
     field: &ResolvedSetupField,
-    lang: crate::locale::Lang,
+    lang: Lang,
     default_text: &str,
     help: &str,
 ) -> Result<Option<Value>> {
@@ -1125,7 +1152,7 @@ fn prompt_text(
 /// 逗号分隔的列表输入
 fn prompt_list(
     field: &ResolvedSetupField,
-    lang: crate::locale::Lang,
+    lang: Lang,
     default_text: &str,
     help: &str,
 ) -> Result<Option<Value>> {
@@ -1300,7 +1327,11 @@ fn ensure_enabled(service: &PluginService, id: &PluginId, printer: Printer) {
             .any(|record| &record.id == id && record.enabled)
     });
     if !already && let Err(err) = service.enable(id) {
-        printer.print_warning(&format!("启用插件 {id} 失败：{err}"));
+        printer.print_warning(&pick(
+            printer.lang(),
+            format!("启用插件 {id} 失败：{err}"),
+            format!("failed to enable plugin {id}: {err}"),
+        ));
     }
 }
 
@@ -1315,7 +1346,7 @@ fn print_gate_note(printer: Printer, id: &PluginId, servers: &[String], zh: &str
     let first = servers.first().map_or("", String::as_str);
     let zh_list = servers.join("、");
     let en_list = servers.join(", ");
-    printer.print_section(&crate::i18n::pick(
+    printer.print_section(&pick(
         lang,
         format!(
             "{id}：绑定的服务器（{zh_list}）都没在运行，{zh}；运行 `mcsup server start {first}` 会自动拉起"
@@ -1359,8 +1390,8 @@ fn reject_unstartable(service: &PluginService, id: &PluginId, printer: Printer) 
     };
     let en_message = format!("plugin {id} cannot start: {help}");
     Err(AppDiagnostic::conflict(
-        crate::i18n::pick(lang, message, en_message),
-        Some(crate::i18n::pick(
+        pick(lang, message, en_message),
+        Some(pick(
             lang,
             format!("先运行 {help}"),
             format!("run {help} first"),
@@ -1388,7 +1419,7 @@ fn start_if_ready(
         return false;
     }
     if !remaining.is_empty() {
-        printer.print_section(&crate::i18n::pick(
+        printer.print_section(&pick(
             printer.lang(),
             format!(
                 "仍有权限未授予，已跳过启动；运行 `mcsup plugin grant {id} <capability>` 后重试"
@@ -1402,7 +1433,7 @@ fn start_if_ready(
     match activate(service, id, printer) {
         Ok(()) => true,
         Err(err) => {
-            printer.print_section(&crate::i18n::pick(
+            printer.print_section(&pick(
                 printer.lang(),
                 format!("{failure_zh}：{err:#}\n运行 `mcsup plugin logs {id}` 查看原因"),
                 format!("{failure_en}: {err:#}\nrun `mcsup plugin logs {id}` for details"),
@@ -1417,7 +1448,7 @@ fn print_missing(printer: Printer, id: &PluginId, missing: &[String]) {
     if missing.is_empty() {
         return;
     }
-    printer.print_section(&crate::i18n::pick(
+    printer.print_section(&pick(
         printer.lang(),
         format!(
             "必填配置仍缺失：{}；运行 `mcsup plugin config set {id} <key> <value>` 补齐",
@@ -1441,7 +1472,7 @@ fn install(
     setup: bool,
     printer: Printer,
 ) -> Result<()> {
-    let origin = resolve_origin(source, from, url, reference)?;
+    let origin = resolve_origin(source, from, url, reference, printer.lang())?;
     let expected = sha256.map(|hex| Checksum::new(ChecksumAlgorithm::Sha256, hex));
     let (service, bound) = open_bound()?;
     // 安装前确认（docs §15.5）：`--yes` 或非交互模式直接执行。待确认能力
@@ -1450,7 +1481,7 @@ fn install(
         let origin_text = describe_origin(&origin);
         let confirmed = crate::prompts::confirm_or_yes(
             printer,
-            &crate::i18n::pick(
+            &pick(
                 printer.lang(),
                 format!("确认安装插件（来源：{origin_text}）？"),
                 format!("install plugin from {origin_text}?"),
@@ -1462,7 +1493,7 @@ fn install(
         }
     }
     let spinner = TaskSpinner::new(
-        crate::i18n::pick(printer.lang(), "正在安装插件…", "installing plugin…"),
+        pick(printer.lang(), "正在安装插件…", "installing plugin…"),
         printer.is_human(),
     );
     // 取消时要能回到安装前：安装前 id 未知，先缓存整份记录列表，装完按 id 取。
@@ -1510,7 +1541,7 @@ fn install(
     print_missing(printer, &record.id, &report.missing);
 
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!(
                 "已安装{} {} {}",
@@ -1542,6 +1573,7 @@ fn resolve_origin(
     from: Option<PathBuf>,
     url: Option<String>,
     reference: Option<String>,
+    lang: Lang,
 ) -> Result<ArtifactOrigin> {
     let supplied = [source.is_some(), from.is_some(), url.is_some()]
         .into_iter()
@@ -1549,21 +1581,29 @@ fn resolve_origin(
         .count();
     if supplied != 1 {
         return Err(AppDiagnostic::usage(
-            "必须且只能给出一个来源：<source> / --from / --url",
+            pick(
+                lang,
+                "必须且只能给出一个来源：<source> / --from / --url",
+                "provide exactly one source: <source> / --from / --url",
+            ),
             None,
         )
         .into());
     }
     if let Some(url) = url {
-        reject_ref_outside_github(reference.as_deref())?;
+        reject_ref_outside_github(reference.as_deref(), lang)?;
         return Ok(ArtifactOrigin::Url(url));
     }
     if let Some(path) = from {
-        reject_ref_outside_github(reference.as_deref())?;
-        return Ok(ArtifactOrigin::Local(absolute_local(path)?));
+        reject_ref_outside_github(reference.as_deref(), lang)?;
+        return Ok(ArtifactOrigin::Local(absolute_local(path, lang)?));
     }
     let Some(raw) = source else {
-        return Err(AppDiagnostic::usage("缺少插件来源", None).into());
+        return Err(AppDiagnostic::usage(
+            pick(lang, "缺少插件来源", "missing plugin source"),
+            None,
+        )
+        .into());
     };
     let parsed = PluginSource::parse_input(&raw)
         .map_err(|err| AppDiagnostic::usage(err.to_string(), None))?;
@@ -1572,7 +1612,11 @@ fn resolve_origin(
             let rev = match (rev, reference) {
                 (Some(_), Some(_)) => {
                     return Err(AppDiagnostic::usage(
-                        "链接里已经带了版本（/tree/<ref>）；不要再给 --ref",
+                        pick(
+                            lang,
+                            "链接里已经带了版本（/tree/<ref>）；不要再给 --ref",
+                            "the link already contains a ref (/tree/<ref>); do not pass --ref",
+                        ),
                         None,
                     )
                     .into());
@@ -1583,24 +1627,34 @@ fn resolve_origin(
             Ok(ArtifactOrigin::Github { owner, repo, rev })
         }
         other => {
-            reject_ref_outside_github(reference.as_deref())?;
-            origin_of(other)
+            reject_ref_outside_github(reference.as_deref(), lang)?;
+            origin_of(other, lang)
         }
     }
 }
 
 /// `--ref` 只配 GitHub 仓库链接：`--url` / `--from` 没有「版本」这回事
-fn reject_ref_outside_github(reference: Option<&str>) -> Result<()> {
+fn reject_ref_outside_github(reference: Option<&str>, lang: Lang) -> Result<()> {
     if reference.is_some() {
-        return Err(AppDiagnostic::usage("--ref 只能与 GitHub 仓库链接一起使用", None).into());
+        return Err(AppDiagnostic::usage(
+            pick(
+                lang,
+                "--ref 只能与 GitHub 仓库链接一起使用",
+                "--ref can only be used with a GitHub repository link",
+            ),
+            None,
+        )
+        .into());
     }
     Ok(())
 }
 
 /// 把领域来源转成端口来源；本地来源补成绝对路径
-fn origin_of(source: PluginSource) -> Result<ArtifactOrigin> {
+fn origin_of(source: PluginSource, lang: Lang) -> Result<ArtifactOrigin> {
     Ok(match source {
-        PluginSource::Local(path) => ArtifactOrigin::Local(absolute_local(PathBuf::from(path))?),
+        PluginSource::Local(path) => {
+            ArtifactOrigin::Local(absolute_local(PathBuf::from(path), lang)?)
+        }
         PluginSource::Url(url) => ArtifactOrigin::Url(url),
         PluginSource::Github { owner, repo, rev } => ArtifactOrigin::Github { owner, repo, rev },
     })
@@ -1623,12 +1677,20 @@ fn describe_origin(origin: &ArtifactOrigin) -> String {
 /// 安装记录里存的是 `local:<path>`。相对路径会在**执行 `plugin update` 时的
 /// 工作目录**下解析——同一个插件在别的目录里 `update` 会指向完全不同的位置，
 /// 甚至恰好指向另一个插件。规范成绝对路径后记录与工作目录无关。
-fn absolute_local(path: PathBuf) -> Result<PathBuf> {
+fn absolute_local(path: PathBuf, lang: Lang) -> Result<PathBuf> {
     if path.is_absolute() {
         return Ok(path);
     }
-    let cwd = std::env::current_dir()
-        .map_err(|err| AppDiagnostic::usage(format!("无法确定当前工作目录: {err}"), None))?;
+    let cwd = std::env::current_dir().map_err(|err| {
+        AppDiagnostic::usage(
+            pick(
+                lang,
+                format!("无法确定当前工作目录: {err}"),
+                format!("cannot determine the current directory: {err}"),
+            ),
+            None,
+        )
+    })?;
     Ok(cwd.join(path))
 }
 
@@ -1644,14 +1706,18 @@ fn update(
     let id = parse_id(id, printer.lang())?;
     let (service, bound) = open_bound()?;
     let spinner_text = if to.is_some() {
-        "正在切换插件版本…"
+        pick(
+            printer.lang(),
+            "正在切换插件版本…",
+            "switching plugin version…",
+        )
     } else {
-        "正在升级插件…"
+        pick(printer.lang(), "正在升级插件…", "updating plugin…")
     };
     if printer.is_human() && !yes {
         let confirmed = crate::prompts::confirm_or_yes(
             printer,
-            &crate::i18n::pick(
+            &pick(
                 printer.lang(),
                 if to.is_some() {
                     format!(
@@ -1676,10 +1742,7 @@ fn update(
             return Ok(());
         }
     }
-    let spinner = TaskSpinner::new(
-        crate::i18n::pick(printer.lang(), spinner_text, "updating plugin…"),
-        printer.is_human(),
-    );
+    let spinner = TaskSpinner::new(spinner_text, printer.is_human());
     // 向导被取消时回到这个快照：记录、授权与运行状态都恢复成切换前。
     let previous = service.record(&id)?;
     let was_running = service.is_running(&id);
@@ -1729,7 +1792,7 @@ fn update(
     print_missing(printer, &updated_id, &report.missing);
 
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!(
                 "已切换 {updated_id} 到 {version}{}",
@@ -1768,7 +1831,7 @@ fn setup(id: &str, printer: Printer) -> Result<()> {
         .is_ok_and(|descriptor| descriptor.setup.is_some());
     if !declares_setup {
         return Err(AppDiagnostic::usage(
-            crate::i18n::pick(
+            pick(
                 lang,
                 format!("{id} 没有声明安装向导配置，无需运行 setup"),
                 format!("{id} declares no setup fields, nothing to configure"),
@@ -1814,7 +1877,7 @@ fn setup(id: &str, printer: Printer) -> Result<()> {
         match outcome {
             Ok(_) => true,
             Err(err) => {
-                printer.print_section(&crate::i18n::pick(
+                printer.print_section(&pick(
                     lang,
                     format!(
                         "配置已保存，但重启失败：{err:#}\n运行 `mcsup plugin logs {id}` 查看原因"
@@ -1832,7 +1895,7 @@ fn setup(id: &str, printer: Printer) -> Result<()> {
     print_missing(printer, &id, &report.missing);
 
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             lang,
             format!(
                 "已更新 {id} 的配置{}",
@@ -1924,7 +1987,7 @@ fn remove(id: &str, keep_data: bool, keep_secrets: bool, printer: Printer) -> Re
     service.remove_with(&id, data)?;
     let data_kept = !data.deletes_data();
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!(
                 "{}{}{}",
@@ -1980,18 +2043,18 @@ fn confirm_remove(record: &PluginRecord, printer: Printer) -> Result<bool> {
     let id = &record.id;
     let lang = printer.lang();
     let message = if record.enabled {
-        crate::i18n::pick(
+        pick(
             lang,
             format!("是否禁用并移除 {id}？"),
             format!("disable and remove {id}?"),
         )
     } else {
-        crate::i18n::pick(lang, format!("是否移除 {id}？"), format!("remove {id}?"))
+        pick(lang, format!("是否移除 {id}？"), format!("remove {id}?"))
     };
     if printer.is_interactive() {
         let confirmed = crate::prompts::confirm_or_yes(printer, &message, false)?;
         if !confirmed {
-            printer.print_section(&crate::i18n::pick(
+            printer.print_section(&pick(
                 lang,
                 format!("已取消移除 {id}"),
                 format!("removal of {id} cancelled"),
@@ -2003,14 +2066,14 @@ fn confirm_remove(record: &PluginRecord, printer: Printer) -> Result<bool> {
         return Ok(true);
     }
     Err(AppDiagnostic::usage(
-        crate::i18n::pick(
+        pick(
             lang,
             format!("非交互模式下卸载插件需要 --yes（会删除配置与数据）：`mcsup plugin remove {id} --yes`"),
             format!(
                 "removing a plugin without a terminal requires --yes (it deletes configuration and data): `mcsup plugin remove {id} --yes`"
             ),
         ),
-        Some(crate::i18n::pick(
+        Some(pick(
             lang,
             "先停掉管道或用 `--yes` 明确同意",
             "stop piping, or pass `--yes` to agree explicitly",
@@ -2028,7 +2091,7 @@ fn set_enabled(id: &str, enable: bool, printer: Printer) -> Result<()> {
         service.disable(&id)?
     };
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!("{} {}", if enable { "已启用" } else { "已停用" }, record.id),
             format!(
@@ -2071,7 +2134,7 @@ fn start(id: &str, printer: Printer) -> Result<()> {
     plugin_host::ensure(printer)?;
     let info = service.start(&id)?;
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!("已启动 {}（pid {}）", id, info.pid),
             format!("started {} (pid {})", id, info.pid),
@@ -2095,22 +2158,18 @@ fn stop(id: &str, grace: u64, printer: Printer) -> Result<()> {
     let max = mcsup::domain::limits::MAX_STOP_GRACE.as_secs();
     if grace > max {
         return Err(AppDiagnostic::usage(
-            crate::i18n::pick(
+            pick(
                 printer.lang(),
                 format!("--grace 最大 {max}s，收到 {grace}"),
                 format!("--grace must be at most {max}s, got {grace}"),
             ),
-            Some(crate::i18n::pick(
-                printer.lang(),
-                "默认 10s",
-                "the default is 10s",
-            )),
+            Some(pick(printer.lang(), "默认 10s", "the default is 10s")),
         )
         .into());
     }
     service.stop(&id, Duration::from_secs(grace))?;
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!("已停止 {id}"),
             format!("stopped {id}"),
@@ -2148,7 +2207,7 @@ fn restart(id: &str, printer: Printer) -> Result<()> {
     plugin_host::ensure(printer)?;
     let info = service.restart(&id, Duration::from_secs(10))?;
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!("已重启 {}（pid {}）", id, info.pid),
             format!("restarted {} (pid {})", id, info.pid),
@@ -2164,25 +2223,28 @@ fn status(id: &str, printer: Printer, json: bool) -> Result<()> {
     let record = service.record(&id)?;
     let status = service.status(&id)?;
     if printer.is_human() {
+        let lang = printer.lang();
         let mut table = compact_table();
-        table.set_header(["项", "值"]);
+        let t = |zh: &'static str, en: &'static str| pick(lang, zh, en);
+        let h = |zh: &'static str, en: &'static str| comfy_table::Cell::new(pick(lang, zh, en));
+        table.set_header([h("项", "field"), h("值", "value")]);
         let mut row = |name: &str, value: String| {
             table.add_row([comfy_table::Cell::new(name), comfy_table::Cell::new(value)]);
         };
         row("ID", record.id.to_string());
-        row("版本", record.version.clone());
-        row("作用域", record.scope.as_str().to_owned());
-        row("启用", record.enabled.to_string());
-        row("状态", status.state.as_str().to_owned());
-        row("待确认", record.needs_approval().to_string());
+        row(&t("版本", "version"), record.version.clone());
+        row(&t("作用域", "scope"), record.scope.as_str().to_owned());
+        row(&t("启用", "enabled"), record.enabled.to_string());
+        row(&t("状态", "state"), status.state.as_str().to_owned());
+        row(&t("待确认", "pending"), record.needs_approval().to_string());
         if record.blocked {
-            row("拉黑", "是".to_owned());
+            row(&t("拉黑", "blocked"), pick(lang, "是", "yes"));
         }
         if record.quarantined {
-            row("隔离", "是".to_owned());
+            row(&t("隔离", "quarantined"), pick(lang, "是", "yes"));
         }
         row(
-            "能力",
+            &t("能力", "capabilities"),
             record
                 .approved
                 .iter()
@@ -2191,11 +2253,11 @@ fn status(id: &str, printer: Printer, json: bool) -> Result<()> {
                 .join(", "),
         );
         if let Some(session) = &status.session {
-            row("会话", session.session_id.clone());
+            row(&t("会话", "session"), session.session_id.clone());
             row("PID", session.pid.to_string());
         }
         if let Some(error) = &status.last_error {
-            row("最近错误", error.clone());
+            row(&t("最近错误", "last error"), error.clone());
         }
         printer.print_table(&table);
         return Ok(());
@@ -2230,7 +2292,7 @@ fn ops(id: &str, printer: Printer, json: bool) -> Result<()> {
     let descriptor = service.descriptor(&id)?;
     if printer.is_human() {
         if descriptor.ops.is_empty() {
-            printer.print_section(&crate::i18n::pick(
+            printer.print_section(&pick(
                 printer.lang(),
                 "该插件没有声明 op",
                 "this plugin declares no ops",
@@ -2238,7 +2300,15 @@ fn ops(id: &str, printer: Printer, json: bool) -> Result<()> {
             return Ok(());
         }
         let mut table = compact_table();
-        table.set_header(["op", "类型", "展示", "风险", "标题"]);
+        let lang = printer.lang();
+        let h = |zh: &'static str, en: &'static str| comfy_table::Cell::new(pick(lang, zh, en));
+        table.set_header([
+            h("op", "op"),
+            h("类型", "kind"),
+            h("展示", "display"),
+            h("风险", "risk"),
+            h("标题", "title"),
+        ]);
         for resolved in &descriptor.ops {
             table.add_row([
                 resolved.op.id.clone(),
@@ -2268,24 +2338,32 @@ fn ops(id: &str, printer: Printer, json: bool) -> Result<()> {
     printer.print_outcome("", &items)
 }
 
-fn read_input(raw: Option<&str>) -> Result<Value> {
+fn read_input(raw: Option<&str>, lang: Lang) -> Result<Value> {
     let text = match raw {
         None => return Ok(json!({})),
         Some("-") => {
             let mut buffer = String::new();
-            std::io::stdin()
-                .read_to_string(&mut buffer)
-                .context("读取 stdin")?;
+            std::io::stdin().read_to_string(&mut buffer).context(pick(
+                lang,
+                "读取 stdin",
+                "reading stdin",
+            ))?;
             buffer
         }
         Some(value) if value.starts_with('@') => {
             let path = &value[1..];
-            std::fs::read_to_string(path).with_context(|| format!("读取 {path}"))?
+            std::fs::read_to_string(path)
+                .with_context(|| pick(lang, format!("读取 {path}"), format!("reading {path}")))?
         }
         Some(value) => value.to_owned(),
     };
-    serde_json::from_str(&text)
-        .map_err(|err| AppDiagnostic::usage("--input 不是合法 JSON", Some(err.to_string())).into())
+    serde_json::from_str(&text).map_err(|err| {
+        AppDiagnostic::usage(
+            pick(lang, "--input 不是合法 JSON", "--input is not valid JSON"),
+            Some(err.to_string()),
+        )
+        .into()
+    })
 }
 
 fn call(
@@ -2299,7 +2377,7 @@ fn call(
 ) -> Result<()> {
     let printer = json_printer(printer, json);
     let id = parse_id(id, printer.lang())?;
-    let input = read_input(input)?;
+    let input = read_input(input, printer.lang())?;
     plugin_host::ensure(printer)?;
     let service = open()?;
     // 风险确认：mutating / destructive 的 op 在动手前问一次。`--yes` 跳过
@@ -2315,7 +2393,7 @@ fn call(
         if needs_confirm {
             let confirmed = crate::prompts::confirm_or_yes(
                 printer,
-                &crate::i18n::pick(
+                &pick(
                     printer.lang(),
                     format!(
                         "调用 {} 的 op `{}`（风险：{}，需要 {} 角色），继续？",
@@ -2390,8 +2468,16 @@ fn config_cmd(action: &PluginConfigAction, printer: Printer) -> Result<()> {
             if let Some(key) = key {
                 let value = value_at(&values, key).cloned().ok_or_else(|| {
                     AppDiagnostic::not_found(
-                        format!("插件 {id} 的配置里没有键 {key}"),
-                        Some(format!("运行 `mcsup plugin config get {id}` 查看已有键")),
+                        pick(
+                            printer.lang(),
+                            format!("插件 {id} 的配置里没有键 {key}"),
+                            format!("plugin {id} has no config key {key}"),
+                        ),
+                        Some(pick(
+                            printer.lang(),
+                            format!("运行 `mcsup plugin config get {id}` 查看已有键"),
+                            format!("run `mcsup plugin config get {id}` to list existing keys"),
+                        )),
                     )
                 })?;
                 if printer.is_human() {
@@ -2412,7 +2498,7 @@ fn config_cmd(action: &PluginConfigAction, printer: Printer) -> Result<()> {
                     return Ok(());
                 };
                 if object.is_empty() {
-                    printer.print_section(&crate::i18n::pick(
+                    printer.print_section(&pick(
                         printer.lang(),
                         "该插件没有配置项",
                         "this plugin has no configuration",
@@ -2420,7 +2506,10 @@ fn config_cmd(action: &PluginConfigAction, printer: Printer) -> Result<()> {
                     return Ok(());
                 }
                 let mut table = compact_table();
-                table.set_header(["键", "值"]);
+                let lang = printer.lang();
+                let h =
+                    |zh: &'static str, en: &'static str| comfy_table::Cell::new(pick(lang, zh, en));
+                table.set_header([h("键", "key"), h("值", "value")]);
                 for (name, value) in object {
                     let rendered = match value {
                         Value::String(text) => text.clone(),
@@ -2444,7 +2533,7 @@ fn config_cmd(action: &PluginConfigAction, printer: Printer) -> Result<()> {
             secret,
         } => {
             let id = parse_id(id, printer.lang())?;
-            let value = config_value(value.as_deref(), file.as_deref(), *secret)?;
+            let value = config_value(value.as_deref(), file.as_deref(), *secret, printer.lang())?;
             let service = open()?;
             // 点号路径走深度合并，只改目标叶子；单段键沿用顶层写入。
             // 否则 `config set <id> qq.appId 1` 会被当成字面键 `qq.appId`，
@@ -2461,7 +2550,7 @@ fn config_cmd(action: &PluginConfigAction, printer: Printer) -> Result<()> {
             };
             let revision = config.get("revision").and_then(Value::as_u64).unwrap_or(0);
             printer.print_outcome(
-                &crate::i18n::pick(
+                &pick(
                     printer.lang(),
                     format!("已更新 {id} 的配置（revision {revision}）"),
                     format!("updated config for {id} (revision {revision})"),
@@ -2485,7 +2574,7 @@ fn hint_required_siblings(
     let text = err.to_string();
     if text.contains("required field is missing") {
         let group = key.split('.').next().unwrap_or(key);
-        printer.print_section(&crate::i18n::pick(
+        printer.print_section(&pick(
             printer.lang(),
             format!(
                 "提示：{group} 下还有必填字段没填，单独写 {key} 会被整份校验拒绝；\
@@ -2507,15 +2596,17 @@ fn hint_required_siblings(
 /// `--secret` 时一律按字符串处理（从 stdin 读时只去掉行尾换行），避免把密钥
 /// 当作 JSON 解析失败后打出一段无意义提示。普通值先按 JSON 解析，失败才按
 /// 字符串，保证整数 / 布尔 / 数组可以直接写。
-fn config_value(raw: Option<&str>, file: Option<&Path>, secret: bool) -> Result<Value> {
+fn config_value(raw: Option<&str>, file: Option<&Path>, secret: bool, lang: Lang) -> Result<Value> {
     if secret {
         let text = if let Some(text) = raw {
             text.to_owned()
         } else {
             let mut buffer = String::new();
-            std::io::stdin()
-                .read_to_string(&mut buffer)
-                .context("从 stdin 读取密钥")?;
+            std::io::stdin().read_to_string(&mut buffer).context(pick(
+                lang,
+                "从 stdin 读取密钥",
+                "reading secret from stdin",
+            ))?;
             buffer
         };
         return Ok(Value::String(
@@ -2524,18 +2615,36 @@ fn config_value(raw: Option<&str>, file: Option<&Path>, secret: bool) -> Result<
     }
     if let Some(path) = file {
         let text = std::fs::read_to_string(path).map_err(|err| {
-            AppDiagnostic::usage(format!("读取 {} 失败：{err}", path.display()), None)
+            AppDiagnostic::usage(
+                pick(
+                    lang,
+                    format!("读取 {} 失败：{err}", path.display()),
+                    format!("failed to read {}: {err}", path.display()),
+                ),
+                None,
+            )
         })?;
         // Windows 记事本 / PowerShell 5.1 的 UTF-8 会带 BOM，serde_json 认不出来
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let value = serde_json::from_str(text).map_err(|err| {
-            AppDiagnostic::usage(format!("{} 不是合法的 JSON：{err}", path.display()), None)
+            AppDiagnostic::usage(
+                pick(
+                    lang,
+                    format!("{} 不是合法的 JSON：{err}", path.display()),
+                    format!("{} is not valid JSON: {err}", path.display()),
+                ),
+                None,
+            )
         })?;
         return Ok(value);
     }
     let Some(raw) = raw else {
         return Err(AppDiagnostic::usage(
-            "缺少配置值；或用 --secret 从 stdin 读取，或用 --file 从文件读取 JSON",
+            pick(
+                lang,
+                "缺少配置值；或用 --secret 从 stdin 读取，或用 --file 从文件读取 JSON",
+                "missing config value; use --secret to read from stdin, or --file to read JSON from a file",
+            ),
             None,
         )
         .into());
@@ -2570,7 +2679,7 @@ fn set_flag(raw: &str, action: FlagAction, printer: Printer) -> Result<()> {
         FlagAction::Release => (format!("已解除隔离 {id}"), "released".to_owned()),
     };
     printer.print_outcome(
-        &crate::i18n::pick(printer.lang(), human, format!("{verb} {id}")),
+        &pick(printer.lang(), human, format!("{verb} {id}")),
         &json!({
             "id": record.id.to_string(),
             "blocked": record.blocked,
@@ -2592,28 +2701,42 @@ fn revocations(action: Option<PluginRevocationAction>, printer: Printer) -> Resu
             let metadata =
                 std::fs::metadata(&path).with_context(|| format!("read revocation list {file}"))?;
             if metadata.len() > max {
-                return Err(
-                    AppDiagnostic::usage(format!("撤销列表超过 {max} 字节"), Some(file)).into(),
-                );
+                return Err(AppDiagnostic::usage(
+                    pick(
+                        printer.lang(),
+                        format!("撤销列表超过 {max} 字节"),
+                        format!("revocation list exceeds {max} bytes"),
+                    ),
+                    Some(file),
+                )
+                .into());
             }
             std::fs::read(&path).with_context(|| format!("read revocation list {file}"))?
         }
         PluginRevocationAction::Fetch { url, sha256 } => {
             let spinner = TaskSpinner::new(
-                crate::i18n::pick(
+                pick(
                     printer.lang(),
                     "正在拉取撤销列表…",
                     "fetching revocation list…",
                 ),
                 printer.is_human(),
             );
-            let result = fetch_revocation_list(&url, sha256.as_deref(), max);
+            let result = fetch_revocation_list(&url, sha256.as_deref(), max, printer.lang());
             spinner.finish();
             result?
         }
     };
-    let list = RevocationList::from_json(&bytes)
-        .map_err(|err| AppDiagnostic::usage(format!("撤销列表非法: {err}"), None))?;
+    let list = RevocationList::from_json(&bytes).map_err(|err| {
+        AppDiagnostic::usage(
+            pick(
+                printer.lang(),
+                format!("撤销列表非法: {err}"),
+                format!("invalid revocation list: {err}"),
+            ),
+            None,
+        )
+    })?;
     service.store_revocations(&list)?;
     print_revocations(&list, printer)
 }
@@ -2631,13 +2754,29 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// 拉取撤销列表：只接受 HTTPS，响应带上限
-fn fetch_revocation_list(url: &str, sha256: Option<&str>, max: u64) -> Result<Vec<u8>> {
+fn fetch_revocation_list(url: &str, sha256: Option<&str>, max: u64, lang: Lang) -> Result<Vec<u8>> {
     use std::io::Read as _;
 
-    let parsed = reqwest::Url::parse(url)
-        .map_err(|err| AppDiagnostic::usage(format!("URL 非法: {url}"), Some(err.to_string())))?;
+    let parsed = reqwest::Url::parse(url).map_err(|err| {
+        AppDiagnostic::usage(
+            pick(
+                lang,
+                format!("URL 非法: {url}"),
+                format!("invalid URL: {url}"),
+            ),
+            Some(err.to_string()),
+        )
+    })?;
     if parsed.scheme() != "https" {
-        return Err(AppDiagnostic::usage(format!("撤销列表只接受 https URL: {url}"), None).into());
+        return Err(AppDiagnostic::usage(
+            pick(
+                lang,
+                format!("撤销列表只接受 https URL: {url}"),
+                format!("the revocation list only accepts https URLs: {url}"),
+            ),
+            None,
+        )
+        .into());
     }
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
@@ -2666,7 +2805,11 @@ fn fetch_revocation_list(url: &str, sha256: Option<&str>, max: u64) -> Result<Ve
         let actual = sha256_hex(&bytes);
         if !actual.eq_ignore_ascii_case(expected.trim()) {
             return Err(AppDiagnostic::conflict(
-                format!("撤销列表摘要不匹配: 期望 {expected}，实际 {actual}"),
+                pick(
+                    lang,
+                    format!("撤销列表摘要不匹配: 期望 {expected}，实际 {actual}"),
+                    format!("revocation list digest mismatch: expected {expected}, got {actual}"),
+                ),
                 None,
             )
             .into());
@@ -2678,14 +2821,20 @@ fn fetch_revocation_list(url: &str, sha256: Option<&str>, max: u64) -> Result<Ve
 fn print_revocations(list: &RevocationList, printer: Printer) -> Result<()> {
     if printer.is_human() {
         if list.entries.is_empty() {
-            printer.print_section(&crate::i18n::pick(
+            printer.print_section(&pick(
                 printer.lang(),
                 "当前没有撤销记录",
                 "no revoked plugins",
             ));
         } else {
             let mut table = compact_table();
-            table.set_header(["插件", "版本", "原因"]);
+            let lang = printer.lang();
+            let h = |zh: &'static str, en: &'static str| comfy_table::Cell::new(pick(lang, zh, en));
+            table.set_header([
+                h("插件", "plugin"),
+                h("版本", "version"),
+                h("原因", "reason"),
+            ]);
             for entry in &list.entries {
                 table.add_row([
                     entry.id.clone(),
@@ -2731,7 +2880,7 @@ fn grant(id: &str, capability: &str, printer: Printer) -> Result<()> {
     // 授予只写记录：已建立会话的能力视图来自握手时的 welcome，运行中进程
     // 不会因此拿到新能力，必须重启会话重新握手（docs/plugins.md §8.5）。
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!(
                 "已授予 {} {capability}{}",
@@ -2767,7 +2916,7 @@ fn revoke(id: &str, capability: &str, printer: Printer) -> Result<()> {
     let service = open()?;
     let record = service.revoke(&id, capability)?;
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!("已撤销 {} {capability}", record.id),
             format!("revoked {capability} from {}", record.id),
@@ -2806,7 +2955,12 @@ fn logs(id: &str, follow: bool, tail: usize, printer: Printer) -> Result<()> {
 }
 
 /// 撤销命中时给出拒绝启动的诊断；列表不可用时跳过
-fn revoked_finding(service: &PluginService, record: &PluginRecord, skip: bool) -> Option<Value> {
+fn revoked_finding(
+    service: &PluginService,
+    record: &PluginRecord,
+    skip: bool,
+    lang: Lang,
+) -> Option<Value> {
     if skip {
         return None;
     }
@@ -2814,7 +2968,11 @@ fn revoked_finding(service: &PluginService, record: &PluginRecord, skip: bool) -
     Some(json!({
         "level": "error",
         "id": record.id.to_string(),
-        "message": format!("{message}（拒绝启动；升级或卸载后重试）"),
+        "message": pick(
+            lang,
+            format!("{message}（拒绝启动；升级或卸载后重试）"),
+            format!("{message} (start refused; upgrade or uninstall and retry)"),
+        ),
     }))
 }
 
@@ -2838,9 +2996,15 @@ fn verify(target: &str, printer: Printer) -> Result<()> {
     } else {
         let path = PathBuf::from(target);
         if !path.exists() {
-            return Err(
-                AppDiagnostic::not_found(format!("找不到插件 id 或目录: {target}"), None).into(),
-            );
+            return Err(AppDiagnostic::not_found(
+                pick(
+                    printer.lang(),
+                    format!("找不到插件 id 或目录: {target}"),
+                    format!("plugin id or directory not found: {target}"),
+                ),
+                None,
+            )
+            .into());
         }
         (path.clone(), None, path.is_file())
     };
@@ -2870,9 +3034,18 @@ fn report_verified(
     let manifest = Manifest::from_json(
         &serde_json::to_vec(&artifact.manifest).map_err(|err| anyhow!("{err}"))?,
     )
-    .map_err(|err| AppDiagnostic::failure(format!("manifest 非法: {err}"), None))?;
+    .map_err(|err| {
+        AppDiagnostic::failure(
+            pick(
+                printer.lang(),
+                format!("manifest 非法: {err}"),
+                format!("invalid manifest: {err}"),
+            ),
+            None,
+        )
+    })?;
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!("校验通过：{} {}", manifest.id, manifest.raw.version),
             format!("verified {} {}", manifest.id, manifest.raw.version),
@@ -2903,7 +3076,7 @@ fn rollback(id: &str, printer: Printer) -> Result<()> {
     let service = open()?;
     let record = service.rollback(&id)?;
     printer.print_outcome(
-        &crate::i18n::pick(
+        &pick(
             printer.lang(),
             format!("已回滚 {} 到 {}", record.id, record.version),
             format!("rolled {} back to {}", record.id, record.version),
@@ -2917,6 +3090,7 @@ fn scan_record(
     service: &PluginService,
     record: &PluginRecord,
     revocation_unavailable: bool,
+    lang: Lang,
 ) -> Vec<Value> {
     let id = record.id.to_string();
     let artifact = &record.artifact_dir;
@@ -2924,10 +3098,14 @@ fn scan_record(
         return vec![json!({
             "level": "error",
             "id": id,
-            "message": format!("产物目录缺失: {}", artifact.display()),
+            "message": pick(
+                lang,
+                format!("产物目录缺失: {}", artifact.display()),
+                format!("artifact directory missing: {}", artifact.display()),
+            ),
         })];
     }
-    if let Some(message) = revoked_finding(service, record, revocation_unavailable) {
+    if let Some(message) = revoked_finding(service, record, revocation_unavailable, lang) {
         return vec![message];
     }
     let mut findings = Vec::new();
@@ -2938,7 +3116,7 @@ fn scan_record(
         findings.push(json!({
             "level": "error",
             "id": id,
-            "message": format!("manifest 非法: {err}"),
+            "message": pick(lang, format!("manifest 非法: {err}"), format!("invalid manifest: {err}")),
         }));
     }
     if let Err(err) = std::fs::read(artifact.join("descriptor.json"))
@@ -2948,14 +3126,14 @@ fn scan_record(
         findings.push(json!({
             "level": "error",
             "id": id,
-            "message": format!("descriptor 非法: {err}"),
+            "message": pick(lang, format!("descriptor 非法: {err}"), format!("invalid descriptor: {err}")),
         }));
     }
     if record.needs_approval() {
         findings.push(json!({
             "level": "warning",
             "id": id,
-            "message": "存在待确认能力，插件不会启动",
+            "message": pick(lang, "存在待确认能力，插件不会启动", "has pending capabilities; the plugin will not start"),
         }));
     }
     findings
@@ -2963,18 +3141,23 @@ fn scan_record(
 
 /// 机器密钥不可用时密钥只能靠 0600 文件权限保护。这是安全降级，必须让用户
 /// 看见，不能因为「加密代码存在」就当作加密生效。
-fn secret_protection_finding(protection: SecretProtection) -> Option<Value> {
+fn secret_protection_finding(protection: SecretProtection, lang: Lang) -> Option<Value> {
     (protection == SecretProtection::FilePermissions).then(|| {
         json!({
             "level": "warning",
             "id": Value::Null,
-            "message": "插件密钥未加密：系统钥匙串不可用，secrets.json 仅由 0600 文件权限保护",
+            "message": pick(
+                lang,
+                "插件密钥未加密：系统钥匙串不可用，secrets.json 仅由 0600 文件权限保护",
+                "plugin secrets are not encrypted: the system keychain is unavailable; secrets.json is protected only by 0600 file permissions",
+            ),
         })
     })
 }
 
 fn doctor(printer: Printer, json: bool) -> Result<()> {
     let printer = json_printer(printer, json);
+    let lang = printer.lang();
     // 密钥保护方式只有装配层知道（机器密钥来自钥匙串）；这里多取一次整体，
     // 避免 CLI 自己拼 `plugin-data` 路径去猜。
     let mc = bootstrap::open_mcsup()?;
@@ -2991,21 +3174,34 @@ fn doctor(printer: Printer, json: bool) -> Result<()> {
         findings.push(json!({
             "level": "warning",
             "id": Value::Null,
-            "message": format!("撤销列表不可用，已跳过撤销检查: {message}"),
+            "message": pick(
+                lang,
+                format!("撤销列表不可用，已跳过撤销检查: {message}"),
+                format!("revocation list unavailable; skipped revocation checks: {message}"),
+            ),
         }));
     }
-    if let Some(finding) = secret_protection_finding(protection) {
+    if let Some(finding) = secret_protection_finding(protection, lang) {
         findings.push(finding);
     }
     for record in &records {
-        findings.extend(scan_record(&service, record, revocation_error.is_some()));
+        findings.extend(scan_record(
+            &service,
+            record,
+            revocation_error.is_some(),
+            lang,
+        ));
     }
     let host = plugin_host::available();
     if !host {
         findings.push(json!({
             "level": "info",
             "id": Value::Null,
-            "message": "插件宿主未运行；start / call 会自动拉起",
+            "message": pick(
+                lang,
+                "插件宿主未运行；start / call 会自动拉起",
+                "plugin host is not running; start / call will launch it automatically",
+            ),
         }));
     }
     let errors = findings
@@ -3014,14 +3210,11 @@ fn doctor(printer: Printer, json: bool) -> Result<()> {
         .count();
     if printer.is_human() {
         if findings.is_empty() {
-            printer.print_section(&crate::i18n::pick(
-                printer.lang(),
-                "插件检查通过",
-                "plugin check passed",
-            ));
+            printer.print_section(&pick(printer.lang(), "插件检查通过", "plugin check passed"));
         } else {
             let mut table = compact_table();
-            table.set_header(["级别", "插件", "说明"]);
+            let h = |zh: &'static str, en: &'static str| comfy_table::Cell::new(pick(lang, zh, en));
+            table.set_header([h("级别", "level"), h("插件", "plugin"), h("说明", "detail")]);
             for finding in &findings {
                 table.add_row([
                     finding["level"].as_str().unwrap_or("info").to_owned(),
@@ -3338,6 +3531,7 @@ mod tests {
                 ("weixin.botToken".to_owned(), "tok".to_owned()),
                 ("weixin.apiBase".to_owned(), "https://a".to_owned()),
             ]),
+            Lang::Zh,
         )
         .expect("config string leaves pass");
         assert!(
@@ -3345,6 +3539,7 @@ mod tests {
                 &fillable,
                 &trigger,
                 &BTreeMap::from([("unknown".to_owned(), "x".to_owned())]),
+                Lang::Zh,
             )
             .is_err(),
             "未声明的路径必须拒绝"
@@ -3357,6 +3552,7 @@ mod tests {
                     ("weixin.botToken".to_owned(), "tok".to_owned()),
                     ("weixin.inbound".to_owned(), "true".to_owned()),
                 ]),
+                Lang::Zh,
             )
             .is_err(),
             "非字符串字段不能被登录结果回填"
@@ -3372,6 +3568,7 @@ mod tests {
                         "https://api.example.com/long/base".to_owned()
                     ),
                 ]),
+                Lang::Zh,
             )
             .is_err(),
             "超过 maxLength 必须拒绝"
@@ -3431,6 +3628,7 @@ mod tests {
             None,
             None,
             Some("v1".to_owned()),
+            Lang::Zh,
         )
         .expect_err("url with ref");
         assert!(err.to_string().contains("--ref"), "{err}");
@@ -3440,6 +3638,7 @@ mod tests {
             None,
             None,
             Some("v1".to_owned()),
+            Lang::Zh,
         )
         .expect("github with ref");
         assert_eq!(
@@ -3460,6 +3659,7 @@ mod tests {
             None,
             None,
             Some("v1".to_owned()),
+            Lang::Zh,
         )
         .expect_err("both refs");
         assert!(err.to_string().contains("--ref"), "{err}");
@@ -3468,11 +3668,15 @@ mod tests {
     /// 本地来源规范成绝对路径：`plugin update` 不该依赖当前工作目录
     #[test]
     fn relative_local_sources_become_absolute() {
-        let relative = absolute_local(PathBuf::from("plugins").join("demo")).expect("absolute");
+        let relative =
+            absolute_local(PathBuf::from("plugins").join("demo"), Lang::Zh).expect("absolute");
         assert!(relative.is_absolute(), "{relative:?}");
         assert!(relative.ends_with(Path::new("plugins").join("demo")));
 
         let base = std::env::temp_dir();
-        assert_eq!(absolute_local(base.clone()).expect("absolute"), base);
+        assert_eq!(
+            absolute_local(base.clone(), Lang::Zh).expect("absolute"),
+            base
+        );
     }
 }

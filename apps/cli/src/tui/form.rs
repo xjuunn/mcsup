@@ -34,10 +34,10 @@ pub(crate) struct Field {
 
 impl Field {
     /// 文本字段
-    pub(crate) fn text(key: &str, label: &str, value: impl Into<String>) -> Self {
+    pub(crate) fn text(key: &str, label: impl Into<String>, value: impl Into<String>) -> Self {
         Self {
             key: key.to_owned(),
-            label: label.to_owned(),
+            label: label.into(),
             value: value.into(),
             kind: FieldKind::Text,
         }
@@ -46,13 +46,13 @@ impl Field {
     /// 选择字段
     pub(crate) fn choice(
         key: &str,
-        label: &str,
+        label: impl Into<String>,
         value: impl Into<String>,
         options: Vec<String>,
     ) -> Self {
         Self {
             key: key.to_owned(),
-            label: label.to_owned(),
+            label: label.into(),
             value: value.into(),
             kind: FieldKind::Choice(options),
         }

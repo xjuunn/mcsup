@@ -98,9 +98,10 @@ impl AppDiagnostic {
     /// 并对它**不渲染消息**：用户自己按的 Ctrl-C 不是错误。
     #[must_use]
     pub(crate) fn cancelled() -> Self {
+        let lang = crate::locale::current();
         Self {
             category: ErrorCategory::Cancelled,
-            message: "已取消".to_owned(),
+            message: crate::i18n::pick(lang, "已取消", "cancelled"),
             help: None,
         }
     }
@@ -108,10 +109,19 @@ impl AppDiagnostic {
     /// 体检发现错误级问题：数据要人处理，不是程序失败
     #[must_use]
     pub(crate) fn findings(errors: usize) -> Self {
+        let lang = crate::locale::current();
         Self {
             category: ErrorCategory::Failure,
-            message: format!("发现 {errors} 个错误级问题，请按提示处理"),
-            help: Some("修复后可再次运行 `mcsup workspace doctor` 复核".to_owned()),
+            message: crate::i18n::pick(
+                lang,
+                format!("发现 {errors} 个错误级问题，请按提示处理"),
+                format!("found {errors} error-level issue(s); follow the hints"),
+            ),
+            help: Some(crate::i18n::pick(
+                lang,
+                "修复后可再次运行 `mcsup workspace doctor` 复核",
+                "run `mcsup workspace doctor` again after fixing",
+            )),
         }
     }
 }

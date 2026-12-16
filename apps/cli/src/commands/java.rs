@@ -216,13 +216,23 @@ pub(crate) async fn offer_install_missing(
     missing: MissingJava,
     printer: Printer,
 ) -> Result<bool> {
-    let remote = super::origin::remote_target(name, printer.lang())?;
-    let host = remote
-        .as_ref()
-        .map_or_else(|| "本机".to_owned(), |t| t.member.name.to_string());
+    let lang = printer.lang();
+    let remote = super::origin::remote_target(name, lang)?;
+    let host = remote.as_ref().map_or_else(
+        || crate::i18n::pick(lang, "本机", "this machine"),
+        |t| t.member.name.to_string(),
+    );
     let prompt_text = match missing {
-        MissingJava::Major(major) => format!("{host} 缺少 Java {major}，是否现在安装？"),
-        MissingJava::Any => format!("{host} 未发现任何 Java 运行时，是否现在安装？"),
+        MissingJava::Major(major) => crate::i18n::pick(
+            lang,
+            format!("{host} 缺少 Java {major}，是否现在安装？"),
+            format!("{host} is missing Java {major}; install it now?"),
+        ),
+        MissingJava::Any => crate::i18n::pick(
+            lang,
+            format!("{host} 未发现任何 Java 运行时，是否现在安装？"),
+            format!("no Java runtime found on {host}; install one now?"),
+        ),
     };
     if !prompts::confirm_or_yes(printer, &prompt_text, true)? {
         return Ok(false);

@@ -212,10 +212,18 @@ pub(crate) fn spawn_background(
         std::thread::sleep(Duration::from_millis(50));
     }
     let tail = log_tail(data_dir, 20);
-    Err(anyhow::anyhow!(
-        "agent 在 {READY_WAIT:?} 内没有就绪（pid {pid}）\n日志 {}\n{tail}",
-        log_path(data_dir).display()
-    ))
+    let lang = crate::locale::current();
+    Err(anyhow::anyhow!(crate::i18n::pick(
+        lang,
+        format!(
+            "agent 在 {READY_WAIT:?} 内没有就绪（pid {pid}）\n日志 {}\n{tail}",
+            log_path(data_dir).display()
+        ),
+        format!(
+            "agent did not become ready within {READY_WAIT:?} (pid {pid})\nlog {}\n{tail}",
+            log_path(data_dir).display()
+        ),
+    )))
 }
 
 /// 脱离终端：Unix 新进程组，Windows 分离进程 + 新进程组

@@ -7,6 +7,15 @@ use super::model::{ChoiceItem, ConsoleLine, RowItem};
 use super::notice::{Level, Notice};
 use super::tab::Tab;
 
+/// 插件安装 / 更新的动作（界面按语言渲染）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PluginVerb {
+    /// 安装
+    Install,
+    /// 更新
+    Update,
+}
+
 /// 一条后台消息
 pub(crate) enum Msg {
     /// 角落看板更新：后台任务 / 任意页面把一条通知快照发来，主循环交给
@@ -120,8 +129,8 @@ pub(crate) enum Msg {
         version: String,
         /// 待授权能力（展示标签 + 能力名 id）
         pending: Vec<ChoiceItem>,
-        /// 动作：`安装` / `更新`
-        verb: &'static str,
+        /// 动作：安装 / 更新
+        verb: PluginVerb,
         /// 插件是否声明了安装向导配置（TUI 不执行 setup，需提示用户）
         setup: bool,
         /// 失败原因

@@ -20,7 +20,7 @@ use crate::diagnostic::AppDiagnostic;
 use crate::output::Printer;
 use crate::progress::{BarSink, TaskSpinner};
 use crate::prompts::{
-    Backable, EnterMode, NEXT_PAGE, PREV_PAGE, ScopeHint, ScopedChoice, Single,
+    Backable, EnterMode, ScopeHint, ScopedChoice, Single, next_page, prev_page,
     select_filter_backable, with_pagers,
 };
 use anyhow::{Context, Result};
@@ -159,11 +159,27 @@ async fn pick_by_project(
 ) -> Result<PickedModpack> {
     // 详情与版本一起取回、取完再打印：分两次取会让详情先上屏，随后才出现
     // 版本选择，看起来闪一下。
-    let spinner = TaskSpinner::new(format!("获取 {project} 详情与版本"), printer.is_human());
+    let lang = printer.lang();
+    let spinner = TaskSpinner::new(
+        crate::i18n::pick(
+            lang,
+            format!("获取 {project} 详情与版本"),
+            format!("fetching details and versions of {project}"),
+        ),
+        printer.is_human(),
+    );
     let (detail, versions) = tokio::join!(source.detail(project), source.versions(project));
     spinner.finish();
-    let detail = detail.context("获取整合包详情失败")?;
-    let versions = versions.context("获取整合包版本失败")?;
+    let detail = detail.context(crate::i18n::pick(
+        lang,
+        "获取整合包详情失败",
+        "failed to fetch modpack details",
+    ))?;
+    let versions = versions.context(crate::i18n::pick(
+        lang,
+        "获取整合包版本失败",
+        "failed to fetch modpack versions",
+    ))?;
     print_detail(&detail, printer)?;
     let title = detail.summary.title.clone();
     let version = match version_hint {
@@ -223,11 +239,27 @@ async fn run_wizard(
             Wizard::Modpack { id, keyword, page } => {
                 // 详情与版本同屏：两者一起取回、一起呈现，打印完详情紧接着就是
                 // 版本选择；先打印再取版本会让简介和版本列表分两次出现。
-                let spinner = TaskSpinner::new(format!("获取 {id} 详情与版本"), printer.is_human());
+                let lang = printer.lang();
+                let spinner = TaskSpinner::new(
+                    crate::i18n::pick(
+                        lang,
+                        format!("获取 {id} 详情与版本"),
+                        format!("fetching details and versions of {id}"),
+                    ),
+                    printer.is_human(),
+                );
                 let (detail, versions) = tokio::join!(source.detail(&id), source.versions(&id));
                 spinner.finish();
-                let detail = detail.context("获取整合包详情失败")?;
-                let versions = versions.context("获取整合包版本失败")?;
+                let detail = detail.context(crate::i18n::pick(
+                    lang,
+                    "获取整合包详情失败",
+                    "failed to fetch modpack details",
+                ))?;
+                let versions = versions.context(crate::i18n::pick(
+                    lang,
+                    "获取整合包版本失败",
+                    "failed to fetch modpack versions",
+                ))?;
                 print_detail(&detail, printer)?;
                 let title = detail.summary.title.clone();
 
@@ -286,16 +318,28 @@ async fn browse_results(
     if let Some(keyword) = keyword {
         query = query.keyword(keyword);
     }
+    let lang = printer.lang();
     let spinner = TaskSpinner::new(
-        match keyword {
-            Some(keyword) => format!("搜索整合包「{keyword}」"),
-            None => "浏览整合包".to_owned(),
-        },
+        crate::i18n::pick(
+            lang,
+            match keyword {
+                Some(keyword) => format!("搜索整合包「{keyword}」"),
+                None => "浏览整合包".to_owned(),
+            },
+            match keyword {
+                Some(keyword) => format!("searching modpacks \"{keyword}\""),
+                None => "browsing modpacks".to_owned(),
+            },
+        ),
         printer.is_human(),
     );
     let search = source.search(&query).await;
     spinner.finish();
-    let search = search.context("搜索整合包失败")?;
+    let search = search.context(crate::i18n::pick(
+        lang,
+        "搜索整合包失败",
+        "modpack search failed",
+    ))?;
 
     let hits: Vec<ScopedChoice> = search
         .hits
@@ -306,10 +350,10 @@ async fn browse_results(
                 .with_display(hit.title.clone())
         })
         .collect();
-    let choices = with_pagers(hits, search.offset, search.total, page);
+    let choices = with_pagers(hits, search.offset, search.total, page, lang);
 
     // 0 条也要进入选择器：空列表 + Esc 返回上一级，而不是让整个命令退出。
-    let label = results_label(keyword, search.total, page);
+    let label = results_label(lang, keyword, search.total, page);
     // 搜索结果页的 Esc 回到推荐列表；推荐列表本身按 Esc 取消本次创建。
     let esc_help = if keyword.is_some() {
         crate::i18n::pick(
@@ -333,11 +377,19 @@ async fn browse_results(
     )? {
         Backable::Back => Ok(Browse::Back),
         Backable::Search(keyword) => Ok(Browse::Search(keyword)),
-        Backable::Picked(picked) if picked == NEXT_PAGE => Ok(Browse::Page(page.saturating_add(1))),
-        Backable::Picked(picked) if picked == PREV_PAGE => Ok(Browse::Page(page.saturating_sub(1))),
-        Backable::Picked(picked) => extract_id(&picked)
-            .map(Browse::Pick)
-            .ok_or_else(|| anyhow::anyhow!("无效选择: {picked}")),
+        Backable::Picked(picked) if picked == next_page(lang) => {
+            Ok(Browse::Page(page.saturating_add(1)))
+        }
+        Backable::Picked(picked) if picked == prev_page(lang) => {
+            Ok(Browse::Page(page.saturating_sub(1)))
+        }
+        Backable::Picked(picked) => extract_id(&picked).map(Browse::Pick).ok_or_else(|| {
+            anyhow::anyhow!(crate::i18n::pick(
+                lang,
+                format!("无效选择: {picked}"),
+                format!("invalid choice: {picked}"),
+            ))
+        }),
     }
 }
 
@@ -345,19 +397,43 @@ async fn browse_results(
 ///
 /// 标题同时是输入行的前缀：有关键词时带上它，让用户一眼看到当前列表
 /// 是按什么搜出来的；写「搜索」而不是「选择」，提示这一行是搜索框。
-fn results_label(keyword: Option<&str>, total: u64, page: u32) -> String {
+fn results_label(
+    lang: crate::locale::Lang,
+    keyword: Option<&str>,
+    total: u64,
+    page: u32,
+) -> String {
     if total == 0 {
         return match keyword {
-            Some(keyword) => format!("搜索整合包「{keyword}」 · 没有匹配结果"),
-            None => "搜索整合包 · 没有可用的整合包".to_owned(),
+            Some(keyword) => crate::i18n::pick(
+                lang,
+                format!("搜索整合包「{keyword}」 · 没有匹配结果"),
+                format!("search modpacks \"{keyword}\" · no matches"),
+            ),
+            None => crate::i18n::pick(
+                lang,
+                "搜索整合包 · 没有可用的整合包".to_owned(),
+                "search modpacks · no modpacks available".to_owned(),
+            ),
         };
     }
     match keyword {
-        Some(keyword) => format!(
-            "搜索整合包「{keyword}」 · 第 {} 页 · 共 {total} 个结果",
-            page + 1
+        Some(keyword) => crate::i18n::pick(
+            lang,
+            format!(
+                "搜索整合包「{keyword}」 · 第 {} 页 · 共 {total} 个结果",
+                page + 1
+            ),
+            format!(
+                "search modpacks \"{keyword}\" · page {} · {total} result(s)",
+                page + 1
+            ),
         ),
-        None => format!("搜索整合包 · 第 {} 页 · 共 {total} 个", page + 1),
+        None => crate::i18n::pick(
+            lang,
+            format!("搜索整合包 · 第 {} 页 · 共 {total} 个", page + 1),
+            format!("search modpacks · page {} · {total} total", page + 1),
+        ),
     }
 }
 
@@ -387,9 +463,15 @@ async fn finish_pick(
     //
     // 模组包名 + 版本很长，放进进度条前缀会挤占/换行；spinner 阶段照常显示，
     // 进度条接管时移到上一行，栏内只保留固定短标签。
-    let detail = format!("取回整合包 {title} {}", version.version_number);
+    let lang = printer.lang();
+    let detail = crate::i18n::pick(
+        lang,
+        format!("取回整合包 {title} {}", version.version_number),
+        format!("fetching modpack {title} {}", version.version_number),
+    );
     let spinner = TaskSpinner::new(detail.clone(), printer.is_human());
-    let sink = BarSink::new(spinner.handle(), "取回").with_detail(detail);
+    let sink = BarSink::new(spinner.handle(), crate::i18n::pick(lang, "取回", "fetch"))
+        .with_detail(detail);
     let prepared = service
         .prepare(
             project,
@@ -402,7 +484,11 @@ async fn finish_pick(
             &CancellationToken::new(),
         )
         .await
-        .context("读取整合包清单失败")?;
+        .context(crate::i18n::pick(
+            lang,
+            "读取整合包清单失败",
+            "failed to read the modpack manifest",
+        ))?;
     spinner.finish();
     let minecraft = prepared
         .minecraft_version()
@@ -453,24 +539,51 @@ struct DetailJson<'a> {
 /// 详情字段：标签 + 值，顺序即展示顺序
 ///
 /// 可选字段（slug / 作者 / 许可证）缺省时不占行。
-fn detail_rows(detail: &ModpackDetail) -> Vec<(&'static str, String)> {
+fn detail_rows(lang: crate::locale::Lang, detail: &ModpackDetail) -> Vec<(&'static str, String)> {
     let summary = &detail.summary;
-    let mut rows = vec![("标题", summary.title.clone()), ("ID", summary.id.clone())];
+    let mut rows = vec![
+        (
+            crate::i18n::text(lang, "标题", "title"),
+            summary.title.clone(),
+        ),
+        ("ID", summary.id.clone()),
+    ];
     if let Some(slug) = summary.slug.as_deref() {
         rows.push(("slug", slug.to_owned()));
     }
     if let Some(author) = summary.author.as_deref() {
-        rows.push(("作者", author.to_owned()));
+        rows.push((crate::i18n::text(lang, "作者", "author"), author.to_owned()));
     }
-    rows.push(("加载器", summary.loaders.join(", ")));
-    rows.push(("游戏版本", join_versions(&summary.game_versions)));
-    rows.push(("下载量", summary.downloads.to_string()));
+    rows.push((
+        crate::i18n::text(lang, "加载器", "loaders"),
+        summary.loaders.join(", "),
+    ));
+    rows.push((
+        crate::i18n::text(lang, "游戏版本", "game versions"),
+        join_versions(lang, &summary.game_versions),
+    ));
+    rows.push((
+        crate::i18n::text(lang, "下载量", "downloads"),
+        summary.downloads.to_string(),
+    ));
     if let Some(license) = summary.license.as_deref() {
-        rows.push(("许可证", license.to_owned()));
+        rows.push((
+            crate::i18n::text(lang, "许可证", "license"),
+            license.to_owned(),
+        ));
     }
-    rows.push(("来源", detail.source_name.to_owned()));
-    rows.push(("页面", detail.page_url.clone()));
-    rows.push(("简介", summary.description.clone()));
+    rows.push((
+        crate::i18n::text(lang, "来源", "source"),
+        detail.source_name.to_owned(),
+    ));
+    rows.push((
+        crate::i18n::text(lang, "页面", "page"),
+        detail.page_url.clone(),
+    ));
+    rows.push((
+        crate::i18n::text(lang, "简介", "description"),
+        summary.description.clone(),
+    ));
     rows
 }
 
@@ -480,7 +593,10 @@ fn detail_rows(detail: &ModpackDetail) -> Vec<(&'static str, String)> {
 /// 同一屏出现，边框只会挤占宽度。
 fn print_detail(detail: &ModpackDetail, printer: Printer) -> Result<()> {
     if printer.is_human() {
-        printer.print_section(&crate::output::render_fields(&detail_rows(detail)));
+        printer.print_section(&crate::output::render_fields(&detail_rows(
+            printer.lang(),
+            detail,
+        )));
         return Ok(());
     }
     let summary = &detail.summary;
@@ -556,18 +672,19 @@ fn no_available_version(lang: crate::locale::Lang) -> AppDiagnostic {
 /// 即使只有一个候选也照常提问：这一步之后就要下载几百 MB，不能让用户
 /// 「没看见版本号就开始装」。
 fn pick_version(versions: &[ModpackVersion], printer: Printer) -> Result<ModpackVersion> {
+    let lang = printer.lang();
     if versions.is_empty() {
-        return Err(no_available_version(printer.lang()).into());
+        return Err(no_available_version(lang).into());
     }
     let pool = version_pool(versions);
     let shown: Vec<&ModpackVersion> = pool.iter().take(VERSION_SHOW_LIMIT).copied().collect();
     let choices: Vec<ScopedChoice> = shown
         .iter()
-        .map(|version| ScopedChoice::new(version_label(version), false))
+        .map(|version| ScopedChoice::new(version_label(lang, version), false))
         .collect();
     let picked = crate::prompts::select_filter_scoped(
-        printer.lang(),
-        "选择整合包版本",
+        lang,
+        &crate::i18n::pick(lang, "选择整合包版本", "choose a modpack version"),
         &choices,
         no_scope(),
         // 只有一版也要选：选中之后就要下载，不能让用户没看见版本号就开始
@@ -575,9 +692,15 @@ fn pick_version(versions: &[ModpackVersion], printer: Printer) -> Result<Modpack
     )?;
     shown
         .into_iter()
-        .find(|version| version_label(version) == picked)
+        .find(|version| version_label(lang, version) == picked)
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("无效选择: {picked}"))
+        .ok_or_else(|| {
+            anyhow::anyhow!(crate::i18n::pick(
+                lang,
+                format!("无效选择: {picked}"),
+                format!("invalid choice: {picked}"),
+            ))
+        })
 }
 
 /// 安装前确认：整合包动辄几百 MB，选中版本后必须再确认一次才下载
@@ -607,16 +730,16 @@ fn confirm_install(
 }
 
 /// 版本列表里的一行展示
-fn version_label(version: &ModpackVersion) -> String {
+fn version_label(lang: crate::locale::Lang, version: &ModpackVersion) -> String {
     let mut label = format!(
         "{} · {} · MC {} · {}",
         version.version_number,
         version.channel,
-        join_versions(&version.game_versions),
+        join_versions(lang, &version.game_versions),
         version.loaders.join(",")
     );
     if version.has_server_file {
-        label.push_str(" · 服务端");
+        label.push_str(&crate::i18n::pick(lang, " · 服务端", " · server"));
     }
     label
 }
@@ -637,12 +760,12 @@ fn pick_version_backable(
     let shown: Vec<&ModpackVersion> = pool.iter().take(VERSION_SHOW_LIMIT).copied().collect();
     let choices: Vec<ScopedChoice> = shown
         .iter()
-        .map(|version| ScopedChoice::new(version_label(version), false))
+        .map(|version| ScopedChoice::new(version_label(lang, version), false))
         .collect();
     let esc_help = crate::i18n::pick(lang, "返回上一步", "goes back");
     match select_filter_backable(
         lang,
-        "选择整合包版本",
+        &crate::i18n::pick(lang, "选择整合包版本", "choose a modpack version"),
         &choices,
         no_scope(),
         &esc_help,
@@ -651,23 +774,41 @@ fn pick_version_backable(
     )? {
         Backable::Back => Ok(None),
         // 版本候选就是全部可选值，不存在「按关键词去远端搜」这一步
-        Backable::Search(_) => Err(anyhow::anyhow!("版本选择不接受搜索关键词")),
+        Backable::Search(_) => Err(anyhow::anyhow!(crate::i18n::pick(
+            lang,
+            "版本选择不接受搜索关键词",
+            "version selection does not accept a search keyword",
+        ))),
         Backable::Picked(picked) => shown
             .into_iter()
-            .find(|version| version_label(version) == picked)
+            .find(|version| version_label(lang, version) == picked)
             .cloned()
             .map(Some)
-            .ok_or_else(|| anyhow::anyhow!("无效选择: {picked}")),
+            .ok_or_else(|| {
+                anyhow::anyhow!(crate::i18n::pick(
+                    lang,
+                    format!("无效选择: {picked}"),
+                    format!("invalid choice: {picked}"),
+                ))
+            }),
     }
 }
 
 /// 版本列表压缩展示：超过 6 个用 `…` 收尾
-fn join_versions(versions: &[String]) -> String {
+fn join_versions(lang: crate::locale::Lang, versions: &[String]) -> String {
     const SHOW: usize = 6;
     if versions.len() <= SHOW {
         return versions.join(", ");
     }
-    format!("{} 等 {} 个", versions[..SHOW].join(", "), versions.len())
+    crate::i18n::pick(
+        lang,
+        format!("{} 等 {} 个", versions[..SHOW].join(", "), versions.len()),
+        format!(
+            "{} and {} more",
+            versions[..SHOW].join(", "),
+            versions.len()
+        ),
+    )
 }
 
 /// 整合包核心的来源：清单若有加载器版本就固定它
@@ -694,6 +835,7 @@ fn core_source_for_modpack(
 /// # Errors
 ///
 /// 取回失败、清单非法、核心安装失败、文件下载失败时返回错误
+#[allow(clippy::too_many_lines)] // 取回、装核心、铺文件、复核按流程顺序写在一起更易核对
 pub(crate) async fn install_modpack(
     name: &str,
     server_dir: &Path,
@@ -736,7 +878,11 @@ pub(crate) async fn install_modpack(
     let prepared = service
         .prepare(&picked.project_id, options, &CancellationToken::new())
         .await
-        .context("取回整合包失败")?;
+        .context(crate::i18n::pick(
+            printer.lang(),
+            "取回整合包失败",
+            "failed to fetch the modpack",
+        ))?;
     spinner.finish();
 
     // 2. 装加载器核心：清单声明的 loader 决定变体
@@ -760,9 +906,15 @@ pub(crate) async fn install_modpack(
     // 文案里不写文件数：清单里的仅客户端模组要等 `apply` 询问上游元数据后
     // 才会剔除（实测一个 30 项的清单实际落盘 28 个），在这里先报一个数字就会
     // 与结果不符。实际数量由结束后的输出给出。
-    let detail = format!("布置整合包 {name}");
+    let lang = printer.lang();
+    let detail = crate::i18n::pick(
+        lang,
+        format!("布置整合包 {name}"),
+        format!("applying modpack to {name}"),
+    );
     let spinner = TaskSpinner::new(detail.clone(), printer.is_human());
-    let sink = BarSink::new(spinner.handle(), "布置").with_detail(detail);
+    let sink = BarSink::new(spinner.handle(), crate::i18n::pick(lang, "布置", "apply"))
+        .with_detail(detail);
     let cancel = CancellationToken::new();
     let result = service
         .apply(&prepared, server_dir, Some(&sink), &cancel)
@@ -973,7 +1125,11 @@ fn print_withdrawn_rescues(printer: Printer, rescues: &[mcsup::service::Withdraw
                 ),
             )
         };
-        crate::output::print_line(&format!("  - {}（{reason}）", file_name(&rescue.file)));
+        crate::output::print_line(&crate::i18n::pick(
+            printer.lang(),
+            format!("  - {}（{reason}）", file_name(&rescue.file)),
+            format!("  - {} ({reason})", file_name(&rescue.file)),
+        ));
     }
 }
 
@@ -1100,16 +1256,19 @@ mod tests {
     #[test]
     fn results_label_explains_empty_search() {
         assert_eq!(
-            results_label(Some("音乐"), 0, 0),
+            results_label(crate::locale::Lang::Zh, Some("音乐"), 0, 0),
             "搜索整合包「音乐」 · 没有匹配结果"
         );
-        assert_eq!(results_label(None, 0, 0), "搜索整合包 · 没有可用的整合包");
         assert_eq!(
-            results_label(Some("fab"), 42, 2),
+            results_label(crate::locale::Lang::Zh, None, 0, 0),
+            "搜索整合包 · 没有可用的整合包"
+        );
+        assert_eq!(
+            results_label(crate::locale::Lang::Zh, Some("fab"), 42, 2),
             "搜索整合包「fab」 · 第 3 页 · 共 42 个结果"
         );
         assert_eq!(
-            results_label(None, 42, 2),
+            results_label(crate::locale::Lang::Zh, None, 42, 2),
             "搜索整合包 · 第 3 页 · 共 42 个"
         );
     }
@@ -1146,16 +1305,16 @@ mod tests {
         ];
         let pool = version_pool(&versions);
         assert_eq!(pool[0].version_number, "2.3");
-        assert!(version_label(pool[0]).contains("服务端"));
-        assert!(!version_label(pool[2]).contains("服务端"));
+        assert!(version_label(crate::locale::Lang::Zh, pool[0]).contains("服务端"));
+        assert!(!version_label(crate::locale::Lang::Zh, pool[2]).contains("服务端"));
     }
 
     #[test]
     fn join_versions_truncates_long_lists() {
         let short = vec!["1.21.1".to_owned()];
-        assert_eq!(join_versions(&short), "1.21.1");
+        assert_eq!(join_versions(crate::locale::Lang::Zh, &short), "1.21.1");
         let long: Vec<String> = (0..10).map(|i| format!("1.{i}")).collect();
-        let joined = join_versions(&long);
+        let joined = join_versions(crate::locale::Lang::Zh, &long);
         assert!(joined.contains("等 10 个"), "{joined}");
     }
 
@@ -1189,7 +1348,7 @@ mod tests {
     /// 关心「哪些行会出现」。
     #[test]
     fn detail_rows_skip_missing_optional_fields() {
-        let rows = detail_rows(&modpack_detail(false));
+        let rows = detail_rows(crate::locale::Lang::Zh, &modpack_detail(false));
         let labels: Vec<&str> = rows.iter().map(|(label, _)| *label).collect();
         assert!(!labels.contains(&"slug"), "{labels:?}");
         assert!(!labels.contains(&"作者"), "{labels:?}");

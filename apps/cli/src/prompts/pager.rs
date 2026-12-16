@@ -6,16 +6,23 @@
 //!
 //! 只做「往列表末尾接两项」，不认识网络也不认识业务类型。
 
+use crate::locale::Lang;
 use crate::prompts::ScopedChoice;
 
 /// 下一页的列表项文案
 ///
 /// 前缀是箭头，不可能出现在项目标题里，因此翻页项不会与真实命中重名——
 /// 调用方按标签反查命中项时不会误判。
-pub(crate) const NEXT: &str = "→ 下一页";
+#[must_use]
+pub(crate) fn next(lang: Lang) -> &'static str {
+    crate::i18n::text(lang, "→ 下一页", "→ next page")
+}
 
 /// 上一页的列表项文案
-pub(crate) const PREV: &str = "← 上一页";
+#[must_use]
+pub(crate) fn prev(lang: Lang) -> &'static str {
+    crate::i18n::text(lang, "← 上一页", "← previous page")
+}
 
 /// 给一页结果接上翻页项：命中项在前，上一页在上、下一页在下
 ///
@@ -27,13 +34,14 @@ pub(crate) fn with_pagers(
     offset: u32,
     total: u64,
     page: u32,
+    lang: Lang,
 ) -> Vec<ScopedChoice> {
     let more = u64::from(offset) + choices.len() as u64;
     if page > 0 {
-        choices.push(ScopedChoice::new(PREV, false));
+        choices.push(ScopedChoice::new(prev(lang), false));
     }
     if more < total {
-        choices.push(ScopedChoice::new(NEXT, false));
+        choices.push(ScopedChoice::new(next(lang), false));
     }
     choices
 }
@@ -55,38 +63,38 @@ mod tests {
     /// 一页装得下就没有翻页项
     #[test]
     fn no_pager_when_everything_fits() {
-        let choices = with_pagers(hits(20), 0, 20, 0);
+        let choices = with_pagers(hits(20), 0, 20, 0, Lang::Zh);
         assert_eq!(choices.len(), 20);
-        assert!(!labels(&choices).contains(&NEXT));
-        assert!(!labels(&choices).contains(&PREV));
+        assert!(!labels(&choices).contains(&next(Lang::Zh)));
+        assert!(!labels(&choices).contains(&prev(Lang::Zh)));
     }
 
     /// 首页只有下一页；末页只有上一页
     #[test]
     fn pager_follows_position_in_the_result_set() {
-        let first_choices = with_pagers(hits(20), 0, 42, 0);
+        let first_choices = with_pagers(hits(20), 0, 42, 0, Lang::Zh);
         let first = labels(&first_choices);
-        assert_eq!(first[first.len() - 1], NEXT, "首页末尾是下一页");
-        assert!(!first.contains(&PREV), "首页没有上一页");
+        assert_eq!(first[first.len() - 1], next(Lang::Zh), "首页末尾是下一页");
+        assert!(!first.contains(&prev(Lang::Zh)), "首页没有上一页");
 
-        let last_choices = with_pagers(hits(2), 40, 42, 2);
+        let last_choices = with_pagers(hits(2), 40, 42, 2, Lang::Zh);
         let last = labels(&last_choices);
-        assert_eq!(last[last.len() - 1], PREV, "末页只有上一页");
-        assert!(!last.contains(&NEXT), "末页没有下一页");
+        assert_eq!(last[last.len() - 1], prev(Lang::Zh), "末页只有上一页");
+        assert!(!last.contains(&next(Lang::Zh)), "末页没有下一页");
     }
 
     /// 中间页两项都在：上一页在上、下一页在下
     #[test]
     fn middle_page_has_both_in_reading_order() {
-        let middle_choices = with_pagers(hits(20), 20, 42, 1);
+        let middle_choices = with_pagers(hits(20), 20, 42, 1, Lang::Zh);
         let middle = labels(&middle_choices);
-        assert_eq!(middle[middle.len() - 2], PREV, "上一页在上");
-        assert_eq!(middle[middle.len() - 1], NEXT, "下一页在下");
+        assert_eq!(middle[middle.len() - 2], prev(Lang::Zh), "上一页在上");
+        assert_eq!(middle[middle.len() - 1], next(Lang::Zh), "下一页在下");
     }
 
     /// 空结果不生成翻页项：0 条时整页就是空的，只留 Esc 返回上一级
     #[test]
     fn empty_page_has_no_pager() {
-        assert!(with_pagers(Vec::new(), 0, 0, 0).is_empty());
+        assert!(with_pagers(Vec::new(), 0, 0, 0, Lang::Zh).is_empty());
     }
 }

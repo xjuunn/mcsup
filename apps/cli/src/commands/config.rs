@@ -124,21 +124,33 @@ fn resolve_value(
 ///
 /// 直接匹配错误本身而不是 `kind()` 再二次解构：键与变体是一一对应的，
 /// 先取 kind 再拆字段等于把同一份信息读两遍，还得为「不可能」的分支写兜底。
-fn describe_value_error(err: &ConfigValueError) -> String {
+fn describe_value_error(err: &ConfigValueError, lang: crate::locale::Lang) -> String {
     match err {
         // 内层 `reason` 是库给出的英文短语，保留原文便于排查
         ConfigValueError::Path {
             key, value, reason, ..
-        } => format!("{key} 不是可用路径: {value}（{reason}）"),
+        } => crate::i18n::pick(
+            lang,
+            format!("{key} 不是可用路径: {value}（{reason}）"),
+            format!("{key} is not a usable path: {value} ({reason})"),
+        ),
         ConfigValueError::Number {
             key,
             value,
             min,
             max,
-        } => format!("{key} 需要是 {min}–{max} 之间的整数，当前是 {value}"),
+        } => crate::i18n::pick(
+            lang,
+            format!("{key} 需要是 {min}–{max} 之间的整数，当前是 {value}"),
+            format!("{key} must be an integer between {min}-{max}, got {value}"),
+        ),
         ConfigValueError::Entry {
             key, value, reason, ..
-        } => format!("{key} 的项 {value} 不是可用的镜像前缀（{reason}）"),
+        } => crate::i18n::pick(
+            lang,
+            format!("{key} 的项 {value} 不是可用的镜像前缀（{reason}）"),
+            format!("{key} entry {value} is not a usable mirror prefix ({reason})"),
+        ),
         // 库的错误枚举是对外契约，新增变体先以英文原文兜底，避免入口因
         // 版本不一致而无法渲染；具体文案应在升级入口时补齐。
         _ => err.to_string(),
@@ -244,7 +256,7 @@ fn set(file: &ConfigFile, key: &str, value: &str, printer: Printer) -> Result<()
     let mut cfg = file.load()?;
     cfg.set(key, value).map_err(|err| {
         AppDiagnostic::usage(
-            describe_value_error(&err),
+            describe_value_error(&err, printer.lang()),
             Some(crate::i18n::pick(
                 printer.lang(),
                 format!("`mcsup config set {} <值>`", key.as_str()),

@@ -475,7 +475,11 @@ fn build_table(audit: &ModAudit, target: &ServerTarget, lang: Lang) -> Table {
         };
         let java = match (cap.java_required, cap.java_compiled) {
             (Some(req), Some(comp)) if req == comp => comp.to_string(),
-            (Some(req), Some(comp)) => format!("{req}(声明)/{comp}(编译)"),
+            (Some(req), Some(comp)) => crate::i18n::pick(
+                lang,
+                format!("{req}(声明)/{comp}(编译)"),
+                format!("{req}(declared)/{comp}(compiled)"),
+            ),
             (Some(req), None) => req.to_string(),
             (None, Some(comp)) => comp.to_string(),
             (None, None) => "-".to_owned(),

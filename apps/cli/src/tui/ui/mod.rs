@@ -13,6 +13,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use crate::i18n::pick;
+use crate::locale::Lang;
 use crate::tui::app::{App, Pane};
 use crate::tui::command;
 use crate::tui::keys::{self, Mode};
@@ -21,33 +23,63 @@ use crate::tui::theme::Theme;
 use crate::tui::widgets;
 
 /// 底部状态栏里的全局快捷键提示
-const FOOTER_HINTS: &[(&str, &str)] = &[
-    ("Space", "菜单"),
-    ("1-8", "页签"),
-    (":", "命令"),
-    ("?", "帮助"),
-    ("q", "退出"),
-];
+fn footer_hints(lang: Lang) -> Vec<(&'static str, &'static str)> {
+    const HINTS: &[(&str, crate::i18n::BiText)] = &[
+        ("Space", crate::i18n::bi("菜单", "menu")),
+        ("1-8", crate::i18n::bi("页签", "tabs")),
+        (":", crate::i18n::bi("命令", "command")),
+        ("?", crate::i18n::bi("帮助", "help")),
+        ("q", crate::i18n::bi("退出", "quit")),
+    ];
+    HINTS.iter().map(|(k, d)| (*k, d.get(lang))).collect()
+}
 
 /// 帮助页 / 浮层里的键位概览
-pub(crate) const HELP_ENTRIES: &[(&str, &str)] = &[
-    ("1-8 / Tab", "切换页签"),
-    ("j / k  ↑↓", "上移 / 下移"),
-    ("g g / G", "到顶 / 到底"),
-    ("h / l", "聚焦列表 / 控制台"),
-    ("Enter", "打开 / 聚焦"),
-    ("Space", "leader 菜单（which-key）"),
-    ("Space s/x/R", "启动 / 停止 / 重启"),
-    ("v", "多选模式"),
-    (":", "命令模式"),
-    ("/", "搜索"),
-    ("?", "帮助"),
-    ("q / Ctrl+C", "退出"),
-];
+pub(crate) fn help_entries(lang: Lang) -> Vec<(&'static str, &'static str)> {
+    vec![
+        (
+            "1-8 / Tab",
+            crate::i18n::text(lang, "切换页签", "switch tabs"),
+        ),
+        (
+            "j / k  ↑↓",
+            crate::i18n::text(lang, "上移 / 下移", "move up / down"),
+        ),
+        (
+            "g g / G",
+            crate::i18n::text(lang, "到顶 / 到底", "go to top / bottom"),
+        ),
+        (
+            "h / l",
+            crate::i18n::text(lang, "聚焦列表 / 控制台", "focus list / console"),
+        ),
+        (
+            "Enter",
+            crate::i18n::text(lang, "打开 / 聚焦", "open / focus"),
+        ),
+        (
+            "Space",
+            crate::i18n::text(lang, "leader 菜单（which-key）", "leader menu (which-key)"),
+        ),
+        (
+            "Space s/x/R",
+            crate::i18n::text(lang, "启动 / 停止 / 重启", "start / stop / restart"),
+        ),
+        (
+            "v",
+            crate::i18n::text(lang, "多选模式", "multi-select mode"),
+        ),
+        (":", crate::i18n::text(lang, "命令模式", "command mode")),
+        ("/", crate::i18n::text(lang, "搜索", "search")),
+        ("?", crate::i18n::text(lang, "帮助", "help")),
+        ("q / Ctrl+C", crate::i18n::text(lang, "退出", "quit")),
+    ]
+}
 
 /// 绘制整屏
 pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     let theme = app.theme;
+    let lang = app.lang();
     let area = frame.area();
     frame.render_widget(ratatui::widgets::Block::default().style(theme.text()), area);
 
@@ -59,8 +91,8 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     ])
     .split(area);
 
-    widgets::header(frame, rows[0], theme, &app.view.name);
-    widgets::tab_bar(frame, rows[1], theme, app.tab);
+    widgets::header(frame, rows[0], theme, &app.view.name, lang);
+    widgets::tab_bar(frame, rows[1], theme, app.tab, lang);
     render_body(frame, rows[2], app, theme);
 
     match app.mode {
@@ -71,7 +103,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             rows[3],
             theme,
             app.mode,
-            FOOTER_HINTS,
+            &footer_hints(lang),
             app.toast.as_deref(),
         ),
     }
@@ -82,32 +114,32 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         widgets::which_key(frame, rows[2], theme, &prefix, &wk);
     }
     if app.mode == Mode::Command && !app.command_line.text().trim().is_empty() {
-        let items = command::complete(app.command_line.text());
-        widgets::completions(frame, rows[2], theme, &items);
+        let items = command::complete(app.command_line.text(), lang);
+        widgets::completions(frame, rows[2], theme, &items, lang);
     }
 
     if app.help_open {
-        widgets::help_overlay(frame, rows[2], theme, HELP_ENTRIES);
+        widgets::help_overlay(frame, rows[2], theme, &help_entries(lang), lang);
     }
     if app.keymap_open {
-        widgets::keymap_overlay(frame, rows[2], theme, app.mode, keys::all());
+        widgets::keymap_overlay(frame, rows[2], theme, app.mode, keys::all(), lang);
     }
     match &app.modal {
         Some(crate::tui::app::Modal::Form { form, .. }) => {
-            widgets::form_modal(frame, area, theme, form);
+            widgets::form_modal(frame, area, theme, form, lang);
         }
         Some(crate::tui::app::Modal::Confirm { dialog, .. }) => {
-            widgets::confirm_modal(frame, area, theme, dialog);
+            widgets::confirm_modal(frame, area, theme, dialog, lang);
         }
         Some(crate::tui::app::Modal::Picker { picker, .. }) => {
-            widgets::picker_modal(frame, area, theme, picker);
+            widgets::picker_modal(frame, area, theme, picker, lang);
         }
         Some(crate::tui::app::Modal::Info {
             title,
             body,
             scroll,
         }) => {
-            widgets::info_modal(frame, area, theme, title, body, *scroll);
+            widgets::info_modal(frame, area, theme, title, body, *scroll, lang);
         }
         None => {}
     }
@@ -116,15 +148,24 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     // 仲裁：模态浮层、帮助 / 键位浮层是用户主动打开的焦点，优先级高于角标
     // （避免盖住正在操作的内容）；这些浮层未开时才画角标。
     if app.modal.is_none() && !app.help_open && !app.keymap_open && app.notice.is_busy() {
-        widgets::notice_panel(frame, rows[2], theme, &app.notice);
+        widgets::notice_panel(frame, rows[2], theme, &app.notice, lang);
     }
 }
 
 /// 主体区
 fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
+    let lang = app.lang();
     match app.tab {
         Tab::Servers => render_servers(frame, area, app, theme),
-        Tab::Help => render_pairs(frame, area, theme, "帮助", HELP_ENTRIES, None),
+        Tab::Help => render_pairs(
+            frame,
+            area,
+            theme,
+            crate::i18n::text(lang, "帮助", "help"),
+            &help_entries(lang),
+            None,
+            lang,
+        ),
         _ => {
             let rows: Vec<(&str, &str)> = app
                 .tab_rows
@@ -135,9 +176,10 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
                 frame,
                 area,
                 theme,
-                app.tab.label(),
+                app.tab.label(lang),
                 &rows,
                 Some(app.row_selected),
+                lang,
             );
         }
     }
@@ -145,6 +187,7 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
 
 /// Servers 页：宽屏左右分栏（列表 + 控制台），窄屏只显示当前聚焦的一栏
 fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
+    let lang = app.lang();
     let focus = if app.pane == Pane::Console {
         panes::PaneFocus::Detail
     } else {
@@ -154,7 +197,7 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
 
     if let Some(list_area) = layout.primary {
         if app.view.servers.is_empty() {
-            list::render_empty(frame, list_area, theme, app.pane == Pane::List);
+            list::render_empty(frame, list_area, theme, app.pane == Pane::List, lang);
         } else {
             list::render(
                 frame,
@@ -164,14 +207,21 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
                 &app.selection,
                 app.pane == Pane::List,
                 &app.notice,
+                lang,
             );
         }
     }
 
     if let Some(console_area) = layout.detail {
         let title = app.view.current().map_or_else(
-            || "控制台".to_owned(),
-            |s| format!("控制台 · {} · {} · {}", s.name, s.origin, s.memory),
+            || pick(lang, "控制台", "console"),
+            |s| {
+                pick(
+                    lang,
+                    format!("控制台 · {} · {} · {}", s.name, s.origin, s.memory),
+                    format!("console · {} · {} · {}", s.name, s.origin, s.memory),
+                )
+            },
         );
         console::render(
             frame,
@@ -183,6 +233,7 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
             &app.input,
             app.mode == Mode::Insert,
             app.pane == Pane::Console,
+            lang,
         );
     }
 }
@@ -195,6 +246,7 @@ fn render_pairs(
     title: &str,
     rows: &[(&str, &str)],
     selected: Option<usize>,
+    lang: Lang,
 ) {
     let block = widgets::panel(theme, title, true);
     let inner = block.inner(area);
@@ -205,7 +257,7 @@ fn render_pairs(
     if rows.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "（空）",
+                crate::i18n::text(lang, "（空）", "(empty)"),
                 Style::default().fg(theme.dim),
             )))
             .centered(),

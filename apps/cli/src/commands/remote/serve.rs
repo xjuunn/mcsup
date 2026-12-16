@@ -115,14 +115,37 @@ pub(super) fn serve_start(
     });
     if printer.is_human() {
         let mut lines = vec![
-            "mcsup 已在后台监听".to_owned(),
-            format!("  名称    {}", name.map_or_else(host_name, str::to_owned)),
-            format!("  地址    {addr}"),
-            format!("  进程    {pid}"),
-            format!("  日志    {}", crate::daemon::log_path(data_dir).display()),
+            crate::i18n::pick(
+                lang,
+                "mcsup 已在后台监听".to_owned(),
+                "mcsup is listening in the background".to_owned(),
+            ),
+            crate::i18n::pick(
+                lang,
+                format!("  名称    {}", name.map_or_else(host_name, str::to_owned)),
+                format!("  name    {}", name.map_or_else(host_name, str::to_owned)),
+            ),
+            crate::i18n::pick(
+                lang,
+                format!("  地址    {addr}"),
+                format!("  address {addr}"),
+            ),
+            crate::i18n::pick(lang, format!("  进程    {pid}"), format!("  pid     {pid}")),
+            crate::i18n::pick(
+                lang,
+                format!("  日志    {}", crate::daemon::log_path(data_dir).display()),
+                format!("  log     {}", crate::daemon::log_path(data_dir).display()),
+            ),
         ];
         if let Some(fingerprint) = &fingerprint {
-            lines.insert(3, format!("  指纹    {fingerprint}"));
+            lines.insert(
+                3,
+                crate::i18n::pick(
+                    lang,
+                    format!("  指纹    {fingerprint}"),
+                    format!("  fingerprint {fingerprint}"),
+                ),
+            );
         }
         printer.print_section(&lines.join("\n"));
         printer.print_section(&crate::i18n::pick(

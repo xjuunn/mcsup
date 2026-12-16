@@ -24,6 +24,36 @@ pub(crate) const fn text(lang: Lang, zh: &'static str, en: &'static str) -> &'st
     }
 }
 
+/// 静态双语文本：可放进 `const` / `static` 数据表（如键位、命令、页签说明）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BiText {
+    zh: &'static str,
+    en: &'static str,
+}
+
+impl BiText {
+    /// 构造
+    #[must_use]
+    pub(crate) const fn new(zh: &'static str, en: &'static str) -> Self {
+        Self { zh, en }
+    }
+
+    /// 按当前语言取文案
+    #[must_use]
+    pub(crate) const fn get(self, lang: Lang) -> &'static str {
+        match lang {
+            Lang::Zh => self.zh,
+            Lang::En => self.en,
+        }
+    }
+}
+
+/// 构造 [`BiText`] 的简写，供数据表直接内联
+#[must_use]
+pub(crate) const fn bi(zh: &'static str, en: &'static str) -> BiText {
+    BiText::new(zh, en)
+}
+
 /// 二元长文案：两侧已渲染好（含插值）时用这个
 ///
 /// 参数用 `impl Into<String>`：`&'static str` 与 `format!` 都在同一处调用，
@@ -33,6 +63,53 @@ pub(crate) fn pick(lang: Lang, zh: impl Into<String>, en: impl Into<String>) -> 
     match lang {
         Lang::Zh => zh.into(),
         Lang::En => en.into(),
+    }
+}
+
+/// 任务阶段文案（进度回显 / TUI 角落看板）
+#[must_use]
+pub(crate) fn task_stage(stage: mcsup::port::TaskStage, lang: Lang) -> &'static str {
+    use mcsup::port::TaskStage as S;
+    match lang {
+        Lang::Zh => stage.message(),
+        Lang::En => match stage {
+            S::Probing => "probing sources…",
+            S::Listing => "listing versions…",
+            S::Resolving => "resolving download URL…",
+            S::Downloading => "downloading…",
+            S::DownloadingInstaller => "downloading installer…",
+            S::Installing => "running installer…",
+            S::Extracting => "extracting and registering…",
+            S::Finalizing => "registering server core…",
+            S::Scanning => "scanning files…",
+            S::Writing => "writing data…",
+            S::Verifying => "verifying data…",
+            S::Restoring => "restoring snapshot…",
+            S::Applying => "applying modpack…",
+            _ => "working…",
+        },
+    }
+}
+
+/// 平台配置键的一行说明
+#[must_use]
+pub(crate) fn config_key_desc(key: mcsup::service::ConfigKey, lang: Lang) -> String {
+    use mcsup::service::ConfigKey as K;
+    match lang {
+        Lang::Zh => key.describe().to_owned(),
+        Lang::En => match key {
+            K::DataDir => "platform data directory (workspaces / java / db live here)".to_owned(),
+            K::DownloadConcurrency => {
+                "parallel download concurrency (default 24, range 1-64)".to_owned()
+            }
+            K::DownloadSources => {
+                "comma-separated mod mirror prefixes (official source only by default)".to_owned()
+            }
+            K::DownloadInflight => {
+                "maximum in-flight download connections (default 256, range 1-512)".to_owned()
+            }
+            _ => key.describe().to_owned(),
+        },
     }
 }
 
