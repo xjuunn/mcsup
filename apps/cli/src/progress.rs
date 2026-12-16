@@ -415,11 +415,12 @@ impl ProgressSink for BarSink {
         }
         match total {
             Some(total) if !state.determinate => {
-                // 切换单行 bar。速度 / ETA 按秒节流，但重画仍每秒来一次：
-                // 停顿时也要把速度归零、ETA 变成 `--`，不能等下一块数据。
+                // 切换单行 bar。重画节拍用 TICK_INTERVAL（约 10 次/秒）驱动进度条
+                // 平滑前进；速度 / ETA 的「显示值」仍由 SpeedMeter 节流到每秒一次，
+                // 数字不抖，但进度条位置更新及时、观感更顺。
                 self.bar.set_length(total);
                 apply_bar_style(&self.bar, Arc::clone(&self.speed));
-                self.bar.enable_steady_tick(SPEED_DISPLAY_INTERVAL);
+                self.bar.enable_steady_tick(TICK_INTERVAL);
                 // 到此为止的字节可能全是续传时磁盘上已有的部分。先以当前位置
                 // 为新基线再落位：否则首个采样会把已有字节算成本轮吞吐，
                 // 画面瞬间飙到几十 MiB/s 再回落到真实值。

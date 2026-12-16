@@ -261,12 +261,41 @@ impl Notice {
     }
 }
 
+/// 进度条平滑系数：每帧把显示比例向目标逼近该比例（约数帧内收敛）
+const PROGRESS_EASE: f64 = 0.35;
+
 /// 看板内的一条（带过期时间）
 #[derive(Debug, Clone)]
 struct Entry {
     notice: Notice,
     /// 过期时刻：瞬时消息有值，进行中任务与持久状态为 `None`
     deadline: Option<Instant>,
+    /// 定长进度的「平滑显示比例」(`0.0..=1.0`)，每帧向目标比例逼近；
+    /// 非定长进度 / 消息为 `None`
+    shown: Option<f64>,
+}
+
+impl Entry {
+    /// 目标进度比例：仅定长进度有值
+    fn target_ratio(&self) -> Option<f64> {
+        ratio_of(&self.notice)
+    }
+}
+
+/// 计算通知的目标进度比例（`0.0..=1.0`）：仅定长进度有值
+#[allow(clippy::cast_precision_loss)] // 比例展示精度远低于 u64 上限
+fn ratio_of(notice: &Notice) -> Option<f64> {
+    let NoticeKind::Progress {
+        done,
+        total: Some(total),
+    } = &notice.kind
+    else {
+        return None;
+    };
+    if *total == 0 {
+        return None;
+    }
+    Some((*done).min(*total) as f64 / *total as f64)
 }
 
 /// 角落统一看板
@@ -308,14 +337,26 @@ impl NoticeBoard {
     ///
     /// 瞬时消息在此计算过期时刻；同一瞬时消息重复更新不延长其生命周期。
     pub(crate) fn upsert(&mut self, notice: Notice) {
+        let target = ratio_of(&notice);
         let deadline = Self::deadline_for(&notice, None);
         if let Some(entry) = self.entries.iter_mut().find(|e| e.notice.key == notice.key) {
             // 保留已有的瞬时消息截止时刻，避免每次刷新重置计时
             entry.deadline = Self::deadline_for(&notice, entry.deadline);
+            // 保留当前显示比例，让进度条平滑过渡到新目标（避免瞬间跳变）；
+            // 新出现的定长进度直接落在目标；转为非定长 / 消息则清除
+            entry.shown = match (entry.shown, target) {
+                (Some(shown), Some(_)) => Some(shown),
+                (None, Some(target)) => Some(target),
+                _ => None,
+            };
             entry.notice = notice;
             return;
         }
-        self.entries.push_back(Entry { notice, deadline });
+        self.entries.push_back(Entry {
+            notice,
+            deadline,
+            shown: target,
+        });
     }
 
     /// 结束一条进行中的任务：转为「成功 / 失败…」瞬时消息并短暂停留
@@ -332,6 +373,7 @@ impl NoticeBoard {
                 detail.clone_into(&mut entry.notice.detail);
             }
             entry.deadline = deadline;
+            entry.shown = None;
             return;
         }
         let notice = Notice {
@@ -344,7 +386,11 @@ impl NoticeBoard {
                 transient: true,
             },
         };
-        self.entries.push_back(Entry { notice, deadline });
+        self.entries.push_back(Entry {
+            notice,
+            deadline,
+            shown: None,
+        });
     }
 
     /// 按 key 清除一条通知（持久状态用它撤下）
@@ -371,7 +417,7 @@ impl NoticeBoard {
             .retain(|entry| entry.deadline.is_none_or(|deadline| now < deadline));
     }
 
-    /// 每帧推进：动画帧 + 过期清理
+    /// 每帧推进：动画帧 + 进度平滑 + 过期清理
     pub(crate) fn advance(&mut self, now: Instant) {
         if self
             .last_tick
@@ -381,15 +427,45 @@ impl NoticeBoard {
             self.last_tick = Some(now);
         }
         self.expire(now);
+        // 定长进度每帧按指数逼近目标比例：大跳变（如 10% → 20%）会过渡成
+        // 多帧的小步前进，看起来丝滑而不是瞬间跳变。约数帧内收敛。
+        for entry in &mut self.entries {
+            if let Some(target) = entry.target_ratio() {
+                let shown = entry.shown.get_or_insert(target);
+                let delta = target - *shown;
+                if delta.abs() < 0.0005 {
+                    *shown = target;
+                } else {
+                    *shown += delta * PROGRESS_EASE;
+                }
+            } else {
+                entry.shown = None;
+            }
+        }
     }
 
-    /// 当前应占据角落的通知：优先级最高者，同优先级取最早进入
-    pub(crate) fn active(&self) -> Option<&Notice> {
+    /// 当前应占据角落的通知条目（优先级最高者，同优先级取最早进入）
+    fn active_entry(&self) -> Option<&Entry> {
         self.entries
             .iter()
             .enumerate()
             .max_by_key(|(index, entry)| (entry.notice.kind.priority(), std::cmp::Reverse(*index)))
-            .map(|(_, entry)| &entry.notice)
+            .map(|(_, entry)| entry)
+    }
+
+    /// 当前应占据角落的通知：优先级最高者，同优先级取最早进入
+    pub(crate) fn active(&self) -> Option<&Notice> {
+        self.active_entry().map(|entry| &entry.notice)
+    }
+
+    /// 当前展示通知的「平滑显示比例」（仅定长进度有值，用于绘制进度条）
+    pub(crate) fn shown_ratio(&self) -> Option<f64> {
+        self.active_entry().and_then(|entry| entry.shown)
+    }
+
+    /// 动画相位（每帧自增，驱动脉冲条等动画；与 spinner 字形无关）
+    pub(crate) fn phase(&self) -> u64 {
+        self.frame
     }
 
     /// 排队角标数：除当前展示者外，仍在进行的任务数量
@@ -579,5 +655,45 @@ mod tests {
         board.advance(Instant::now() + Duration::from_millis(20));
         assert_eq!(board.spinner(), "B");
         assert_eq!(board.config().panel_title, " 提示 ");
+    }
+
+    #[test]
+    fn shown_ratio_eases_toward_target_instead_of_jumping() {
+        let mut board = NoticeBoard::new();
+        let mut first = progress("dl");
+        first = first.with_bytes(10, Some(100));
+        board.upsert(first);
+        assert!((board.shown_ratio().unwrap() - 0.10).abs() < 1e-9);
+
+        // 目标跳到 20%：显示比例先保持在 10%，不瞬间跳变
+        let second = progress("dl").with_bytes(20, Some(100));
+        board.upsert(second);
+        assert!(
+            (board.shown_ratio().unwrap() - 0.10).abs() < 1e-9,
+            "更新后应保留旧显示值等待平滑过渡"
+        );
+
+        // 推进若干帧：逐步逼近目标，但不一帧到位
+        let now = Instant::now();
+        board.advance(now);
+        let mid = board.shown_ratio().unwrap();
+        assert!(mid > 0.10 && mid < 0.20, "应处于过渡中间值: {mid}");
+
+        for i in 0..50 {
+            board.advance(now + Duration::from_millis(100 * (i + 1)));
+        }
+        assert!(
+            (board.shown_ratio().unwrap() - 0.20).abs() < 0.001,
+            "多帧后应收敛到目标"
+        );
+    }
+
+    #[test]
+    fn phase_advances_each_tick_for_pulse_animation() {
+        let mut board = NoticeBoard::new();
+        let start = board.phase();
+        let now = Instant::now();
+        board.advance(now + Duration::from_millis(100));
+        assert_eq!(board.phase(), start + 1, "相位应随 tick 递增");
     }
 }

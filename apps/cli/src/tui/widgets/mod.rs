@@ -851,14 +851,13 @@ pub(crate) fn notice_panel(
 
     // 进度行 / 详情行
     match &notice.kind {
-        NoticeKind::Progress { done, total } => {
+        NoticeKind::Progress { .. } => {
             lines.push(progress_line(
                 theme,
                 inner_w,
-                *done,
-                *total,
+                board.shown_ratio(),
                 notice.percent(),
-                board.spinner(),
+                board.phase(),
             ));
             if cfg.show_detail && !notice.detail.is_empty() {
                 lines.push(Line::from(Span::styled(
@@ -929,23 +928,31 @@ fn place(area: Rect, width: u16, height: u16, corner: crate::tui::notice::Corner
 }
 
 /// 进度行：定长画进度条 + 百分比，未知总量画脉冲条
+///
+/// `ratio` 是经过平滑处理的显示比例（`None` 表示不定长 → 脉冲条）；
+/// `percent` 是实际完成百分比文案；`phase` 驱动脉冲条动画。
 fn progress_line(
     theme: Theme,
     inner_w: usize,
-    done: u64,
-    total: Option<u64>,
+    ratio: Option<f64>,
     percent: Option<u16>,
-    glyph: &str,
+    phase: u64,
 ) -> Line<'static> {
     let pct_text = percent.map_or_else(String::new, |p| format!(" {p:>3}%"));
     let bar_w = inner_w.saturating_sub(dw(&pct_text));
-    let (before, head, after) = progress_bar_cells(bar_w, done, total, glyph);
+    let (before, filled, after) = progress_bar_cells(bar_w, ratio, phase);
     let mut spans = Vec::with_capacity(4);
+    // 未走到的轨道用灰色（faint，视觉上像半透明底轨）；走过的部分用主题色
     if !before.is_empty() {
         spans.push(Span::styled(before, Style::default().fg(theme.faint)));
     }
-    if !head.is_empty() {
-        spans.push(Span::styled(head, Style::default().fg(theme.accent)));
+    if !filled.is_empty() {
+        spans.push(Span::styled(
+            filled,
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        ));
     }
     if !after.is_empty() {
         spans.push(Span::styled(after, Style::default().fg(theme.faint)));
@@ -956,37 +963,40 @@ fn progress_line(
     Line::from(spans)
 }
 
-/// 计算进度条的三段文本（前段轨道 / 高亮段 / 后段轨道），由调用方分别着色
+/// 计算进度条的三段文本：`(前段轨道, 已填充高亮段, 后段轨道)`
 ///
-/// 已知总量：`(满段, 空段, "")`，按比例填 `━` / `─`；未知总量：脉冲条，
-/// 一个高亮块沿轨道移动 `(前段轨道, 高亮块, 后段轨道)`，位置由动画字形驱动，
-/// 表达「正在处理但看不到总量」。
-fn progress_bar_cells(
-    width: usize,
-    done: u64,
-    total: Option<u64>,
-    glyph: &str,
-) -> (String, String, String) {
+/// 定长进度：`("", 已填充, 未填充)`，按 `ratio` 取整填 `━` / 留 `─`；
+/// 未知总量：脉冲条，一个高亮块沿轨道来回扫动 `(前段轨道, 高亮块, 后段轨道)`，
+/// 位置由动画相位驱动（不再依赖 spinner 字形，避免字形首字节恒定导致不动）。
+fn progress_bar_cells(width: usize, ratio: Option<f64>, phase: u64) -> (String, String, String) {
     if width == 0 {
         return (String::new(), String::new(), String::new());
     }
-    if let Some(total) = total
-        && total > 0
-    {
-        let filled_u128 = (u128::from(done.min(total)) * width as u128) / u128::from(total);
-        #[allow(clippy::cast_possible_truncation)]
-        let filled = (filled_u128 as usize).min(width);
+    if let Some(ratio) = ratio {
+        let ratio = ratio.clamp(0.0, 1.0);
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss
+        )]
+        let filled = ((ratio * width as f64).round() as usize).min(width);
         return (
+            String::new(),
             "━".repeat(filled),
             "─".repeat(width - filled),
-            String::new(),
         );
     }
-    // 总量未知：脉冲条，高亮块沿轨道往复
+    // 总量未知：脉冲条，高亮块沿轨道来回扫动（ping-pong）
     let block = (width / 3).clamp(1, width);
     let span = width - block;
-    let phase = glyph.bytes().next().map_or(0, usize::from);
-    let pos = if span == 0 { 0 } else { phase % (span + 1) };
+    let pos = if span == 0 {
+        0
+    } else {
+        let period = span * 2;
+        #[allow(clippy::cast_possible_truncation)]
+        let t = (phase % period as u64) as usize;
+        if t <= span { t } else { period - t }
+    };
     (
         "─".repeat(pos),
         "━".repeat(block),
@@ -1130,5 +1140,37 @@ mod scroll_tests {
         let (start, end) = scroll_window(100, 10, &state);
         assert_eq!(start, 0);
         assert!(end <= 100);
+    }
+
+    #[test]
+    fn determinate_bar_fills_head_and_leaves_track_after() {
+        let (before, filled, after) = super::progress_bar_cells(10, Some(0.5), 0);
+        assert!(before.is_empty(), "定长条前段为空，填充段在中间");
+        assert_eq!(filled.chars().count(), 5, "50% 应填一半");
+        assert_eq!(after.chars().count(), 5, "剩余为轨道");
+        // 填充段用高亮字符 ━，轨道用 ─
+        assert!(filled.chars().all(|c| c == '━'));
+        assert!(after.chars().all(|c| c == '─'));
+    }
+
+    #[test]
+    fn determinate_bar_clamps_extremes() {
+        let (_, filled, after) = super::progress_bar_cells(8, Some(1.5), 0);
+        assert_eq!(filled.chars().count(), 8);
+        assert!(after.is_empty());
+        let (_, filled, after) = super::progress_bar_cells(8, Some(-0.5), 0);
+        assert!(filled.is_empty());
+        assert_eq!(after.chars().count(), 8);
+    }
+
+    #[test]
+    fn pulse_bar_moves_with_phase() {
+        let (_, _, _) = super::progress_bar_cells(12, None, 0);
+        let first = super::progress_bar_cells(12, None, 0);
+        let later = super::progress_bar_cells(12, None, 4);
+        assert_ne!(first, later, "脉冲条应随相位移动，而不是静止");
+        // 高亮块长度恒为轨道长度的 1/3
+        assert_eq!(first.1.chars().count(), 4);
+        assert_eq!(later.1.chars().count(), 4);
     }
 }
