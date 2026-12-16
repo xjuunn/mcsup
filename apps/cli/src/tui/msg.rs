@@ -51,6 +51,13 @@ pub(crate) enum Msg {
         /// 最新日志尾部
         lines: Option<Vec<ConsoleLine>>,
     },
+    /// 控制台日志增量追加（仅新增行；贴底时跟随，向上滚动时保持阅读位置）
+    ConsoleAppend {
+        /// 服务器名（与当前选中比较，避免切换后串台）
+        server: String,
+        /// 本次新增的日志行（可为空，用于结束「刷新中」状态）
+        lines: Vec<ConsoleLine>,
+    },
     /// 后台读取完成的长文本，打开只读信息浮层（`error` 非空时只提示）
     Info {
         /// 标题

@@ -177,16 +177,25 @@ pub(crate) fn status_bar(
     }
 }
 
-/// 命令 / 搜索输入栏（占据底部一行）：`<prompt> <buffer>▏`
+/// 命令 / 搜索输入栏（占据底部一行）：`<prompt> <buffer>` + 真实终端光标
 pub(crate) fn command_bar(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
     prompt: char,
-    buffer: &str,
+    buffer: &crate::tui::edit::LineEdit,
 ) {
     let block = Block::default().style(Style::default().bg(theme.footer_bg));
     frame.render_widget(block, area);
+    let pad = Rect {
+        x: area.x,
+        y: area.y,
+        width: area.width.saturating_sub(1),
+        height: area.height,
+    };
+    let prompt_w = 3usize; // " : "
+    let avail = (pad.width as usize).saturating_sub(prompt_w);
+    let (shown, caret) = crate::tui::edit::visible_window(buffer.text(), buffer.cursor(), avail);
     let line = Line::from(vec![
         Span::styled(
             format!(" {prompt} "),
@@ -194,16 +203,18 @@ pub(crate) fn command_bar(
                 .fg(theme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(buffer.to_owned(), Style::default().fg(theme.fg)),
-        Span::styled("▏", Style::default().fg(theme.accent)),
+        Span::styled(shown, Style::default().fg(theme.fg)),
     ]);
-    let pad = Rect {
-        x: area.x,
-        y: area.y,
-        width: area.width.saturating_sub(1),
-        height: area.height,
-    };
     frame.render_widget(Paragraph::new(line), pad);
+    // 真实终端光标跟随输入位置：中文输入法候选随之定位，不会把界面顶走
+    if avail > 0 && pad.height > 0 {
+        let x = area
+            .x
+            .saturating_add(u16::try_from(prompt_w + caret).unwrap_or(u16::MAX))
+            .min(area.right().saturating_sub(1));
+        let y = area.y.min(area.bottom().saturating_sub(1));
+        frame.set_cursor_position(ratatui::layout::Position::new(x, y));
+    }
 }
 
 /// 面板边框：带标题，聚焦时高亮

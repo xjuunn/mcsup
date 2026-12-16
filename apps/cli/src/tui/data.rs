@@ -121,6 +121,15 @@ pub(crate) trait DataSource {
     /// 异步刷新某服务器的控制台日志尾部（默认：数据源不提供异步刷新）
     fn request_console(&self, _server: Option<&str>) {}
 
+    /// 重置增量控制台读取器（切换服务器 / 主动刷新后由数据源重新定位）
+    fn reset_console_watch(&self) {}
+
+    /// 刷新已有服务器列表的实时状态与运行时长（原地更新，保留顺序 / 选中）
+    ///
+    /// 默认无操作（测试数据源静态）；真实数据源按当前实时状态覆盖
+    /// `view.servers[*].status/uptime`，让界面不依赖「只有动作后才刷新」。
+    fn refresh_statuses(&self, _view: &mut WorkspaceView) {}
+
     /// 分析某服务器的 mod 问题（异步：结果经消息回填）
     fn mod_fix_plan(&self, _server: &str, _from_log: bool) {}
     /// 执行上次分析出的 mod 修复计划（异步：结果经消息回填）

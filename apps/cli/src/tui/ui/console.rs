@@ -9,6 +9,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
+use super::super::edit::LineEdit;
 use super::super::model::{ConsoleLine, LogLevel};
 use super::super::theme::Theme;
 use crate::locale::Lang;
@@ -22,7 +23,7 @@ pub(crate) fn render(
     title: &str,
     lines: &[ConsoleLine],
     scroll: &crate::tui::widgets::ScrollState,
-    input: &str,
+    input: &LineEdit,
     input_active: bool,
     focused: bool,
     lang: Lang,
@@ -82,7 +83,7 @@ fn render_input(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
-    input: &str,
+    input: &LineEdit,
     active: bool,
     lang: Lang,
 ) {
@@ -100,6 +101,12 @@ fn render_input(
         )
     };
 
+    // 有上边框时正文行在边框下一行
+    let text_row_y = if area.height >= 2 { area.y + 1 } else { area.y };
+    let has_text_row = text_row_y < area.bottom();
+    let prompt_w = 3usize; // " › "
+    let avail = (area.width as usize).saturating_sub(prompt_w);
+
     let mut spans = vec![Span::styled(
         " › ",
         Style::default()
@@ -112,9 +119,17 @@ fn render_input(
             Style::default().fg(theme.faint),
         ));
     } else {
-        spans.push(Span::styled(input.to_owned(), text_style));
-        if active {
-            spans.push(Span::styled("▏", Style::default().fg(theme.accent)));
+        let (shown, caret) = crate::tui::edit::visible_window(input.text(), input.cursor(), avail);
+        spans.push(Span::styled(shown, text_style));
+        // 把真实终端光标放到输入位置：中文输入法候选跟随光标，且不会因光标
+        // 停在屏幕角落而把整屏顶上去（导致只有变化区域重绘的错乱）。
+        if active && has_text_row && avail > 0 {
+            let x = area
+                .x
+                .saturating_add(u16::try_from(prompt_w + caret).unwrap_or(u16::MAX))
+                .min(area.right().saturating_sub(1));
+            let y = text_row_y.min(area.bottom().saturating_sub(1));
+            frame.set_cursor_position(ratatui::layout::Position::new(x, y));
         }
     }
 

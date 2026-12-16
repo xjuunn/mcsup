@@ -46,6 +46,7 @@ use super::tab::Tab;
 use super::theme::StatusKind;
 use crate::i18n::{pick, task_stage};
 use crate::locale::Lang;
+use mcsup::service::LogWatch;
 
 /// 真实数据源
 pub(crate) struct LiveSource {
@@ -61,6 +62,8 @@ pub(crate) struct LiveSource {
     pending_update: Arc<Mutex<Option<(String, UpdatePlan)>>>,
     /// 界面语言（渲染面向用户的提示用）
     lang: Lang,
+    /// 控制台增量读取器：当前跟随的服务器名 + `LogWatch`（本地日志才支持增量）
+    console_watch: Arc<Mutex<Option<(String, LogWatch)>>>,
 }
 
 impl LiveSource {
@@ -80,6 +83,7 @@ impl LiveSource {
             pending_fix: Arc::new(Mutex::new(None)),
             pending_update: Arc::new(Mutex::new(None)),
             lang,
+            console_watch: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -309,12 +313,26 @@ impl DataSource for LiveSource {
             .log_tail(server, 300)
             .unwrap_or_default()
             .into_iter()
-            .map(|line| ConsoleLine {
-                time: String::new(),
-                level: LogLevel::parse(&line),
-                text: line,
-            })
+            .map(to_console_line)
             .collect()
+    }
+
+    fn reset_console_watch(&self) {
+        if let Ok(mut guard) = self.console_watch.lock() {
+            *guard = None;
+        }
+    }
+
+    fn refresh_statuses(&self, view: &mut WorkspaceView) {
+        // 复用 workspace() 的实时状态采集，只把 status/uptime 回填到现有行，
+        // 不重建列表——保留用户的排序、选中与行位置。
+        let fresh = self.workspace();
+        for srv in &mut view.servers {
+            if let Some(updated) = fresh.servers.iter().find(|s| s.name == srv.name) {
+                srv.status = updated.status;
+                srv.uptime.clone_from(&updated.uptime);
+            }
+        }
     }
 
     fn request_console(&self, server: Option<&str>) {
@@ -323,18 +341,46 @@ impl DataSource for LiveSource {
         };
         let mc = Arc::clone(&self.mc);
         let tx = self.tx.clone();
+        let watch = Arc::clone(&self.console_watch);
         self.handle.spawn_blocking(move || {
-            let lines = mc.lifecycle.log_tail(&server, 300).ok().map(|lines| {
-                lines
-                    .into_iter()
-                    .map(|line| ConsoleLine {
-                        time: String::new(),
-                        level: LogLevel::parse(&line),
-                        text: line,
-                    })
-                    .collect::<Vec<_>>()
-            });
-            let _ = tx.send(Msg::Console { server, lines });
+            let mut guard = watch
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // 同一服务器的本地日志：只读增量（避免每次重读整段、也避免整表替换的闪烁）
+            if let Some((name, w)) = guard.as_mut()
+                && *name == server
+            {
+                match w.read_new() {
+                    Ok(lines) => {
+                        let lines = lines.into_iter().map(to_console_line).collect();
+                        // 即使为空也回一条：主循环据此清除「刷新中」标记
+                        let _ = tx.send(Msg::ConsoleAppend { server, lines });
+                        return;
+                    }
+                    Err(_) => {
+                        // 读取失败：丢弃增量器，回退到整段读取
+                        *guard = None;
+                    }
+                }
+            }
+            // 首次或切换服务器：本地走 log_watch_tail（拿历史 + 打开增量器）；
+            // 远端没有增量能力（log_watch_tail 会拒绝），回退到一次性 log_tail。
+            if let Ok((history, w)) = mc.lifecycle.log_watch_tail(&server, 300) {
+                *guard = Some((server.clone(), w));
+                let lines = history.into_iter().map(to_console_line).collect();
+                let _ = tx.send(Msg::Console {
+                    server,
+                    lines: Some(lines),
+                });
+            } else {
+                *guard = None;
+                let lines = mc
+                    .lifecycle
+                    .log_tail(&server, 300)
+                    .ok()
+                    .map(|ls| ls.into_iter().map(to_console_line).collect());
+                let _ = tx.send(Msg::Console { server, lines });
+            }
         });
     }
 
@@ -2798,6 +2844,15 @@ fn finish_task(tx: &Sender<Msg>, key: &str, title: &str, message: &str, ok: bool
         level,
         detail: message.to_owned(),
     });
+}
+
+/// 一行原始日志 → TUI 控制台行（级别按关键字粗识别）
+fn to_console_line(line: String) -> ConsoleLine {
+    ConsoleLine {
+        time: String::new(),
+        level: LogLevel::parse(&line),
+        text: line,
+    }
 }
 
 fn map_status(status: ServerStatus) -> StatusKind {
