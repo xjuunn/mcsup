@@ -15,6 +15,9 @@ use protocol::remote::wire::WireSnapshotSummary;
 use protocol::remote::{ErrorKind, Request, Response};
 use std::sync::Arc;
 
+/// 服务器来源映射：`ServerId → Origin`（组合仓库的快照）
+type OriginMap = std::collections::HashMap<domain::server::meta::ServerId, port::Origin>;
+
 /// `ErrorKind` → `RemoteBackupError`：远端备份的错误出口只有这一个
 fn remote_backup_error(err: transport::TransportError) -> RemoteBackupError {
     match err {
@@ -44,15 +47,15 @@ pub struct RoutingBackups {
     remotes: std::collections::HashMap<port::RemoteName, RemoteBackups>,
     /// 组合服务器仓库：id → 来源的唯一真相源
     servers: Arc<dyn port::ServerRepository>,
-    /// id → 来源缓存（同 `RoutingSupervisor`：单进程单命令内来源不变）
+    /// id → 来源缓存
     ///
-    /// 用 `Arc<OnceLock<…>>` 而不是裸 `OnceLock`：`RoutingBackups` 需要 `Clone`，
+    /// 与 [`super::router::RoutingSupervisor`] 同理：TUI 是长驻进程，运行期会
+    /// 新建 / 删除服务器，来源集合会变，不能用一次性 `OnceLock` 永久缓存。
+    /// 命中即复用；查不到某 id 时按需重读一次组合仓库（见 [`Self::origin_map_refresh`]）。
+    ///
+    /// 用 `Arc<Mutex<…>>` 而不是裸字段：`RoutingBackups` 需要 `Clone`，
     /// 克隆后共享同一份缓存。
-    origins: Arc<
-        std::sync::OnceLock<
-            Arc<std::collections::HashMap<domain::server::meta::ServerId, port::Origin>>,
-        >,
-    >,
+    origins: Arc<std::sync::Mutex<Option<Arc<OriginMap>>>>,
 }
 
 impl std::fmt::Debug for RoutingBackups {
@@ -73,32 +76,47 @@ impl RoutingBackups {
         Self {
             remotes,
             servers,
-            origins: Arc::new(std::sync::OnceLock::new()),
+            origins: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
-    /// 取（必要时构建）id → 来源的缓存
-    fn origin_map(
-        &self,
-    ) -> Result<
-        Arc<std::collections::HashMap<domain::server::meta::ServerId, port::Origin>>,
-        RemoteBackupError,
-    > {
-        if let Some(map) = self.origins.get() {
+    /// 取当前缓存（若尚未构建则构建一次）
+    fn origin_map(&self) -> Result<Arc<OriginMap>, RemoteBackupError> {
+        let mut guard = self
+            .origins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(map) = guard.as_ref() {
             return Ok(Arc::clone(map));
         }
+        let map = self.load_origins()?;
+        *guard = Some(Arc::clone(&map));
+        Ok(map)
+    }
+
+    /// 强制重读组合仓库并刷新缓存（长驻进程新建 / 删除服务器后按需调用）
+    fn origin_map_refresh(&self) -> Result<Arc<OriginMap>, RemoteBackupError> {
+        let mut guard = self
+            .origins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let map = self.load_origins()?;
+        *guard = Some(Arc::clone(&map));
+        Ok(map)
+    }
+
+    /// 从组合仓库重新构建 id → 来源映射（不加锁，供持锁方调用）
+    fn load_origins(&self) -> Result<Arc<OriginMap>, RemoteBackupError> {
         let sourced = self
             .servers
             .list_sourced()
             .map_err(|err| RemoteBackupError::Unreachable(err.to_string()))?;
-        let map = Arc::new(
+        Ok(Arc::new(
             sourced
                 .into_iter()
                 .map(|entry| (entry.value.id, entry.origin))
                 .collect(),
-        );
-        let _ = self.origins.set(Arc::clone(&map));
-        Ok(map)
+        ))
     }
 
     /// 按 id 解析远端执行器
@@ -106,9 +124,13 @@ impl RoutingBackups {
         &self,
         id: &domain::server::meta::ServerId,
     ) -> Result<&RemoteBackups, RemoteBackupError> {
-        let origin = self.origin_map()?.get(id).cloned().ok_or_else(|| {
-            RemoteBackupError::NotFound(format!("no such server: {}", id.as_str()))
-        })?;
+        // 先查缓存；未命中时刷新一次，兼容长驻进程里新登记的服务器
+        let origin = match self.origin_map()?.get(id).cloned() {
+            Some(origin) => origin,
+            None => self.origin_map_refresh()?.get(id).cloned().ok_or_else(|| {
+                RemoteBackupError::NotFound(format!("no such server: {}", id.as_str()))
+            })?,
+        };
         match origin {
             port::Origin::Local => Err(RemoteBackupError::Unreachable(format!(
                 "server {} is local; remote backups do not apply",

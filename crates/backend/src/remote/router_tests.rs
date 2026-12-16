@@ -103,8 +103,36 @@ impl SupervisorPort for MemSupervisor {
     }
 }
 
-/// 内存本地服务器仓库：固定一条本地服务器（web）
-struct MemServers(ServerId);
+/// 内存本地服务器仓库：可动态增删本地服务器（模拟长驻进程里 TUI 新建服务器）
+struct MemServers(Mutex<Vec<ServerMeta>>);
+
+impl MemServers {
+    fn new(initial: ServerMeta) -> Self {
+        Self(Mutex::new(vec![initial]))
+    }
+
+    fn push(&self, meta: ServerMeta) {
+        self.0.lock().expect("lock").push(meta);
+    }
+}
+
+/// 构造一条本地服务器元数据
+fn local_meta(id: ServerId, name: &str) -> ServerMeta {
+    ServerMeta {
+        id,
+        name: ServerName::parse(name).expect("name"),
+        workspace_id: encoding::workspace_id(),
+        rel_dir: std::path::PathBuf::from(name),
+        version: VersionId::new("1.21.1"),
+        variant: domain::server::version::ServerVariant::Vanilla,
+        jar: None,
+        launch: None,
+        settings: domain::server::settings::ServerSettings::default(),
+        java_major: None,
+        created_at: 1,
+        updated_at: 1,
+    }
+}
 
 impl ServerRepository for MemServers {
     fn create(&self, _meta: &ServerMeta) -> Result<(), RepositoryError> {
@@ -121,21 +149,7 @@ impl ServerRepository for MemServers {
     }
 
     fn list(&self) -> Result<Vec<ServerMeta>, RepositoryError> {
-        let name = ServerName::parse("local-web").expect("name");
-        Ok(vec![ServerMeta {
-            id: self.0.clone(),
-            name,
-            workspace_id: encoding::workspace_id(),
-            rel_dir: std::path::PathBuf::from("local-web"),
-            version: VersionId::new("1.21.1"),
-            variant: domain::server::version::ServerVariant::Vanilla,
-            jar: None,
-            launch: None,
-            settings: domain::server::settings::ServerSettings::default(),
-            java_major: None,
-            created_at: 1,
-            updated_at: 1,
-        }])
+        Ok(self.0.lock().expect("lock").clone())
     }
 
     fn update_core(
@@ -201,6 +215,8 @@ struct RouterFixture {
     router: RoutingSupervisor,
     local_id: ServerId,
     remote_id: ServerId,
+    /// 本地仓库句柄，供测试动态追加服务器
+    local_store: Arc<MemServers>,
     _harness: PairingHarness,
 }
 
@@ -217,7 +233,8 @@ impl RouterFixture {
             .expect("remote create");
         let remote_id = remote_meta.id.clone();
 
-        let local_servers: Arc<dyn ServerRepository> = Arc::new(MemServers(local_id()));
+        let local_store = Arc::new(MemServers::new(local_meta(local_id(), "local-web")));
+        let local_servers: Arc<dyn ServerRepository> = Arc::clone(&local_store) as _;
         let mut members = RemoteMembers::empty();
         members.push(member);
         let combined: Arc<dyn ServerRepository> =
@@ -234,6 +251,7 @@ impl RouterFixture {
             router,
             local_id: local_id(),
             remote_id,
+            local_store,
             _harness: harness,
         }
     }
@@ -250,6 +268,39 @@ fn unknown_id_is_unreachable() {
     assert!(
         matches!(err, SupervisorError::Unreachable(ref text) if text.contains("no such server")),
         "{err:?}"
+    );
+}
+
+#[test]
+fn newly_created_server_resolves_after_cache_built() {
+    // 回归：长驻进程（TUI）先做过一次路由（缓存已建），随后新建服务器，
+    // 新 id 必须能被解析——否则会误报 `no such server: <uuid>`。
+    let fixture = RouterFixture::spawn();
+    // 先触发一次，构建来源缓存（此时只含 local-web）
+    fixture
+        .router
+        .status(&ServerRef::remote(&fixture.local_id))
+        .expect("initial status builds cache");
+
+    // 模拟 TUI 新建服务器：本地仓库追加一条
+    let fresh_id = ServerId::parse("220e8400-e29b-41d4-a716-446655440007").expect("id");
+    fixture
+        .local_store
+        .push(local_meta(fresh_id.clone(), "test2"));
+
+    // 单条解析：不应再报 no such server
+    let status = fixture
+        .router
+        .status(&ServerRef::remote(&fresh_id))
+        .expect("newly created server should resolve");
+    assert_eq!(status, None, "新建服务器未运行应返回 Ok(None)");
+
+    // 批量解析：同一个新 id 也要命中
+    let results = fixture.router.status_many(&[ServerRef::remote(&fresh_id)]);
+    assert_eq!(results.len(), 1);
+    assert!(
+        results[0].as_ref().expect("resolve").is_none(),
+        "新建服务器在 status_many 中也应解析为 Ok(None)"
     );
 }
 
