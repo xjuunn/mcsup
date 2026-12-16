@@ -15,12 +15,20 @@ use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutc
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
 use super::msg::Msg;
-use super::notice::NoticeBoard;
+use super::notice::{Level, Notice, NoticeBoard};
 use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
 
 /// 状态栏临时提示的存活时长：到点由 [`App::expire_toast`] 自动清空
 const TOAST_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+/// 服务器状态刷新节拍（tick 数）：约每 0.5s 刷新一次实时状态
+const STATUS_REFRESH_TICKS: u32 = 4;
+/// 本地控制台日志刷新节拍（增量读便宜，快刷）
+const CONSOLE_TICKS_LOCAL: u32 = 2;
+/// 远端控制台日志刷新节拍（一次性尾读，降频）
+const CONSOLE_TICKS_REMOTE: u32 = 8;
+/// 控制台保留的最大行数（超出从头部丢弃，避免无限增长）
+const MAX_CONSOLE_LINES: usize = 4000;
 
 /// 模态浮层
 pub(crate) enum Modal {
@@ -256,6 +264,13 @@ pub(crate) struct App {
     console_loading: bool,
     /// 控制台刷新节拍计数
     console_tick: u32,
+    /// 服务器状态刷新节拍计数
+    status_tick: u32,
+    /// 已请求启动、等待真正进入 Running 的服务器（名字 → 是否已见过 Starting）
+    ///
+    /// 启动返回 Ok 只代表进程已拉起（尚未就绪）。成功提示要等状态刷新看到
+    /// `Running` 才发；中途崩溃 / 退出则报失败。
+    pending_start: std::collections::BTreeMap<String, bool>,
     /// 控制台输入缓冲
     pub(crate) input: String,
     /// `:` 命令缓冲
@@ -332,6 +347,8 @@ impl App {
             console_scroll: crate::tui::widgets::ScrollState::new(),
             console_loading: false,
             console_tick: 0,
+            status_tick: 0,
+            pending_start: std::collections::BTreeMap::new(),
             input: String::new(),
             command_line: String::new(),
             search: String::new(),
@@ -364,17 +381,123 @@ impl App {
             self.apply_msg(msg);
         }
         self.console_tick = self.console_tick.wrapping_add(1);
+        self.status_tick = self.status_tick.wrapping_add(1);
         // 推进角落看板动画 + 清理过期提示（不接触终端，纯状态迁移）
         let now = std::time::Instant::now();
         self.notice.advance(now);
         self.expire_toast(now);
-        if self.tab == Tab::Servers
-            && !self.console_loading
-            && self.console_tick.is_multiple_of(8)
-            && let Some(server) = self.view.current().map(|s| s.name.clone())
+        // 周期刷新服务器实时状态：长驻界面不能只在动作后刷新，否则状态会停在旧值
+        if self.status_tick.is_multiple_of(STATUS_REFRESH_TICKS) {
+            self.refresh_statuses();
+        }
+        self.maybe_poll_console();
+    }
+
+    /// 按需异步拉取当前服务器的控制台日志
+    ///
+    /// 本地日志走增量读取（便宜，快刷）；远端只有一次性尾读（稍慢，降频）。
+    fn maybe_poll_console(&mut self) {
+        if self.tab != Tab::Servers || self.console_loading {
+            return;
+        }
+        let Some(server) = self.view.current() else {
+            return;
+        };
+        let interval = if server.origin == "local" {
+            CONSOLE_TICKS_LOCAL
+        } else {
+            CONSOLE_TICKS_REMOTE
+        };
+        if !self.console_tick.is_multiple_of(interval) {
+            return;
+        }
+        let name = server.name.clone();
+        self.console_loading = true;
+        self.source.request_console(Some(&name));
+    }
+
+    /// 刷新服务器实时状态，并按「启动等待」检测迁移、发成功 / 失败提示
+    ///
+    /// 启动返回 `Ok` 只代表进程已拉起；真正就绪要看状态到 `Running`。这里把
+    /// 状态刷新与启动结果绑定：到 Running 才报成功，中途崩溃 / 退出报失败。
+    fn refresh_statuses(&mut self) {
+        if self.view.servers.is_empty() {
+            return;
+        }
+        let before: std::collections::BTreeMap<String, StatusKind> = self
+            .view
+            .servers
+            .iter()
+            .map(|s| (s.name.clone(), s.status))
+            .collect();
+        self.source.refresh_statuses(&mut self.view);
+        if self.pending_start.is_empty() {
+            return;
+        }
+        let mut resolved: Vec<(String, bool, &'static str)> = Vec::new();
+        for (name, seen_starting) in &mut self.pending_start {
+            let Some(srv) = self.view.servers.iter().find(|s| &s.name == name) else {
+                continue;
+            };
+            match srv.status {
+                StatusKind::Running => resolved.push((name.clone(), true, "已启动")),
+                StatusKind::Crashed => resolved.push((name.clone(), false, "已崩溃")),
+                StatusKind::Starting => *seen_starting = true,
+                StatusKind::Stopped => {
+                    // 见过 Starting 或从 Starting 落下：说明启动后退出，判失败；
+                    // 否则可能只是拉起后状态尚未翻转，继续等。
+                    if *seen_starting || before.get(name) == Some(&StatusKind::Starting) {
+                        resolved.push((name.clone(), false, "已退出"));
+                    }
+                }
+                StatusKind::Stopping => {}
+            }
+        }
+        for (name, ok, detail) in resolved {
+            self.pending_start.remove(&name);
+            let key = format!("start:{name}");
+            if ok {
+                self.notice.finish(&key, &name, Level::Success, detail);
+                self.set_toast(format!("已启动 {name}"));
+            } else {
+                self.notice.finish(&key, &name, Level::Error, detail);
+                self.set_toast(format!("启动失败：{name}（{detail}）"));
+            }
+        }
+    }
+
+    /// 处理整段控制台刷新（切换服务器 / 首次读取）
+    fn on_console(&mut self, server: &str, lines: Option<Vec<ConsoleLine>>) {
+        self.console_loading = false;
+        if self.view.current().map(|s| s.name.as_str()) == Some(server)
+            && let Some(lines) = lines
         {
-            self.console_loading = true;
-            self.source.request_console(Some(&server));
+            self.console = lines;
+        }
+    }
+
+    /// 处理控制台增量追加
+    fn on_console_append(&mut self, server: &str, lines: Vec<ConsoleLine>) {
+        self.console_loading = false;
+        if self.view.current().map(|s| s.name.as_str()) == Some(server) {
+            self.append_console(lines);
+        }
+    }
+
+    /// 追加控制台增量行：贴底时跟随最新，向上查看历史时补偿偏移保持阅读位置
+    fn append_console(&mut self, lines: Vec<ConsoleLine>) {
+        if lines.is_empty() {
+            return;
+        }
+        let added = lines.len();
+        if self.console_scroll.from_bottom > 0 {
+            self.console_scroll.from_bottom = self.console_scroll.from_bottom.saturating_add(added);
+        }
+        self.console.extend(lines);
+        if self.console.len() > MAX_CONSOLE_LINES {
+            let drop = self.console.len() - MAX_CONSOLE_LINES;
+            self.console.drain(0..drop);
+            self.console_scroll.from_bottom = self.console_scroll.from_bottom.saturating_sub(drop);
         }
     }
 
@@ -411,14 +534,8 @@ impl App {
                     self.clamp_row_selected();
                 }
             }
-            Msg::Console { server, lines } => {
-                self.console_loading = false;
-                if self.view.current().map(|s| s.name.as_str()) == Some(server.as_str())
-                    && let Some(lines) = lines
-                {
-                    self.console = lines;
-                }
-            }
+            Msg::Console { server, lines } => self.on_console(&server, lines),
+            Msg::ConsoleAppend { server, lines } => self.on_console_append(&server, lines),
             Msg::Info { title, body, error } => match error {
                 Some(err) => self.set_toast(err),
                 None => self.open_info(title, body),
@@ -760,10 +877,20 @@ impl App {
             self.handle_start(n, false);
             return;
         }
+        if id == "server.restart" {
+            let Some(n) = name else {
+                self.set_toast("未选择服务器".to_owned());
+                return;
+            };
+            match self.source.restart_server(&n) {
+                Ok(_) => self.begin_start(&n, true),
+                Err(err) => self.set_toast(err),
+            }
+            return;
+        }
         let result = match (id, name.as_deref()) {
             ("server.stop", Some(n)) => self.source.stop_server(n),
-            ("server.restart", Some(n)) => self.source.restart_server(n),
-            ("server.stop" | "server.restart", None) => Err("未选择服务器".to_owned()),
+            ("server.stop", None) => Err("未选择服务器".to_owned()),
             _ => {
                 let desc = command::desc_of(id).unwrap_or(id);
                 self.set_toast(format!("{desc}：功能接线中"));
@@ -781,15 +908,10 @@ impl App {
         }
     }
 
-    /// 处理启动结果：需要 EULA 时弹窗，成功 / 失败刷新
+    /// 处理启动结果：需要 EULA 时弹窗，成功则进入「等待就绪」流程
     fn handle_start(&mut self, name: String, accept_eula: bool) {
         match self.source.start_server(&name, accept_eula) {
-            StartResult::Ok(msg) => {
-                self.set_toast(msg);
-                self.reload_workspace();
-                self.reload_console();
-                self.refresh_tab();
-            }
+            StartResult::Ok(_msg) => self.begin_start(&name, false),
             StartResult::EulaRequired => {
                 self.open_confirm(
                     Confirm::new(
@@ -801,6 +923,32 @@ impl App {
             }
             StartResult::Err(err) => self.set_toast(err),
         }
+    }
+
+    /// 记录一次启动请求：展示「正在启动」进度，等状态真正到 `Running` 再报成功
+    ///
+    /// `start_server` 返回 `Ok` 只代表进程已拉起（尚未就绪）。成功提示要等
+    /// 状态刷新看到 `Running` 才发，避免「启动瞬间就报成功」的误导。
+    fn begin_start(&mut self, name: &str, restarting: bool) {
+        self.pending_start.insert(name.to_owned(), false);
+        let detail = if restarting {
+            "正在重启…"
+        } else {
+            "正在启动…"
+        };
+        self.notice.upsert(Notice::progress(
+            format!("start:{name}"),
+            name.to_owned(),
+            detail,
+        ));
+        self.set_toast(if restarting {
+            format!("正在重启 {name}…")
+        } else {
+            format!("正在启动 {name}…")
+        });
+        self.reload_workspace();
+        self.reload_console();
+        self.refresh_tab();
     }
 
     /// 分派备份 / Java / 插件动作；命中返回 `true`（已处理并设置提示 / 浮层）
@@ -2294,6 +2442,8 @@ impl App {
     pub(crate) fn reload_console(&mut self) {
         self.console_scroll.go_bottom();
         self.console_loading = false;
+        // 让数据源丢弃旧服务器的增量读取器，下次拉取重新定位
+        self.source.reset_console_watch();
         self.console = self
             .view
             .current()
@@ -3590,7 +3740,59 @@ mod tests {
         // 按 y 接受
         a.handle_chord(chord(KeyCode::Char('y')));
         assert!(a.modal.is_none());
-        assert!(a.toast.as_deref().unwrap_or_default().contains("已启动"));
+        // 启动返回只代表进程拉起：此刻应提示「正在启动」，而非「已启动」
+        assert!(a.toast.as_deref().unwrap_or_default().contains("正在启动"));
+        assert!(
+            a.pending_start.contains_key("survival"),
+            "应进入等待就绪状态"
+        );
+    }
+
+    /// 状态刷新看到到 Running 后才报「已启动」，并清理等待状态
+    #[test]
+    fn start_reports_success_only_when_running() {
+        use crate::tui::theme::StatusKind;
+        struct ProgressSource {
+            status: std::cell::Cell<StatusKind>,
+        }
+        impl DataSource for ProgressSource {
+            fn workspace(&self) -> WorkspaceView {
+                WorkspaceView::sample()
+            }
+            fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+                Vec::new()
+            }
+            fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+                Vec::new()
+            }
+            fn start_server(&self, name: &str, _accept: bool) -> StartResult {
+                StartResult::Ok(format!("已启动 {name}"))
+            }
+            fn refresh_statuses(&self, view: &mut WorkspaceView) {
+                for s in &mut view.servers {
+                    if s.name == "survival" {
+                        s.status = self.status.get();
+                    }
+                }
+            }
+        }
+        let mut a = App::new(Box::new(ProgressSource {
+            status: std::cell::Cell::new(StatusKind::Starting),
+        }));
+        a.apply(Action::Run("server.start"));
+        assert!(a.pending_start.contains_key("survival"));
+        a.refresh_statuses();
+        // 仍在 Starting：不能报成功
+        assert!(a.pending_start.contains_key("survival"), "未就绪前保持等待");
+        // 状态到 Running：报成功并移除等待
+        let src = ProgressSource {
+            status: std::cell::Cell::new(StatusKind::Running),
+        };
+        let mut a = App::new(Box::new(src));
+        a.apply(Action::Run("server.start"));
+        a.refresh_statuses();
+        assert!(a.pending_start.is_empty(), "已就绪后清空等待");
+        assert_eq!(a.toast.as_deref(), Some("已启动 survival"));
     }
 
     #[test]
@@ -3692,5 +3894,55 @@ mod tests {
             Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 3),
             _ => panic!("expected info modal"),
         }
+    }
+
+    #[test]
+    fn console_append_follows_bottom_when_at_bottom() {
+        use crate::tui::model::ConsoleLine;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        let before = a.console.len();
+        let server = a.view.current().unwrap().name.clone();
+        tx.send(Msg::ConsoleAppend {
+            server,
+            lines: vec![ConsoleLine {
+                time: String::new(),
+                level: LogLevel::Info,
+                text: "new line".into(),
+            }],
+        })
+        .unwrap();
+        a.tick();
+        assert_eq!(a.console.len(), before + 1);
+        assert_eq!(a.console.last().unwrap().text, "new line");
+        assert_eq!(a.console_scroll.from_bottom, 0, "贴底时跟随最新");
+    }
+
+    #[test]
+    fn console_append_compensates_scroll_when_reading_history() {
+        use crate::tui::model::ConsoleLine;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut a = App::with_channel(Box::new(SampleSource::new()), rx);
+        a.console_scroll.scroll_up(5);
+        let server = a.view.current().unwrap().name.clone();
+        tx.send(Msg::ConsoleAppend {
+            server,
+            lines: vec![
+                ConsoleLine {
+                    time: String::new(),
+                    level: LogLevel::Info,
+                    text: "a".into(),
+                },
+                ConsoleLine {
+                    time: String::new(),
+                    level: LogLevel::Info,
+                    text: "b".into(),
+                },
+            ],
+        })
+        .unwrap();
+        a.tick();
+        // 追加 2 行、原偏移 5 → 补偿到 7，保持正在看的历史窗口不动
+        assert_eq!(a.console_scroll.from_bottom, 7);
     }
 }
