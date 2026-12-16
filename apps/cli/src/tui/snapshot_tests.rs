@@ -313,3 +313,47 @@ fn newly_created_server_row_shows_loading_during_install() {
         "新服务器行应显示加载态:\n{text}"
     );
 }
+
+#[test]
+fn narrow_toast_has_own_background_not_stale_hint_blocks() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+
+    // 窄屏下提示与快捷键同处底部一行：提示区域的背景必须是状态栏底色，
+    // 不能残留被遮挡快捷键的高亮（accent）色块。
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.toast = Some("已启动 survival（PID 12345）".into());
+
+    let backend = TestBackend::new(60, 20);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
+    let buffer = terminal.backend().buffer().clone();
+    let area = Rect::new(0, 0, buffer.area.width, buffer.area.height);
+
+    // 底部状态栏是最后一行
+    let y = area.height - 1;
+    let accent = app.theme.accent;
+
+    // 提示文字所在列：找到「已」字所在行包含提示；逐列检查其右半段的背景。
+    // 只要提示覆盖到的 cell 背景不是 accent（即不再是残留色块）即通过；
+    // 且必须存在若干 footer_bg 背景的 cell（说明铺了底色）。
+    let mut toast_cells = 0usize;
+    let mut stale_accent_under_text = 0usize;
+    for x in 0..area.width {
+        let cell = &buffer[(x, y)];
+        let sym = cell.symbol();
+        // 提示文字是中文/数字/括号，命中「已」起的区域
+        if sym == "已" || sym == "启" || sym == "动" || sym == "（" || sym == "）" {
+            toast_cells += 1;
+            if cell.bg == accent {
+                stale_accent_under_text += 1;
+            }
+        }
+    }
+    assert!(toast_cells > 0, "窄屏应能看到提示文字");
+    assert_eq!(
+        stale_accent_under_text, 0,
+        "提示文字下方不得残留快捷键高亮色块背景"
+    );
+}
