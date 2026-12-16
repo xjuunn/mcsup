@@ -250,8 +250,8 @@ pub(crate) struct App {
     pub(crate) prefix: Vec<Chord>,
     /// 多选集合（服务器下标）
     pub(crate) selection: BTreeSet<usize>,
-    /// 控制台滚动：距底部行数
-    pub(crate) console_scroll: usize,
+    /// 控制台滚动状态（距底部行数；0 = 贴底跟随最新）
+    pub(crate) console_scroll: crate::tui::widgets::ScrollState,
     /// 控制台日志后台刷新是否在途
     console_loading: bool,
     /// 控制台刷新节拍计数
@@ -329,7 +329,7 @@ impl App {
             mode: Mode::Normal,
             prefix: Vec::new(),
             selection: BTreeSet::new(),
-            console_scroll: 0,
+            console_scroll: crate::tui::widgets::ScrollState::new(),
             console_loading: false,
             console_tick: 0,
             input: String::new(),
@@ -572,6 +572,64 @@ impl App {
         }
     }
 
+    /// 处理鼠标事件：仅消费滚轮用于 TUI 内部滚动
+    ///
+    /// TUI 已启用鼠标捕获（见 `run::setup`），终端不再自行滚动缓冲区，因此
+    /// 滚轮只在这里转换成「滚动某个滚动区」。当前支持：信息浮层正文、控制台
+    /// 日志。其他鼠标事件（点击 / 移动）一律忽略——不消费会让某些终端把滚轮
+    /// 交回终端翻历史。
+    pub(crate) fn handle_mouse(&mut self, mouse: crossterm::event::MouseEvent) {
+        use crossterm::event::MouseEventKind;
+        // 每格滚动行数：一次滚轮步进滚 3 行，手感接近常见分页器
+        const STEP: isize = 3;
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.scroll_active(-STEP),
+            MouseEventKind::ScrollDown => self.scroll_active(STEP),
+            // 点击 / 移动 / 拖拽暂不处理
+            _ => {}
+        }
+    }
+
+    /// 把滚轮增量作用到当前「可滚动区域」
+    ///
+    /// 优先级：打开的模态（信息浮层正文）> 控制台面板。向上（负增量）看更早的
+    /// 内容，向下（正增量）回到更新的内容。
+    fn scroll_active(&mut self, delta: isize) {
+        // 信息浮层：滚其正文（u16 偏移）
+        if let Some(Modal::Info {
+            title,
+            body,
+            scroll,
+        }) = self.modal.take()
+        {
+            let step = u16::try_from(delta.unsigned_abs()).unwrap_or(u16::MAX);
+            let next = if delta < 0 {
+                scroll.saturating_add(step)
+            } else {
+                scroll.saturating_sub(step)
+            };
+            self.modal = Some(Modal::Info {
+                title,
+                body,
+                scroll: next,
+            });
+            return;
+        }
+        // 其他模态打开时不滚动底层内容，避免误操作
+        if self.modal.is_some() {
+            return;
+        }
+        // 控制台：仅当控制台为可见/聚焦区时才吞滚轮（列表页滚轮不动作）
+        if self.pane == Pane::Console {
+            let sc = &mut self.console_scroll;
+            if delta < 0 {
+                sc.scroll_up(u(-delta));
+            } else {
+                sc.scroll_down(u(delta));
+            }
+        }
+    }
+
     /// 信息浮层按键：滚动或关闭
     fn handle_info_modal(&mut self, title: String, body: String, scroll: u16, chord: Chord) {
         let scroll = match chord.code {
@@ -656,7 +714,7 @@ impl App {
                             level: LogLevel::Other,
                             text: format!("› {command}"),
                         });
-                        self.console_scroll = 0;
+                        self.console_scroll.go_bottom();
                         self.console_tick = 7;
                         self.set_toast(msg);
                     }
@@ -1421,11 +1479,11 @@ impl App {
             }
             Pane::Console => {
                 if to_top {
-                    self.console_scroll = usize::MAX / 2;
+                    self.console_scroll.go_top();
                 } else if delta < 0 {
-                    self.console_scroll = self.console_scroll.saturating_add(u(-delta));
+                    self.console_scroll.scroll_up(u(-delta));
                 } else {
-                    self.console_scroll = self.console_scroll.saturating_sub(u(delta));
+                    self.console_scroll.scroll_down(u(delta));
                 }
             }
         }
@@ -2234,7 +2292,7 @@ impl App {
 
     /// 刷新控制台历史（切换服务器 / 接真实数据时调用）
     pub(crate) fn reload_console(&mut self) {
-        self.console_scroll = 0;
+        self.console_scroll.go_bottom();
         self.console_loading = false;
         self.console = self
             .view
@@ -3583,5 +3641,56 @@ mod tests {
         // 原 app 也能直接登记
         a.notice.upsert(Notice::progress("server:x", "x", "步骤"));
         assert!(a.notice.is_busy());
+    }
+
+    fn mouse(kind: crossterm::event::MouseEventKind) -> crossterm::event::MouseEvent {
+        crossterm::event::MouseEvent {
+            kind,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn wheel_scrolls_console_when_console_focused() {
+        use crossterm::event::MouseEventKind;
+        let mut a = app();
+        a.pane = Pane::Console;
+        a.handle_mouse(mouse(MouseEventKind::ScrollUp));
+        assert_eq!(a.console_scroll.from_bottom, 3, "滚轮向上应查看更早的行");
+        a.handle_mouse(mouse(MouseEventKind::ScrollDown));
+        assert_eq!(a.console_scroll.from_bottom, 0, "滚轮向下回到底部");
+    }
+
+    #[test]
+    fn wheel_ignored_when_list_focused() {
+        use crossterm::event::MouseEventKind;
+        let mut a = app();
+        // 默认聚焦列表：滚轮不应动任何滚动状态
+        a.handle_mouse(mouse(MouseEventKind::ScrollUp));
+        assert_eq!(a.console_scroll.from_bottom, 0);
+    }
+
+    #[test]
+    fn wheel_scrolls_info_modal_body() {
+        use crossterm::event::MouseEventKind;
+        let mut a = app();
+        a.modal = Some(Modal::Info {
+            title: "t".into(),
+            body: "b".into(),
+            scroll: 0,
+        });
+        a.handle_mouse(mouse(MouseEventKind::ScrollDown));
+        // 向下滚应保持 0（不越界）
+        match &a.modal {
+            Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 0),
+            _ => panic!("expected info modal"),
+        }
+        a.handle_mouse(mouse(MouseEventKind::ScrollUp));
+        match &a.modal {
+            Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 3),
+            _ => panic!("expected info modal"),
+        }
     }
 }

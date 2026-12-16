@@ -8,7 +8,7 @@ use std::io::{self, Stdout};
 use std::sync::mpsc::Receiver;
 
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, Event};
+use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -59,6 +59,9 @@ fn setup(inline: bool) -> anyhow::Result<Terminal<CrosstermBackend<Stdout>>> {
     if !inline {
         execute!(stdout, EnterAlternateScreen)?;
     }
+    // 启用鼠标捕获：把滚轮等鼠标事件交给 TUI 处理，而不是让终端滚动
+    // 自己的缓冲区（否则滚轮会翻出进入 TUI 前的 shell / 命令行历史）。
+    execute!(stdout, EnableMouseCapture)?;
     let viewport = if inline {
         Viewport::Inline(terminal_rows())
     } else {
@@ -69,8 +72,9 @@ fn setup(inline: bool) -> anyhow::Result<Terminal<CrosstermBackend<Stdout>>> {
     Ok(terminal)
 }
 
-/// 恢复终端：退出备用屏、关闭 raw mode（尽力而为，忽略错误）
+/// 恢复终端：关闭鼠标捕获、退出备用屏、关闭 raw mode（尽力而为，忽略错误）
 fn restore(inline: bool) {
+    let _ = execute!(io::stdout(), DisableMouseCapture);
     let _ = disable_raw_mode();
     if !inline {
         let _ = execute!(io::stdout(), LeaveAlternateScreen);
@@ -96,14 +100,18 @@ fn event_loop(
         if app.should_quit {
             break;
         }
-        // 轮询：有按键就折算成动作；超时则下一帧重画（为后续实时刷新留出口）
-        if event::poll(TICK)?
-            && let Event::Key(key) = event::read()?
-        {
-            // 只处理按下，Windows 会产生 Release 事件；Resize / 鼠标等忽略，
-            // 下一帧自动重排
-            if key.kind != event::KeyEventKind::Release {
-                app.handle_chord(Chord::from_event(key));
+        // 轮询：有按键 / 鼠标事件就折算成动作；超时则下一帧重画。
+        if event::poll(TICK)? {
+            match event::read()? {
+                // 只处理按下，Windows 会产生 Release 事件
+                Event::Key(key) if key.kind != event::KeyEventKind::Release => {
+                    app.handle_chord(Chord::from_event(key));
+                }
+                // 鼠标（滚轮等）交给 App：滚轮滚动只影响 TUI 内部滚动区，
+                // 不会让终端滚动缓冲区（见 setup 的鼠标捕获）。
+                Event::Mouse(mouse) => app.handle_mouse(mouse),
+                // Resize / 其他事件忽略，下一帧自动重排
+                _ => {}
             }
         }
     }

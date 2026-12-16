@@ -179,7 +179,7 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
             theme,
             &title,
             &app.console,
-            app.console_scroll,
+            &app.console_scroll,
             &app.input,
             app.mode == Mode::Insert,
             app.pane == Pane::Console,
