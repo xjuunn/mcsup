@@ -59,10 +59,10 @@ static BACKUP_MENU: &[MenuItem] = &[
         Action::Run(ActionId::ServerBackupCreate),
     ),
     item(
-        'd',
-        "删除快照",
-        "delete",
-        Action::Run(ActionId::ServerBackupDelete),
+        'e',
+        "修改备注",
+        "edit label",
+        Action::Run(ActionId::ServerBackupLabel),
     ),
     item(
         'r',
@@ -71,10 +71,22 @@ static BACKUP_MENU: &[MenuItem] = &[
         Action::Run(ActionId::ServerBackupRestore),
     ),
     item(
+        'I',
+        "复制快照 ID",
+        "copy snapshot ID",
+        Action::Run(ActionId::ServerBackupCopyId),
+    ),
+    item(
         'V',
         "校验快照",
         "verify",
         Action::Run(ActionId::ServerBackupVerify),
+    ),
+    item(
+        'd',
+        "删除快照",
+        "delete",
+        Action::Run(ActionId::ServerBackupDelete),
     ),
     item(
         'u',

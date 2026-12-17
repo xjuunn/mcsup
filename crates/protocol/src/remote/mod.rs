@@ -399,6 +399,15 @@ pub enum Request {
         /// 每页条数
         page_size: usize,
     },
+    /// 修改快照备注（`label` 为 `None` 表示清除）
+    BackupLabel {
+        /// 服务器身份
+        server_id: String,
+        /// 快照 id
+        snapshot: String,
+        /// 新备注
+        label: Option<String>,
+    },
     /// 恢复快照
     BackupRestore {
         /// 服务器身份
@@ -477,6 +486,7 @@ impl Request {
             Self::LogsTail { .. } | Self::LogsFollow { .. } => action::SERVER_LOGS,
             Self::BackupCreate { .. } => action::BACKUP_CREATE,
             Self::BackupList { .. } => action::BACKUP_LIST,
+            Self::BackupLabel { .. } => action::BACKUP_LABEL,
             Self::BackupRestore { .. } => action::BACKUP_RESTORE,
             Self::BackupDelete { .. } => action::BACKUP_DELETE,
             Self::BackupVerify { .. } => action::BACKUP_VERIFY,
@@ -700,6 +710,11 @@ pub enum Response {
         page: usize,
         /// 每页条数
         page_size: usize,
+    },
+    /// 快照备注更新结果
+    SnapshotUpdated {
+        /// 更新后的快照摘要
+        snapshot: WireSnapshotSummary,
     },
     /// 恢复结果
     Restored {
@@ -1166,6 +1181,11 @@ mod tests {
                 page: 1,
                 page_size: 20,
             },
+            Request::BackupLabel {
+                server_id: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
+                snapshot: "20260101t000000-abc123".to_owned(),
+                label: Some("before-upgrade".to_owned()),
+            },
             Request::BackupRestore {
                 server_id: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
                 snapshot: "20260101t000000-abc123".to_owned(),
@@ -1358,6 +1378,9 @@ mod tests {
                 total: 1,
                 page: 1,
                 page_size: 20,
+            },
+            Response::SnapshotUpdated {
+                snapshot: snapshot_wire(),
             },
             Response::Restored {
                 snapshot: snapshot_wire(),

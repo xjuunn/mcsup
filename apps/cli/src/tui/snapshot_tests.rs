@@ -503,3 +503,63 @@ fn mouse_click_hit_map_covers_tabs_menu_and_rows() {
     app.handle_click(console_hit);
     assert_eq!(app.pane, crate::tui::app::Pane::Console);
 }
+
+#[test]
+fn backup_page_renders_master_detail_and_click_targets() {
+    use crate::tui::hit::{ClickTarget, HitMap};
+    use crate::tui::keys::Action;
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::Tab(2));
+
+    // 宽屏：左侧服务器 + 右侧快照列表与详情
+    let lines = render_app(160, 36, &app);
+    let text = lines.join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("升级前"), "快照备注缺失:\n{text}");
+    assert!(
+        compact.contains("20260102t093000-a1b2c3"),
+        "快照详情 ID 缺失:\n{text}"
+    );
+    assert!(compact.contains("UTC"), "创建时间应标明 UTC:\n{text}");
+    assert!(compact.contains("失败"), "失败快照应显示状态:\n{text}");
+
+    // 窄屏：默认只显示服务器栏，回车进入快照栏
+    let narrow = render_app(100, 30, &app).join("\n");
+    let narrow_compact: String = narrow.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        narrow_compact.contains("skyfactory"),
+        "窄屏默认应显示服务器栏:\n{narrow}"
+    );
+    assert!(
+        !narrow_compact.contains("升级前"),
+        "窄屏默认不应显示快照栏:\n{narrow}"
+    );
+    app.apply(Action::Confirm);
+    let narrow = render_app(100, 30, &app).join("\n");
+    let narrow_compact: String = narrow.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        narrow_compact.contains("升级前"),
+        "聚焦后应显示快照栏:\n{narrow}"
+    );
+    assert!(
+        !narrow_compact.contains("skyfactory"),
+        "聚焦快照栏后不应显示服务器栏:\n{narrow}"
+    );
+
+    // 宽屏命中区：点击快照行切换焦点并选中
+    app.apply(Action::Tab(2));
+    let backend = TestBackend::new(160, 36);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut hits = HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let (x, y) = hits
+        .first_hit_matching(|t| matches!(t, ClickTarget::SelectRow(1)))
+        .expect("快照行应可点击");
+    let hit = hits.hit(x, y).expect("命中快照行");
+    app.handle_click(hit);
+    assert_eq!(app.backup_selected, 1);
+    assert_eq!(app.backup_pane, crate::tui::app::BackupPane::Snapshots);
+}

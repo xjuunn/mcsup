@@ -444,6 +444,20 @@ pub trait RemoteBackupPort: Send + Sync {
         snapshot_id: &str,
     ) -> Result<RemoteDeleteOutcome, RemoteBackupError>;
 
+    /// 修改快照备注（`label` 为 `None` 表示清除）
+    ///
+    /// 只改对端快照索引的元数据，不触碰 CAS。
+    ///
+    /// # Errors
+    ///
+    /// 标签非法、快照不存在或对端执行失败时返回 [`RemoteBackupError`]
+    fn update_label(
+        &self,
+        server_id: &domain::server::meta::ServerId,
+        snapshot_id: &str,
+        label: Option<&str>,
+    ) -> Result<SnapshotSummary, RemoteBackupError>;
+
     /// 校验快照引用的对端 CAS 对象
     ///
     /// # Errors

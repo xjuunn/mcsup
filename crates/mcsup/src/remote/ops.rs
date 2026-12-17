@@ -37,6 +37,7 @@ impl Agent {
     /// 只有「作用于调用方自己」的帧才读——目前是
     /// [`Request::ClientSelfRevoke`]。让它走参数而不是让帧自带 selector，
     /// 是为了让「我是谁」只有一个来源：认证结果。客户端传什么都不能改变它。
+    #[allow(clippy::too_many_lines)] // 协议帧到处理函数的集中分派表，拆开反而难查
     pub(crate) fn dispatch_with(
         &self,
         session: &SessionInfo,
@@ -116,6 +117,11 @@ impl Agent {
                 page,
                 page_size,
             } => self.backup_list(server_id, *page, *page_size),
+            Request::BackupLabel {
+                server_id,
+                snapshot,
+                label,
+            } => self.backup_label(server_id, snapshot, label.as_deref()),
             Request::BackupRestore {
                 server_id,
                 snapshot,
@@ -936,6 +942,19 @@ impl Agent {
                 total: paged.total,
                 page: paged.page,
                 page_size: paged.page_size,
+            },
+            Err(err) => backup_failure(&err),
+        }
+    }
+
+    fn backup_label(&self, server_id: &str, snapshot: &str, label: Option<&str>) -> Response {
+        let name = match self.name_of(server_id) {
+            Ok(name) => name,
+            Err(response) => return response,
+        };
+        match self.core.backup.update_label(&name, snapshot, label) {
+            Ok(updated) => Response::SnapshotUpdated {
+                snapshot: WireSnapshotSummary::from(&updated),
             },
             Err(err) => backup_failure(&err),
         }

@@ -225,3 +225,98 @@ pub(crate) struct ChoiceItem {
     /// 展示标签
     pub(crate) label: String,
 }
+
+/// 样例备份快照（测试与无后端演示用）
+#[cfg(test)]
+pub(crate) fn sample_backups(server: &str) -> Vec<mcsup::domain::backup::SnapshotSummary> {
+    use mcsup::domain::backup::{BackupScope, SnapshotId, SnapshotStatus, SnapshotSummary};
+
+    let rows = [
+        (
+            "20260102t093000-a1b2c3",
+            Some("升级前"),
+            SnapshotStatus::Complete,
+            128,
+            3,
+            124,
+            4,
+            1_048_576,
+            262_144,
+            true,
+            1_767_349_800_i64,
+        ),
+        (
+            "20260101t220000-d4e5f6",
+            None,
+            SnapshotStatus::Complete,
+            120,
+            0,
+            120,
+            0,
+            987_654,
+            987_654,
+            false,
+            1_767_312_000_i64,
+        ),
+        (
+            "20251231t180000-778899",
+            Some("失败"),
+            SnapshotStatus::Failed,
+            14,
+            0,
+            14,
+            0,
+            12_000,
+            12_000,
+            false,
+            1_767_200_000_i64,
+        ),
+    ];
+    rows.into_iter()
+        .map(
+            |(
+                id,
+                label,
+                status,
+                files,
+                deleted,
+                added,
+                reused,
+                total_bytes,
+                added_bytes,
+                server_online,
+                created_at,
+            )| SnapshotSummary {
+                id: SnapshotId::parse(id).expect("sample snapshot id"),
+                workspace_id: "main".to_owned(),
+                server: server.to_owned(),
+                label: label.map(str::to_owned),
+                parent: None,
+                scope: BackupScope::all(),
+                status,
+                files,
+                deleted,
+                added,
+                reused,
+                total_bytes,
+                added_bytes,
+                server_online,
+                created_at,
+            },
+        )
+        .collect()
+}
+
+/// 快照状态展示文案
+pub(crate) fn backup_status_label(
+    status: mcsup::domain::backup::SnapshotStatus,
+    lang: crate::locale::Lang,
+) -> &'static str {
+    use mcsup::domain::backup::SnapshotStatus;
+    match status {
+        SnapshotStatus::InProgress => crate::i18n::text(lang, "备份中", "in progress"),
+        SnapshotStatus::Complete => crate::i18n::text(lang, "完成", "complete"),
+        SnapshotStatus::Failed => crate::i18n::text(lang, "失败", "failed"),
+        _ => crate::i18n::text(lang, "未知", "unknown"),
+    }
+}

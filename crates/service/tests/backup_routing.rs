@@ -210,6 +210,15 @@ impl RemoteBackupPort for MockRemote {
         self.touch("delete");
         Err(RemoteBackupError::NotFound("mock".to_owned()))
     }
+    fn update_label(
+        &self,
+        _server_id: &ServerId,
+        _snapshot_id: &str,
+        _label: Option<&str>,
+    ) -> Result<domain::backup::SnapshotSummary, RemoteBackupError> {
+        self.touch("label");
+        Err(RemoteBackupError::NotFound("mock".to_owned()))
+    }
     fn verify(
         &self,
         _server_id: &ServerId,
@@ -307,6 +316,10 @@ fn remote_entries_forward_to_executor() {
     let err = svc.delete("bravo", "snap").expect_err("mock");
     assert!(err.to_string().contains("not found"), "{err}");
     let err = svc
+        .update_label("bravo", "snap", Some("x"))
+        .expect_err("mock");
+    assert!(err.to_string().contains("not found"), "{err}");
+    let err = svc
         .verify("bravo", "snap", &mut |_, _| ())
         .expect_err("mock");
     assert!(err.to_string().contains("not found"), "{err}");
@@ -323,7 +336,9 @@ fn remote_entries_forward_to_executor() {
     assert!(err.to_string().contains("not found"), "{err}");
     assert_eq!(
         mock.taken(),
-        ["create", "list", "restore", "delete", "verify", "prune"]
+        [
+            "create", "list", "restore", "delete", "label", "verify", "prune"
+        ]
     );
 }
 

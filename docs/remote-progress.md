@@ -333,7 +333,8 @@ Java 用 `JavaService::install/uninstall`。失败由各错误自己的 `categor
 #### 协议帧（`protocol::remote`）
 
 - 请求：`BackupCreate{label, scope, no_reuse, flush_wait_ms}` /
-  `BackupList{page, page_size}` / `BackupRestore{snapshot, to_new}` /
+  `BackupList{page, page_size}` / `BackupLabel{snapshot, label}` /
+  `BackupRestore{snapshot, to_new}` /
   `BackupDelete` / `BackupVerify` / `BackupPrune{keep, older_than_secs,
   dry_run}`，全部要求 `Permission::Backup`。
 - 响应：`SnapshotCreated{snapshot, skipped}` / `Snapshots{items, total,

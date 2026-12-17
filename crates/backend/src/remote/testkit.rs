@@ -491,6 +491,24 @@ pub(crate) mod mcsup_agent_shim {
                         page_size: *page_size,
                     }
                 }
+                Request::BackupLabel {
+                    snapshot, label, ..
+                } => {
+                    let mut guard = self.snapshots.lock().expect("lock");
+                    match guard.iter_mut().find(|snap| snap.id == *snapshot) {
+                        Some(found) => {
+                            found.label = label.clone();
+                            Response::SnapshotUpdated {
+                                snapshot: found.clone(),
+                            }
+                        }
+                        None => RemoteFailure::new(
+                            protocol::remote::ErrorKind::NOT_FOUND,
+                            format!("no such snapshot: {snapshot}"),
+                        )
+                        .into_response(),
+                    }
+                }
                 Request::BackupRestore {
                     server_id,
                     snapshot,

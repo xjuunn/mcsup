@@ -5,6 +5,7 @@ use super::{
     PickerPurpose, PluginVerb, RemoveChoice, SuspendedForm, Tab, label_choices, pick,
 };
 use crate::locale::Lang;
+use std::fmt::Write as _;
 
 /// 可选字段在选择列表中提供的「不设置」文案
 fn unset_label(lang: Lang) -> String {
@@ -358,6 +359,37 @@ impl App {
                     ),
                     Pending::WorkspaceRemove { name, purge },
                 );
+            }
+            PickerPurpose::BackupRestoreTarget { server, snapshot } => {
+                let in_place = pick(
+                    self.lang,
+                    "原地恢复（覆盖当前服务器）",
+                    "restore in place (overwrite current server)",
+                );
+                if choice == in_place {
+                    self.open_confirm(
+                        Confirm::typed(
+                            pick(
+                                self.lang,
+                                format!("原地恢复快照 {snapshot}"),
+                                format!("Restore snapshot {snapshot} in place"),
+                            ),
+                            pick(
+                                self.lang,
+                                "将覆盖当前服务器文件（服务器必须已停止）；输入快照 id 确认",
+                                "this overwrites the current server files (server must be stopped); type the snapshot id to confirm",
+                            ),
+                            snapshot.clone(),
+                        ),
+                        Pending::Restore {
+                            server,
+                            snapshot,
+                            target: mcsup::domain::backup::RestoreTarget::InPlace,
+                        },
+                    );
+                } else {
+                    self.open_backup_restore_new_form(&server, &snapshot);
+                }
             }
             PickerPurpose::FormField { field } => {
                 if let Some(mut suspended) = self.suspended_form.take() {
@@ -876,11 +908,6 @@ impl App {
         });
     }
 
-    /// 当前备份页选中的快照 id（仅备份页有效）
-    pub(super) fn selected_snapshot(&self) -> Option<String> {
-        self.selected_id(Tab::Backups)
-    }
-
     /// 当前 `tab` 页选中行的动作目标 id
     pub(super) fn selected_id(&self, tab: Tab) -> Option<String> {
         if self.tab != tab {
@@ -895,37 +922,29 @@ impl App {
     #[allow(clippy::too_many_lines)] // 确认动作的集中分派表
     pub(super) fn execute_pending(&mut self, pending: Pending) {
         match pending {
-            Pending::Delete(snap) => {
-                let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
-                    return;
-                };
+            Pending::Delete { server, snapshot } => {
                 self.set_toast(pick(
                     self.lang,
-                    format!("删除快照 {snap}…"),
-                    format!("deleting snapshot {snap}…"),
+                    format!("删除快照 {snapshot}…"),
+                    format!("deleting snapshot {snapshot}…"),
                 ));
-                self.source.backup_delete(&server, &snap);
+                self.source.backup_delete(&server, &snapshot);
             }
-            Pending::Restore(snap) => {
-                let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
-                    return;
-                };
+            Pending::Restore {
+                server,
+                snapshot,
+                target,
+            } => {
                 self.set_toast(pick(
                     self.lang,
-                    format!("恢复快照 {snap}…"),
-                    format!("restoring snapshot {snap}…"),
+                    format!("恢复快照 {snapshot}…"),
+                    format!("restoring snapshot {snapshot}…"),
                 ));
-                self.source.backup_restore(&server, &snap);
+                self.source.backup_restore(&server, &snapshot, target);
             }
-            Pending::Prune => {
-                let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
-                    return;
-                };
+            Pending::Prune { server, retention } => {
                 self.set_toast(pick(self.lang, "清理中…", "pruning…"));
-                self.source.backup_prune(&server);
+                self.source.backup_prune(&server, retention);
             }
             Pending::JavaUninstall(path) => {
                 let result = self.source.java_uninstall(&path);
@@ -1295,6 +1314,353 @@ impl App {
                 ),
             ),
             Pending::PluginInstall(source),
+        );
+    }
+
+    /// 表单字段取值（缺失按空串处理）
+    fn form_pair<'a>(pairs: &'a [(String, String)], key: &str) -> &'a str {
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map_or("", |(_, value)| value.as_str())
+    }
+
+    /// 表单里的备注：空白视为清除 / 不设置
+    fn form_label(pairs: &[(String, String)]) -> Option<String> {
+        let raw = Self::form_pair(pairs, "label").trim();
+        (!raw.is_empty()).then(|| raw.to_owned())
+    }
+
+    /// 提交创建备份表单
+    pub(super) fn submit_backup_create(&mut self, server: &str, pairs: &[(String, String)]) {
+        let label = Self::form_label(pairs);
+        self.set_toast(pick(
+            self.lang,
+            format!("备份 {server}…"),
+            format!("backing up {server}…"),
+        ));
+        self.source.backup_create(server, label.as_deref());
+    }
+
+    /// 提交修改备注表单
+    pub(super) fn submit_backup_label(
+        &mut self,
+        server: &str,
+        snapshot: &str,
+        pairs: &[(String, String)],
+    ) {
+        let label = Self::form_label(pairs);
+        match self
+            .source
+            .backup_update_label(server, snapshot, label.as_deref())
+        {
+            Ok(msg) => self.set_toast(msg),
+            Err(err) => self.set_toast(err),
+        }
+    }
+
+    /// 提交恢复到新服务器的表单
+    pub(super) fn submit_backup_restore_new(
+        &mut self,
+        server: &str,
+        snapshot: &str,
+        pairs: &[(String, String)],
+    ) {
+        let raw = Self::form_pair(pairs, "name").trim();
+        let name = match mcsup::domain::server::meta::ServerName::parse(raw) {
+            Ok(name) => name,
+            Err(err) => {
+                self.set_toast(pick(
+                    self.lang,
+                    format!("服务器名非法：{err}"),
+                    format!("invalid server name: {err}"),
+                ));
+                return;
+            }
+        };
+        let target_name = name.as_str().to_owned();
+        self.open_confirm(
+            Confirm::new(
+                pick(
+                    self.lang,
+                    format!("恢复到新服务器 {target_name}"),
+                    format!("Restore to new server {target_name}"),
+                ),
+                pick(
+                    self.lang,
+                    format!("将把快照 {snapshot} 恢复到新服务器 {target_name}，原服务器不受影响。"),
+                    format!(
+                        "Snapshot {snapshot} will be restored into new server {target_name}; the source server is left untouched."
+                    ),
+                ),
+            ),
+            Pending::Restore {
+                server: server.to_owned(),
+                snapshot: snapshot.to_owned(),
+                target: mcsup::domain::backup::RestoreTarget::NewServer { name },
+            },
+        );
+    }
+
+    /// 提交清理策略表单：解析后先生成 dry-run 预览
+    pub(super) fn submit_backup_prune(&mut self, server: &str, pairs: &[(String, String)]) {
+        let keep_raw = Self::form_pair(pairs, "keep").trim();
+        let keep = if keep_raw.is_empty() {
+            None
+        } else {
+            let Ok(n) = keep_raw.parse::<usize>() else {
+                self.set_toast(pick(
+                    self.lang,
+                    "保留数量必须是非负整数",
+                    "keep count must be a non-negative integer",
+                ));
+                return;
+            };
+            Some(n)
+        };
+        let age_raw = Self::form_pair(pairs, "older_than").trim();
+        let older_than_secs = if age_raw.is_empty() {
+            None
+        } else {
+            match mcsup::domain::backup::parse_age(age_raw) {
+                Ok(secs) => Some(secs),
+                Err(err) => {
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("时长非法：{age_raw}（{err}）"),
+                        format!("invalid age: {age_raw} ({err})"),
+                    ));
+                    return;
+                }
+            }
+        };
+        let retention = mcsup::domain::backup::RetentionInput {
+            keep,
+            older_than_secs,
+        };
+        if retention.resolve().is_err() {
+            self.set_toast(pick(
+                self.lang,
+                "保留数量与删除时长只能二选一",
+                "keep count and age threshold are mutually exclusive",
+            ));
+            return;
+        }
+        if self.source.request_backup_prune_preview(server, retention) {
+            self.set_toast(pick(
+                self.lang,
+                "正在生成清理预览…",
+                "preparing prune preview…",
+            ));
+            return;
+        }
+        match self.source.backup_prune_preview(server, retention) {
+            Ok(outcome) => self.open_backup_prune_preview(server, retention, &outcome),
+            Err(err) => self.set_toast(err),
+        }
+    }
+
+    /// 打开创建备份表单（可填写备注）
+    pub(super) fn open_backup_create_form(&mut self, server: &str) {
+        use crate::tui::form::Field;
+        let fields = vec![
+            Field::text(
+                "label",
+                pick(self.lang, "备注（可选）", "label (optional)"),
+                "",
+            )
+            .optional(),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new(
+                pick(
+                    self.lang,
+                    format!("创建备份 · {server}"),
+                    format!("Create backup · {server}"),
+                ),
+                fields,
+            ),
+            purpose: FormPurpose::BackupCreate {
+                server: server.to_owned(),
+            },
+        });
+    }
+
+    /// 打开修改快照备注表单
+    pub(super) fn open_backup_label_form(&mut self, server: &str, snapshot: &str, label: &str) {
+        use crate::tui::form::Field;
+        let fields = vec![
+            Field::text(
+                "label",
+                pick(self.lang, "备注（留空清除）", "label (empty to clear)"),
+                label,
+            )
+            .optional(),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new(
+                pick(
+                    self.lang,
+                    format!("修改备注 · {snapshot}"),
+                    format!("Edit label · {snapshot}"),
+                ),
+                fields,
+            ),
+            purpose: FormPurpose::BackupLabel {
+                server: server.to_owned(),
+                snapshot: snapshot.to_owned(),
+            },
+        });
+    }
+
+    /// 打开恢复目标选择（原地 / 恢复到新服务器）
+    pub(super) fn open_backup_restore_picker(&mut self, server: &str, snapshot: &str) {
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new(
+                pick(
+                    self.lang,
+                    format!("恢复快照 · {snapshot}"),
+                    format!("Restore snapshot · {snapshot}"),
+                ),
+                vec![
+                    pick(
+                        self.lang,
+                        "原地恢复（覆盖当前服务器）",
+                        "restore in place (overwrite current server)",
+                    ),
+                    pick(self.lang, "恢复到新服务器", "restore to a new server"),
+                ],
+            ),
+            purpose: PickerPurpose::BackupRestoreTarget {
+                server: server.to_owned(),
+                snapshot: snapshot.to_owned(),
+            },
+        });
+    }
+
+    /// 打开恢复为新服务器时的名字输入表单
+    pub(super) fn open_backup_restore_new_form(&mut self, server: &str, snapshot: &str) {
+        use crate::tui::form::Field;
+        let fields = vec![Field::required(
+            "name",
+            pick(self.lang, "新服务器名", "new server name"),
+            format!("{server}-restored"),
+        )];
+        self.modal = Some(Modal::Form {
+            form: Form::new(
+                pick(
+                    self.lang,
+                    format!("恢复到新服务器 · {snapshot}"),
+                    format!("Restore to new server · {snapshot}"),
+                ),
+                fields,
+            ),
+            purpose: FormPurpose::BackupRestoreNew {
+                server: server.to_owned(),
+                snapshot: snapshot.to_owned(),
+            },
+        });
+    }
+
+    /// 打开清理策略表单（保留数量 / 早于时长，二选一）
+    pub(super) fn open_backup_prune_form(&mut self, server: &str) {
+        use crate::tui::form::Field;
+        let fields = vec![
+            Field::number(
+                "keep",
+                pick(
+                    self.lang,
+                    "保留最近 N 份（留空不限）",
+                    "keep latest N (optional)",
+                ),
+                "",
+                0,
+                1_000_000,
+            )
+            .optional(),
+            Field::text(
+                "older_than",
+                pick(
+                    self.lang,
+                    "删除早于时长（如 7d / 12h，留空不限）",
+                    "older than (e.g. 7d / 12h, optional)",
+                ),
+                "",
+            )
+            .optional(),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new(
+                pick(
+                    self.lang,
+                    format!("清理备份 · {server}"),
+                    format!("Prune backups · {server}"),
+                ),
+                fields,
+            ),
+            purpose: FormPurpose::BackupPrune {
+                server: server.to_owned(),
+            },
+        });
+    }
+
+    /// 展示 dry-run 清理预览并等待确认
+    pub(super) fn open_backup_prune_preview(
+        &mut self,
+        server: &str,
+        retention: mcsup::domain::backup::RetentionInput,
+        outcome: &mcsup::service::PruneOutcome,
+    ) {
+        let bytes = crate::output::human_bytes(outcome.bytes_reclaimed);
+        let mut body = if outcome.removed.is_empty() {
+            pick(
+                self.lang,
+                "不会删除任何快照（可能只回收无引用对象）。".to_owned(),
+                "No snapshots will be deleted (unreferenced objects may still be reclaimed)."
+                    .to_owned(),
+            )
+        } else {
+            pick(
+                self.lang,
+                format!(
+                    "将删除 {} 个快照，回收 {} 个对象 · {bytes}：",
+                    outcome.removed.len(),
+                    outcome.objects_reclaimed
+                ),
+                format!(
+                    "Will delete {} snapshot(s), reclaim {} object(s) · {bytes}:",
+                    outcome.removed.len(),
+                    outcome.objects_reclaimed
+                ),
+            )
+        };
+        for snap in outcome.removed.iter().take(12) {
+            let label = snap
+                .label
+                .as_deref()
+                .map_or_else(String::new, |l| format!(" · {l}"));
+            let _ = write!(body, "\n  {} {}{}", snap.id, snap.files, label);
+        }
+        if outcome.removed.len() > 12 {
+            body.push_str(&pick(
+                self.lang,
+                format!("\n  …另有 {} 个", outcome.removed.len() - 12),
+                format!("\n  …and {} more", outcome.removed.len() - 12),
+            ));
+        }
+        self.open_confirm(
+            Confirm::new(
+                pick(
+                    self.lang,
+                    format!("清理备份 · {server}"),
+                    format!("Prune backups · {server}"),
+                ),
+                body,
+            ),
+            Pending::Prune {
+                server: server.to_owned(),
+                retention,
+            },
         );
     }
 }

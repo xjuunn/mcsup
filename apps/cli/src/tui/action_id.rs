@@ -74,6 +74,10 @@ pub(crate) enum ActionId {
     ServerBackupCreate,
     /// 备份：删除
     ServerBackupDelete,
+    /// 备份：复制快照 ID
+    ServerBackupCopyId,
+    /// 备份：修改快照备注
+    ServerBackupLabel,
     /// 备份：列表
     ServerBackupList,
     /// 备份：清理
@@ -161,6 +165,8 @@ impl ActionId {
             Self::RemoteStatus => bi("远端：状态", "remotes: status"),
             Self::ServerBackupCreate => bi("备份：创建", "backups: create"),
             Self::ServerBackupDelete => bi("备份：删除", "backups: delete"),
+            Self::ServerBackupCopyId => bi("备份：复制快照 ID", "backups: copy snapshot ID"),
+            Self::ServerBackupLabel => bi("备份：修改备注", "backups: edit label"),
             Self::ServerBackupList => bi("备份：列表", "backups: list"),
             Self::ServerBackupPrune => bi("备份：清理", "backups: prune"),
             Self::ServerBackupRestore => bi("备份：恢复", "backups: restore"),

@@ -39,7 +39,7 @@
 | # | 页签 | 内容 |
 | --- | --- | --- |
 | 1 | 服务器 | 服务器列表 + 控制台（列表/控制台分栏，`h`/`l` 切焦点） |
-| 2 | 备份 | 选中服务器的快照列表 |
+| 2 | 备份 | 服务器 → 快照列表 → 快照详情主从页 |
 | 3 | Mod | 选中服务器的 Mod 列表 |
 | 4 | Java | 已注册 Java 运行时 |
 | 5 | 远端 | 已配对远端 |
@@ -56,7 +56,7 @@
 | `Esc` | 回退一级：浮层→Insert→Select→Normal；清 pending 前缀 |
 | `Tab` / `Shift+Tab` / `[` `]` | 下一 / 上一页签（窄屏页签栏自动滚动保持当前页签可见，两端显示 `‹`/`›`） |
 | `1`…`8` | 直达第 N 个页签 |
-| `h` / `l` | 聚焦列表 / 控制台（Servers 页） |
+| `h` / `l` | 聚焦列表 / 控制台（Servers 页）；备份页聚焦服务器 / 快照栏 |
 | `/` | 搜索当前列表页；`Ctrl+n`/`Ctrl+p` 下一个/上一个命中（过滤中按 `Esc` 清除） |
 | `q` | 关闭当前浮层/面板；顶层再按退出 |
 | `Ctrl+C` | 强制退出（Insert 里先清空输入） |
@@ -259,7 +259,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 页签 | 菜单键与动作 |
 | --- | --- |
 | 服务器 | `s` 启动 · `x` 停止 · `R` 重启 · `N` 新建 · `d` 删除 · `c` 控制台 · `b` 备份 · `S` 设置 · `e` 属性 · `A` 链接目录 |
-| 备份 | `c` 创建备份 · `d` 删除快照 · `r` 恢复快照 · `V` 校验快照 · `u` 清理旧快照 · `f` 刷新列表 |
+| 备份 | `c` 创建备份 · `e` 修改备注 · `r` 恢复快照 · `I` 复制快照 ID · `V` 校验快照 · `d` 删除快照 · `u` 清理旧快照 · `f` 刷新列表 |
 | Mod | `a` 添加 Mod · `u` 更新 Mod · `f` 修复 Mod · `d` 停用 Mod · `r` 移除 Mod · `O` 可更新项 |
 | Java | `s` 扫描 Java · `I` 安装 Java · `u` 卸载 Java · `f` 刷新列表 |
 | 远端 | `c` 连接远端 · `s` 远端状态 · `P` ping 远端 · `r` 重连远端 · `d` 断开远端 · `V` 撤销客户端 · `f` 刷新列表 |
@@ -279,6 +279,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 - `HitMap`：每帧绘制前清空，组件在绘制时用**实际 `Rect`** 登记可点击区域
   （`hits.add(rect, ClickTarget)`），同一层后登记优先；显式分层 `HitLayer`
   （`Base` < `Overlay` < `Modal`），高层覆盖低层，模态层拦截未命中点击不穿透。
+- 备份页复用 `SelectServer` / `SelectRow` 命中区选择服务器与快照并切换焦点。
 - `ClickTarget`：只描述「点到了什么」——`Action`（页签 / 面板聚焦）、
   `MenuAction`、`OpenMenu`、`SelectServer`、`SelectRow`、`PickerChoose`、
   `Enter` / `Escape`、`Key(Chord)`（which-key 项）、`DismissNotice`；
@@ -505,9 +506,16 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   停用（`mods.disable`）、移除（`mods.remove`，确认后移入回收站）、更新
   （`mods.plan_update` → 确认 → `apply_update`）、可更新项（`mods.plan_update` 仅提示）；
   修复（`mods.plan_fix` / `plan_fix_from_log` → 确认 → `apply_fix`，含 Java 切换与安装）。
-- 备份：选中服务器的快照列表（`backup.list`）；创建 / 删除 / 校验 / 清理 / 原地恢复
-  （`backup.create/delete/verify/prune/restore`，异步：`spawn_blocking` 后台执行，
-  删除 / 恢复经确认浮层并需输入快照 id）。
+- 备份：主从页面——左侧服务器列表（`backup.list`），右侧上方快照列表、下方快照详情
+  （创建时间按 UTC 显示；ID / 备注 / 状态 / 范围 / 父快照 / 文件与墓碑 / 逻辑大小 /
+  增量新增 / 新增复用 / 备份时在线状态）。焦点在服务器栏时过滤服务器，在快照栏时
+  过滤快照 ID / 备注 / 状态；窄屏只显示当前聚焦栏，`Enter` 从服务器进入快照栏。
+  创建（`backup.create`，可选备注）：表单；修改备注（`backup.label`，留空清除）：
+  表单；删除（`backup.delete`）：输入快照 id 确认；校验（`backup.verify`）；
+  清理（`backup.prune`）：保留数量 / 早于时长二选一，先 dry-run 预览再确认；
+  原地恢复要求快照已完成且服务器已停止，恢复目标选择器可选原地（输入快照 id 确认）
+  或恢复到新服务器（输入新服务器名后确认）；复制快照 ID 写入寄存器；全部后台
+  `spawn_blocking` 执行并经消息回填，完成后刷新快照列表。
 - 插件：已安装插件列表（`plugins.list`）、启用 / 停用 / 启动 / 停止 / 状态
   （`plugins.enable/disable/start/stop/status`，作用于插件页选中行）；安装（来源表单 +
   待授权能力确认）、更新（按记录来源）、回滚（确认）、卸载（输入 id 确认）、
