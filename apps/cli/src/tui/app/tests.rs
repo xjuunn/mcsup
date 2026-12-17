@@ -551,7 +551,7 @@ fn backup_delete_opens_typed_confirm() {
     a.apply(Action::Run(ActionId::ServerBackupDelete));
     match &a.modal {
         Some(Modal::Confirm { dialog, .. }) => {
-            assert_eq!(dialog.expect.as_deref(), Some("20260102t093000-a1b2c3"));
+            assert_eq!(dialog.expect.as_deref(), Some("survival"));
         }
         _ => panic!("expected confirm modal"),
     }
@@ -561,20 +561,34 @@ fn backup_delete_opens_typed_confirm() {
 }
 
 #[test]
-fn backup_delete_confirm_requires_id_then_executes() {
+fn backup_delete_requires_server_name_then_y_confirmation() {
     let mut a = app();
     a.apply(Action::Tab(2));
     a.apply(Action::Run(ActionId::ServerBackupDelete));
     // 错误输入 + 回车：不执行
     a.handle_chord(chord(KeyCode::Char('x')));
     a.handle_chord(chord(KeyCode::Enter));
-    assert!(a.modal.is_some(), "确认文本不符时不应关闭");
-    // 改正为正确 id
+    match &a.modal {
+        Some(Modal::Confirm { dialog, .. }) => {
+            assert_eq!(dialog.expect.as_deref(), Some("survival"));
+        }
+        _ => panic!("expected first confirm modal"),
+    }
+    // 输入正确服务器名并回车，进入不可撤销二次确认
     a.handle_chord(chord(KeyCode::Backspace));
-    for c in "20260102t093000-a1b2c3".chars() {
+    for c in "survival".chars() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Confirm { dialog, .. }) => {
+            assert!(dialog.expect.is_none(), "第二段应为 y/n 确认");
+            assert!(dialog.message.contains("不可撤销"));
+        }
+        _ => panic!("expected irreversible confirmation"),
+    }
+    // 输入 Y 后才真正删除
+    a.handle_chord(chord(KeyCode::Char('Y')));
     assert!(a.modal.is_none());
     assert!(a.toast.as_deref().unwrap_or_default().contains("删除快照"));
 }
@@ -2935,10 +2949,10 @@ fn backup_restore_rejects_incomplete_and_confirms_in_place() {
 }
 
 #[test]
-fn backup_prune_validates_retention_and_previews_before_confirm() {
+fn backup_prune_form_validates_retention_and_previews_before_confirm() {
     let (mut a, calls) = backup_app();
     a.apply(Action::Tab(2));
-    a.apply(Action::Run(ActionId::ServerBackupPrune));
+    a.open_backup_prune_form("survival");
     assert!(matches!(a.modal, Some(Modal::Form { .. })));
     a.modal = None;
     a.submit_backup_prune(
@@ -2961,6 +2975,90 @@ fn backup_prune_validates_retention_and_previews_before_confirm() {
             .unwrap()
             .iter()
             .any(|c| c == "prune:survival:Some(2)")
+    );
+}
+
+#[test]
+fn backup_prune_preselects_old_snapshots_before_latest_full() {
+    let (mut a, _calls) = backup_app();
+    a.apply(Action::Tab(2));
+    a.apply(Action::Run(ActionId::ServerBackupPrune));
+    assert_eq!(a.mode, Mode::Select);
+    assert_eq!(a.backup_pane, BackupPane::Snapshots);
+    assert_eq!(
+        a.backup_selection.iter().cloned().collect::<Vec<_>>(),
+        vec!["20251231t180000-778899".to_owned()]
+    );
+    assert_eq!(a.backup_selected, 2);
+}
+
+#[test]
+fn backup_snapshot_multi_select_keys_extend_toggle_all_and_collapse() {
+    let (mut a, _calls) = backup_app();
+    a.apply(Action::Tab(2));
+    a.backup_pane = BackupPane::Snapshots;
+    a.apply(Action::EnterSelect);
+    assert_eq!(a.mode, Mode::Select);
+    assert!(a.backup_selection.contains("20260102t093000-a1b2c3"));
+    a.apply(Action::MoveDown);
+    assert!(a.backup_selection.contains("20260101t220000-d4e5f6"));
+    assert_eq!(a.backup_selection.len(), 2);
+    a.apply(Action::SelectToggle);
+    assert!(!a.backup_selection.contains("20260101t220000-d4e5f6"));
+    a.apply(Action::SelectAll);
+    assert_eq!(a.backup_selection.len(), 3);
+    a.apply(Action::SelectCollapse);
+    assert_eq!(a.backup_selection.len(), 1);
+    assert!(a.backup_selection.contains("20260101t220000-d4e5f6"));
+    a.apply(Action::Back);
+    assert!(a.backup_selection.is_empty());
+    assert_eq!(a.mode, Mode::Normal);
+}
+
+#[test]
+fn backup_batch_delete_requires_server_name_then_y() {
+    let (mut a, calls) = backup_app();
+    a.apply(Action::Tab(2));
+    a.backup_pane = BackupPane::Snapshots;
+    a.backup_selection
+        .insert("20260102t093000-a1b2c3".to_owned());
+    a.backup_selection
+        .insert("20260101t220000-d4e5f6".to_owned());
+    a.apply(Action::Run(ActionId::ServerBackupDelete));
+    match &a.modal {
+        Some(Modal::Confirm { dialog, .. }) => {
+            assert_eq!(dialog.expect.as_deref(), Some("survival"));
+            assert!(dialog.title.contains("批量删除"));
+        }
+        _ => panic!("expected typed confirm"),
+    }
+    for c in "survival".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Confirm { dialog, .. }) => {
+            assert!(dialog.expect.is_none());
+            assert!(dialog.message.contains("不可撤销"));
+        }
+        _ => panic!("expected y/n confirmation"),
+    }
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert!(a.modal.is_none());
+    assert!(a.backup_selection.is_empty());
+    assert_eq!(a.mode, Mode::Normal);
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == "delete:survival:20260102t093000-a1b2c3"),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c == "delete:survival:20260101t220000-d4e5f6"),
+        "{calls:?}"
     );
 }
 

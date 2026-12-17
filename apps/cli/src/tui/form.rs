@@ -756,8 +756,8 @@ impl Confirm {
                 self.input.pop();
                 ConfirmOutcome::None
             }
-            KeyCode::Char('y') if self.expect.is_none() => ConfirmOutcome::Confirm,
-            KeyCode::Char('n') if self.expect.is_none() => ConfirmOutcome::Cancel,
+            KeyCode::Char('y' | 'Y') if self.expect.is_none() => ConfirmOutcome::Confirm,
+            KeyCode::Char('n' | 'N') if self.expect.is_none() => ConfirmOutcome::Cancel,
             KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
                 self.input.push(c);
                 ConfirmOutcome::None

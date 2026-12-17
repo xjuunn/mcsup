@@ -1,8 +1,8 @@
 //! 服务动作分派与生命周期操作
 
 use super::{
-    ActionId, App, Confirm, ExternalAction, Form, FormPurpose, Level, Modal, Notice, Pending,
-    Picker, PickerPurpose, StartResult, Tab, pick,
+    ActionId, App, BackupPane, Confirm, ExternalAction, Form, FormPurpose, Level, Modal, Mode,
+    Notice, Pending, Picker, PickerPurpose, StartResult, Tab, pick,
 };
 
 impl App {
@@ -225,51 +225,96 @@ impl App {
                     self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 };
-                let Some(snap) = self.selected_snapshot_summary() else {
+                let snapshots: Vec<String> = if self.tab == Tab::Backups
+                    && self.backup_pane == BackupPane::Snapshots
+                    && !self.backup_selection.is_empty()
+                {
+                    self.backup_rows
+                        .iter()
+                        .filter(|snap| self.backup_selection.contains(snap.id.as_str()))
+                        .map(|snap| snap.id.as_str().to_owned())
+                        .collect()
+                } else {
+                    self.selected_snapshot_summary()
+                        .map(|snap| vec![snap.id.as_str().to_owned()])
+                        .unwrap_or_default()
+                };
+                if snapshots.is_empty() {
                     self.set_toast(pick(
                         self.lang,
                         "请先在「备份」页选择快照",
                         "select a snapshot on the Backups tab first",
                     ));
                     return true;
-                };
-                let snapshot = snap.id.to_string();
-                self.set_toast(pick(
-                    self.lang,
-                    format!("校验 {snapshot}…"),
-                    format!("verifying {snapshot}…"),
-                ));
-                self.source.backup_verify(&server, &snapshot);
+                }
+                if snapshots.len() == 1 {
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("校验 {}…", snapshots[0]),
+                        format!("verifying {}…", snapshots[0]),
+                    ));
+                } else {
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("校验 {} 份快照…", snapshots.len()),
+                        format!("verifying {} snapshot(s)…", snapshots.len()),
+                    ));
+                }
+                for snapshot in snapshots {
+                    self.source.backup_verify(&server, &snapshot);
+                }
             }
             ActionId::ServerBackupDelete => {
                 let Some(server) = self.action_server_name() else {
                     self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 };
-                let Some(snap) = self.selected_snapshot_summary() else {
+                let snapshots: Vec<String> = if self.tab == Tab::Backups
+                    && self.backup_pane == BackupPane::Snapshots
+                    && !self.backup_selection.is_empty()
+                {
+                    self.backup_rows
+                        .iter()
+                        .filter(|snap| self.backup_selection.contains(snap.id.as_str()))
+                        .map(|snap| snap.id.as_str().to_owned())
+                        .collect()
+                } else {
+                    self.selected_snapshot_summary()
+                        .map(|snap| vec![snap.id.as_str().to_owned()])
+                        .unwrap_or_default()
+                };
+                if snapshots.is_empty() {
                     self.set_toast(pick(
                         self.lang,
                         "请先在「备份」页选择快照",
                         "select a snapshot on the Backups tab first",
                     ));
                     return true;
+                }
+                let title = if snapshots.len() == 1 {
+                    pick(
+                        self.lang,
+                        format!("删除快照 {}", snapshots[0]),
+                        format!("Delete snapshot {}", snapshots[0]),
+                    )
+                } else {
+                    pick(
+                        self.lang,
+                        format!("批量删除 {} 份快照", snapshots.len()),
+                        format!("Delete {} snapshots", snapshots.len()),
+                    )
                 };
-                let snapshot = snap.id.to_string();
                 self.open_confirm(
                     Confirm::typed(
+                        title,
                         pick(
                             self.lang,
-                            format!("删除快照 {snapshot}"),
-                            format!("Delete snapshot {snapshot}"),
+                            "删除不可恢复；输入服务器名确认",
+                            "this cannot be undone; type the server name to confirm",
                         ),
-                        pick(
-                            self.lang,
-                            "删除不可恢复；输入快照 id 确认",
-                            "this cannot be undone; type the snapshot id to confirm",
-                        ),
-                        snapshot.clone(),
+                        server.clone(),
                     ),
-                    Pending::Delete { server, snapshot },
+                    Pending::DeletePrompt { server, snapshots },
                 );
             }
             ActionId::ServerBackupRestore => {
@@ -301,7 +346,43 @@ impl App {
                     self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 };
-                self.open_backup_prune_form(&server);
+                if self.tab != Tab::Backups || self.backup_rows.is_empty() {
+                    self.open_backup_prune_form(&server);
+                    return true;
+                }
+                let latest_full = self.backup_rows.iter().position(|snap| {
+                    snap.kind == mcsup::domain::backup::BackupKind::Full
+                        && snap.status.is_restorable()
+                });
+                let Some(full_index) = latest_full else {
+                    self.open_backup_prune_form(&server);
+                    return true;
+                };
+                let ids: Vec<String> = self
+                    .backup_rows
+                    .iter()
+                    .skip(full_index + 1)
+                    .map(|snap| snap.id.as_str().to_owned())
+                    .collect();
+                if ids.is_empty() {
+                    self.set_toast(pick(
+                        self.lang,
+                        "没有早于最新全量备份的快照",
+                        "no snapshots older than the latest full backup",
+                    ));
+                    return true;
+                }
+                let count = ids.len();
+                self.backup_selection = ids.into_iter().collect();
+                self.backup_pane = BackupPane::Snapshots;
+                self.backup_selected = full_index + 1;
+                self.filter.clear();
+                self.mode = Mode::Select;
+                self.set_toast(pick(
+                    self.lang,
+                    format!("已选择 {count} 份旧快照，按 Space d 批量删除"),
+                    format!("selected {count} old snapshot(s); press Space d to delete"),
+                ));
             }
             ActionId::ServerBackupList => {
                 if self.tab == Tab::Backups {

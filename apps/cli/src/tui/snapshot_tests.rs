@@ -565,3 +565,49 @@ fn backup_page_renders_master_detail_and_click_targets() {
     assert_eq!(app.backup_selected, 1);
     assert_eq!(app.backup_pane, crate::tui::app::BackupPane::Snapshots);
 }
+#[test]
+fn backup_multi_select_shows_count_dynamic_menu_and_clickable_checkbox() {
+    use crate::tui::hit::{ClickTarget, HitMap};
+    use crate::tui::keys::{Action, Chord};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::Tab(2));
+    app.apply(Action::Confirm); // 进入快照栏
+    let backend = TestBackend::new(160, 36);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut hits = HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let (x, y) = hits
+        .first_hit_matching(|t| matches!(t, ClickTarget::BackupToggle(0)))
+        .expect("快照多选复选框应可点击");
+    app.handle_click(hits.hit(x, y).expect("命中复选框"));
+    assert!(app.backup_selection.contains("20260102t093000-a1b2c3"));
+    assert_eq!(app.mode, crate::tui::keys::Mode::Select);
+
+    let text = render_app(160, 36, &app)
+        .join("\n")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>();
+    assert!(
+        text.contains("已选快照1份"),
+        "右侧详情应显示已选数量:\n{text}"
+    );
+
+    app.handle_chord(Chord {
+        code: KeyCode::Char(' '),
+        mods: KeyModifiers::NONE,
+    });
+    let menu = render_app(160, 36, &app)
+        .join("\n")
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>();
+    assert!(
+        menu.contains("批量删除快照"),
+        "多选时菜单应显示 d 批量删除快照:\n{menu}"
+    );
+}

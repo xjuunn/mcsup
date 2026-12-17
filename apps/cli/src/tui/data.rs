@@ -333,6 +333,12 @@ pub(crate) trait DataSource {
     }
     /// 删除快照（异步）
     fn backup_delete(&self, _server: &str, _snapshot: &str) {}
+    /// 批量删除快照（异步；默认逐个调用 [`Self::backup_delete`]）
+    fn backup_delete_many(&self, server: &str, snapshots: &[String]) {
+        for snapshot in snapshots {
+            self.backup_delete(server, snapshot);
+        }
+    }
     /// 校验快照（异步）
     fn backup_verify(&self, _server: &str, _snapshot: &str) {}
     /// 清理旧快照 / 回收对象（异步）

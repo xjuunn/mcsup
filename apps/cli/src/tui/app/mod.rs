@@ -209,12 +209,19 @@ pub(crate) struct SuspendedForm {
 
 /// 确认后要执行的动作（携带确认时已选定的目标）
 pub(crate) enum Pending {
-    /// 删除快照
+    /// 删除快照：先输入服务器名确认
+    DeletePrompt {
+        /// 目标服务器名
+        server: String,
+        /// 待删除快照 id 列表
+        snapshots: Vec<String>,
+    },
+    /// 删除快照：不可撤销二次确认后执行
     Delete {
         /// 目标服务器名
         server: String,
-        /// 快照 id
-        snapshot: String,
+        /// 待删除快照 id 列表
+        snapshots: Vec<String>,
     },
     /// 恢复快照（原地或恢复为新服务器）
     Restore {
@@ -466,6 +473,8 @@ pub(crate) struct App {
     pub(crate) backup_rows: Vec<SnapshotSummary>,
     /// 备份页选中的快照下标
     pub(crate) backup_selected: usize,
+    /// 备份页多选集合（快照 id）
+    pub(crate) backup_selection: BTreeSet<String>,
     /// 备份页快照列表是否在异步加载
     pub(crate) backup_loading: bool,
     /// 备份页快照读取错误
@@ -559,6 +568,7 @@ impl App {
             backup_server: None,
             backup_rows: Vec::new(),
             backup_selected: 0,
+            backup_selection: BTreeSet::new(),
             backup_loading: false,
             backup_error: None,
             create_variant: None,
@@ -833,6 +843,7 @@ impl App {
                     } else {
                         self.backup_rows.clear();
                         self.backup_selected = 0;
+                        self.backup_selection.clear();
                     }
                 }
             }
@@ -1263,10 +1274,7 @@ impl App {
             }
             Action::SearchNext => self.step_search(true),
             Action::SearchPrev => self.step_search(false),
-            Action::EnterSelect => {
-                self.mode = Mode::Select;
-                self.selection.insert(self.view.selected);
-            }
+            Action::EnterSelect => self.enter_select_mode(),
             Action::Back => self.on_back(),
             Action::NextTab => self.set_tab(self.tab.step(true)),
             Action::PrevTab => self.set_tab(self.tab.step(false)),
@@ -1300,13 +1308,8 @@ impl App {
                 self.mode = Mode::Insert;
             }
             Action::SelectToggle => self.toggle_selection(),
-            Action::SelectAll => {
-                self.selection = self.visible_server_indices().into_iter().collect();
-            }
-            Action::SelectCollapse => {
-                self.selection.clear();
-                self.selection.insert(self.view.selected);
-            }
+            Action::SelectAll => self.select_all_visible(),
+            Action::SelectCollapse => self.collapse_selection(),
             Action::YankName => {
                 if self.tab == Tab::Backups {
                     if let Some(id) = self
@@ -1441,7 +1444,11 @@ impl App {
         } else if matches!(self.mode, Mode::Insert | Mode::Search) {
             self.mode = Mode::Normal;
         } else if self.mode == Mode::Select {
-            self.selection.clear();
+            if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
+                self.backup_selection.clear();
+            } else {
+                self.selection.clear();
+            }
             self.mode = Mode::Normal;
         } else if !self.filter.is_empty() {
             self.filter.clear();
@@ -1975,6 +1982,14 @@ impl App {
                     self.record_jump();
                     self.backup_selected = target;
                 }
+                if self.mode == Mode::Select
+                    && let Some(id) = self
+                        .backup_rows
+                        .get(target)
+                        .map(|snap| snap.id.as_str().to_owned())
+                {
+                    self.backup_selection.insert(id);
+                }
             }
         }
     }
@@ -2005,10 +2020,68 @@ impl App {
         ));
     }
 
+    fn enter_select_mode(&mut self) {
+        self.mode = Mode::Select;
+        if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
+            if let Some(id) = self
+                .selected_snapshot_summary()
+                .map(|snap| snap.id.as_str().to_owned())
+            {
+                self.backup_selection.insert(id);
+            }
+        } else {
+            self.selection.insert(self.view.selected);
+        }
+    }
+
     fn toggle_selection(&mut self) {
+        if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
+            if let Some(id) = self
+                .selected_snapshot_summary()
+                .map(|snap| snap.id.as_str().to_owned())
+                && !self.backup_selection.remove(&id)
+            {
+                self.backup_selection.insert(id);
+            }
+            return;
+        }
         if !self.selection.remove(&self.view.selected) {
             self.selection.insert(self.view.selected);
         }
+    }
+
+    fn select_all_visible(&mut self) {
+        if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
+            let ids: Vec<String> = self
+                .visible_backup_indices()
+                .into_iter()
+                .filter_map(|index| self.backup_rows.get(index))
+                .map(|snap| snap.id.as_str().to_owned())
+                .collect();
+            self.backup_selection = ids.into_iter().collect();
+            return;
+        }
+        self.selection = self.visible_server_indices().into_iter().collect();
+    }
+
+    fn collapse_selection(&mut self) {
+        if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
+            self.backup_selection.clear();
+            if let Some(id) = self
+                .selected_snapshot_summary()
+                .map(|snap| snap.id.as_str().to_owned())
+            {
+                self.backup_selection.insert(id);
+            }
+            return;
+        }
+        self.selection.clear();
+        self.selection.insert(self.view.selected);
+    }
+
+    /// 当前已选快照数量（仅备份页快照多选）
+    pub(crate) fn backup_selection_count(&self) -> usize {
+        self.backup_selection.len()
     }
 
     /// 切换页签并刷新其数据
@@ -2024,6 +2097,7 @@ impl App {
                 self.backup_server = None;
                 self.backup_rows.clear();
                 self.backup_selected = 0;
+                self.backup_selection.clear();
                 self.backup_loading = false;
                 self.backup_error = None;
             }
@@ -2061,6 +2135,7 @@ impl App {
             .map(|s| s.name.clone());
         self.backup_selected = 0;
         self.backup_rows.clear();
+        self.backup_selection.clear();
         self.backup_error = None;
         self.backup_loading = false;
     }
@@ -2090,6 +2165,7 @@ impl App {
             Err(err) => {
                 self.backup_rows.clear();
                 self.backup_selected = 0;
+                self.backup_selection.clear();
                 self.backup_error = Some(err);
             }
         }
@@ -2110,6 +2186,12 @@ impl App {
         {
             self.backup_selected = index;
         }
+        let ids: BTreeSet<String> = self
+            .backup_rows
+            .iter()
+            .map(|snap| snap.id.as_str().to_owned())
+            .collect();
+        self.backup_selection.retain(|id| ids.contains(id));
         self.clamp_backup_selected();
     }
 
@@ -2138,6 +2220,7 @@ impl App {
         self.backup_server = Some(name);
         self.backup_rows.clear();
         self.backup_selected = 0;
+        self.backup_selection.clear();
         self.backup_error = None;
         self.backup_loading = false;
         self.load_backups();

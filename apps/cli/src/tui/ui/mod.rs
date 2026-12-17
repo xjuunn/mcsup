@@ -98,13 +98,8 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
     if app.space_menu_open() {
         ctx.hits.begin_layer(HitLayer::Overlay);
         ctx.hits.add(area, ClickTarget::Escape);
-        widgets::menu_panel(
-            frame,
-            rows[2],
-            &mut ctx,
-            app.tab.label(lang),
-            menu::items(app.tab),
-        );
+        let menu_items = menu::items_for(app.tab, app.backup_selection_count() > 0);
+        widgets::menu_panel(frame, rows[2], &mut ctx, app.tab.label(lang), &menu_items);
     }
 
     let wk = app.which_key();

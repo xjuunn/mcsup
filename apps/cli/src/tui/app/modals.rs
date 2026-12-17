@@ -927,13 +927,68 @@ impl App {
     #[allow(clippy::too_many_lines)] // 确认动作的集中分派表
     pub(super) fn execute_pending(&mut self, pending: Pending) {
         match pending {
-            Pending::Delete { server, snapshot } => {
-                self.set_toast(pick(
-                    self.lang,
-                    format!("删除快照 {snapshot}…"),
-                    format!("deleting snapshot {snapshot}…"),
-                ));
-                self.source.backup_delete(&server, &snapshot);
+            Pending::DeletePrompt { server, snapshots } => {
+                let count = snapshots.len();
+                let title = if count == 1 {
+                    pick(
+                        self.lang,
+                        format!("确认删除快照 {}", snapshots[0]),
+                        format!("Confirm delete snapshot {}", snapshots[0]),
+                    )
+                } else {
+                    pick(
+                        self.lang,
+                        format!("确认批量删除 {count} 份快照"),
+                        format!("Confirm delete {count} snapshots"),
+                    )
+                };
+                let body = if count == 1 {
+                    pick(
+                        self.lang,
+                        format!(
+                            "此操作不可撤销，将永久删除快照 {}。\n按 y 确认删除，按 n 取消。",
+                            snapshots[0]
+                        ),
+                        format!(
+                            "This cannot be undone; snapshot {} will be permanently deleted.\nPress y to delete, n to cancel.",
+                            snapshots[0]
+                        ),
+                    )
+                } else {
+                    pick(
+                        self.lang,
+                        format!(
+                            "此操作不可撤销，将永久删除 {count} 份快照。\n按 y 确认删除，按 n 取消。"
+                        ),
+                        format!(
+                            "This cannot be undone; {count} snapshots will be permanently deleted.\nPress y to delete, n to cancel."
+                        ),
+                    )
+                };
+                self.open_confirm(
+                    Confirm::new(title, body),
+                    Pending::Delete { server, snapshots },
+                );
+            }
+            Pending::Delete { server, snapshots } => {
+                let count = snapshots.len();
+                let toast = if count == 1 {
+                    pick(
+                        self.lang,
+                        format!("删除快照 {}…", snapshots[0]),
+                        format!("deleting snapshot {}…", snapshots[0]),
+                    )
+                } else {
+                    pick(
+                        self.lang,
+                        format!("批量删除 {count} 份快照…"),
+                        format!("deleting {count} snapshots…"),
+                    )
+                };
+                self.set_toast(toast);
+                self.backup_selection.clear();
+                self.mode = crate::tui::keys::Mode::Normal;
+                self.source.backup_delete_many(&server, &snapshots);
             }
             Pending::Restore {
                 server,

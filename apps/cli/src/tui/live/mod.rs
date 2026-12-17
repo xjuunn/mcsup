@@ -2188,6 +2188,72 @@ impl DataSource for LiveSource {
         });
     }
 
+    fn backup_delete_many(&self, server: &str, snapshots: &[String]) {
+        let svc = self.mc.backup.clone();
+        let lang = self.lang;
+        let server = server.to_owned();
+        let snapshots = snapshots.to_vec();
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let total = snapshots.len();
+            let mut deleted = 0usize;
+            let mut first_err: Option<String> = None;
+            for snapshot in &snapshots {
+                match svc.delete(&server, snapshot) {
+                    Ok(_) => deleted += 1,
+                    Err(err) => {
+                        if first_err.is_none() {
+                            first_err = Some(err.to_string());
+                        }
+                    }
+                }
+            }
+            let mut msg = if let Some(err) = &first_err {
+                if deleted == 0 {
+                    pick(
+                        lang,
+                        format!("删除失败：{err}"),
+                        format!("delete failed: {err}"),
+                    )
+                } else {
+                    pick(
+                        lang,
+                        format!("已删除 {deleted}/{total} 份快照，部分失败：{err}"),
+                        format!("deleted {deleted}/{total} snapshot(s), some failed: {err}"),
+                    )
+                }
+            } else if total == 1 {
+                pick(
+                    lang,
+                    format!("已删除快照 {}", snapshots[0]),
+                    format!("deleted snapshot {}", snapshots[0]),
+                )
+            } else {
+                pick(
+                    lang,
+                    format!("已删除 {total} 份快照"),
+                    format!("deleted {total} snapshot(s)"),
+                )
+            };
+            let listed = svc.list(&server, Page::new(1, 500));
+            if let Err(err) = &listed {
+                msg = pick(
+                    lang,
+                    format!("{msg}；刷新快照失败：{err}"),
+                    format!("{msg}; failed to refresh snapshots: {err}"),
+                );
+            }
+            let _ = tx.send(Msg::Toast(msg));
+            if let Ok(page) = listed {
+                let _ = tx.send(Msg::Backups {
+                    server,
+                    snapshots: page.items,
+                    error: None,
+                });
+            }
+        });
+    }
+
     fn backup_verify(&self, server: &str, snapshot: &str) {
         let svc = self.mc.backup.clone();
         let lang = self.lang;

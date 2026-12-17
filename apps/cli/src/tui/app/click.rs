@@ -56,6 +56,21 @@ impl App {
                 }
             }
             ClickTarget::PickerChoose(index) => self.picker_choose(index),
+            ClickTarget::BackupToggle(index) => {
+                if self.tab == Tab::Backups
+                    && self.backup_pane == super::BackupPane::Snapshots
+                    && let Some(id) = self
+                        .backup_rows
+                        .get(index)
+                        .map(|snap| snap.id.as_str().to_owned())
+                {
+                    self.backup_selected = index;
+                    self.mode = Mode::Select;
+                    if !self.backup_selection.remove(&id) {
+                        self.backup_selection.insert(id);
+                    }
+                }
+            }
             ClickTarget::FormRow(index) => {
                 if let Some(Modal::Form { form, .. }) = self.modal.as_mut() {
                     form.select(index);

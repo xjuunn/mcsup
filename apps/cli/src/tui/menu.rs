@@ -318,6 +318,19 @@ pub(crate) fn items(tab: Tab) -> &'static [MenuItem] {
     }
 }
 
+/// 当前页签菜单项；备份页存在多选时把 `d` 动态标为批量删除
+pub(crate) fn items_for(tab: Tab, backup_has_selection: bool) -> Vec<MenuItem> {
+    let mut list = items(tab).to_vec();
+    if tab == Tab::Backups && backup_has_selection {
+        for item in &mut list {
+            if item.key == k('d') {
+                item.desc = bi("批量删除快照", "batch delete snapshots");
+            }
+        }
+    }
+    list
+}
+
 /// 解析当前页签的菜单按键；命中返回动作
 pub(crate) fn resolve(tab: Tab, chord: Chord) -> Option<Action> {
     items(tab)
@@ -391,6 +404,23 @@ mod tests {
                 "服务器页菜单不应再提供 {key}"
             );
         }
+    }
+
+    #[test]
+    fn backup_menu_uses_batch_delete_desc_when_selection_active() {
+        let normal = items_for(Tab::Backups, false);
+        let delete = normal
+            .iter()
+            .find(|item| item.key == k('d'))
+            .expect("delete item");
+        assert_eq!(delete.desc.get(Lang::Zh), "删除快照");
+        let batch = items_for(Tab::Backups, true);
+        let delete = batch
+            .iter()
+            .find(|item| item.key == k('d'))
+            .expect("delete item");
+        assert_eq!(delete.desc.get(Lang::Zh), "批量删除快照");
+        assert_eq!(delete.desc.get(Lang::En), "batch delete snapshots");
     }
 
     #[test]
