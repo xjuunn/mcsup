@@ -219,20 +219,6 @@ pub(super) fn summarize_update_plan(
     lines.join("\n")
 }
 
-/// 按已注册的变体与版本重新安装核心
-pub(super) async fn reinstall_core(
-    mc: &Mcsup,
-    name: &str,
-    observer: Option<&dyn TaskObserver>,
-    lang: Lang,
-) -> Result<(), String> {
-    let srv = mc.registry.get(name).map_err(|err| err.to_string())?;
-    let variant = srv.meta.variant.clone();
-    let version_id = VersionId::new(srv.meta.version.as_str().to_owned());
-    let source = crate::bootstrap::source_for(&variant, lang).map_err(|err| err.to_string())?;
-    install_core(mc, name, &version_id, source, variant, observer).await
-}
-
 /// 执行修复计划里的 Java 切换：缺运行时先安装，再绑定服务端属性
 pub(super) async fn apply_fix_java(
     mc: &Mcsup,

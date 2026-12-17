@@ -65,7 +65,7 @@ pub(crate) enum Modal {
         /// 选中后推进的步骤
         purpose: PickerPurpose,
     },
-    /// 只读文本信息（属性文件 / 日志 / 体检报告）
+    /// 只读文本信息（日志 / 体检报告）
     Info {
         /// 标题
         title: String,
@@ -147,6 +147,13 @@ pub(crate) enum FormPurpose {
         /// 配置键名
         key: String,
     },
+    /// 服务器属性（server / 原始键值用于计算改动）
+    ServerProps {
+        /// 目标服务器名
+        server: String,
+        /// 打开面板时的原始键值，保存时只提交改动项
+        original: Vec<(String, String)>,
+    },
     /// 初始化工作区（name / dir）
     WorkspaceInit,
     /// 添加 Mod（project / version）
@@ -198,8 +205,6 @@ pub(crate) enum Pending {
     },
     /// 执行 Mod 更新计划
     ModUpdateApply(String),
-    /// 重新安装服务器核心
-    ServerInstall(String),
     /// 回滚插件
     PluginRollback(String),
     /// 按记录来源更新插件
@@ -850,6 +855,9 @@ impl App {
                     }
                     FormOutcome::Submit(pairs) => match purpose {
                         FormPurpose::Settings => self.submit_settings(&pairs),
+                        FormPurpose::ServerProps { server, original } => {
+                            self.submit_server_props(&server, &original, &pairs);
+                        }
                         FormPurpose::JavaInstall => self.submit_java_install(&pairs),
                         FormPurpose::ServerCreate => self.submit_server_create(&pairs),
                         FormPurpose::RemoteConnect => self.submit_remote_connect(&pairs),

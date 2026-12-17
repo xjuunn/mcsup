@@ -43,30 +43,11 @@ static SERVER_MENU: &[MenuItem] = &[
     ),
     item('S', "设置", "settings", Action::Run(ActionId::ServerSet)),
     item('e', "属性", "props", Action::Run(ActionId::ServerProps)),
-    item('L', "日志", "logs", Action::Run(ActionId::ServerLogs)),
-    item(
-        'I',
-        "安装核心",
-        "install core",
-        Action::Run(ActionId::ServerInstall),
-    ),
-    item(
-        'V',
-        "版本信息",
-        "version",
-        Action::Run(ActionId::ServerVersion),
-    ),
     item(
         'A',
         "链接目录",
         "link dir",
         Action::Run(ActionId::ServerLink),
-    ),
-    item(
-        'u',
-        "发送命令",
-        "send command",
-        Action::Run(ActionId::ServerSend),
     ),
 ];
 
@@ -387,7 +368,17 @@ mod tests {
             resolve(Tab::Mods, k('f')),
             Some(Action::Run(ActionId::ServerModFix))
         ));
+        assert!(matches!(
+            resolve(Tab::Servers, k('e')),
+            Some(Action::Run(ActionId::ServerProps))
+        ));
         assert!(resolve(Tab::Servers, k('f')).is_none());
+        for key in ['L', 'I', 'V', 'u'] {
+            assert!(
+                resolve(Tab::Servers, k(key)).is_none(),
+                "服务器页菜单不应再提供 {key}"
+            );
+        }
     }
 
     #[test]

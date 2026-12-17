@@ -91,6 +91,40 @@ impl Backend {
     }
 }
 
+/// TUI 用：读取服务器属性的有序键值（本地与远端共用同一入口）
+pub(crate) fn read_entries_for_tui(
+    name: &str,
+    lang: crate::locale::Lang,
+) -> Result<Vec<(String, String)>, String> {
+    let backend = Backend::open(name, lang).map_err(|err| format!("{err:#}"))?;
+    let report = backend.read(name).map_err(|err| format!("{err:#}"))?;
+    Ok(report
+        .properties
+        .entries()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect())
+}
+
+/// TUI 用：写入改动的属性值并返回面向用户的结果
+pub(crate) fn write_for_tui(
+    name: &str,
+    updates: &[(String, String)],
+    lang: crate::locale::Lang,
+) -> Result<String, String> {
+    let backend = Backend::open(name, lang).map_err(|err| format!("{err:#}"))?;
+    backend
+        .set(name, updates)
+        .map_err(|err| format!("{err:#}"))?;
+    Ok(crate::i18n::pick(
+        lang,
+        format!("已写入 {} 项属性（重启生效）", updates.len()),
+        format!(
+            "wrote {} property update(s) (takes effect after a restart)",
+            updates.len()
+        ),
+    ))
+}
+
 /// 位置参数的三种形态
 #[derive(Debug, PartialEq, Eq)]
 enum Args {

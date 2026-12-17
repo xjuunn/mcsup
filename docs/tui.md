@@ -129,8 +129,8 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 
 一次显示**全部字段列表**：浏览态左侧显示 label、右侧显示当前值，选中行高亮；
 回车在右侧值上**就地编辑**（文本直接改字符、选择项用左右键切换），无需额外弹窗
-或逐项步骤。所有表单（服务设置 / Java / 建服 / 远端 / 插件 / 配置 / 工作区）共用
-同一交互。
+或逐项步骤。所有表单（服务设置 / 服务器属性 / Java / 建服 / 远端 / 插件 / 配置 / 工作区）
+共用同一交互。
 
 | 操作 | 键 |
 | --- | --- |
@@ -179,6 +179,9 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 ### 使用位置
 
 - 服务设置（`Space S`）：Java 大版本、内存、自启，列表行内编辑后 `Ctrl+S` 保存，经 `ServerSettingsService` 落盘。
+- 服务器属性（`Space e` / 服务器页菜单 `e`）：以 `Form` 列出 `server.properties` 的全部键值，
+  行内编辑后 `Ctrl+S` 只写入相对打开时发生改动的项并提示「重启生效」；无改动时提示未修改。
+  读写复用 `commands::props` 的本地 / 远端后端；文件尚未生成时不打开空表单而是提示首次启动后生成。
 - 新建服务器（`Space N` / 服务器页菜单 `N`）：与 CLI 同序 —— `Picker` 选变体（选中后弹窗
   原地转「加载中」）→ 版本就绪后同弹窗 `Picker` 选版本 → `Form` 输入名称 → 后台登记并下载核心。
   选中的变体若为整合包（`modrinth` / `curseforge`），改为：`Picker` 搜索整合包项目（可回车
@@ -197,8 +200,8 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 - 远端连接（`Space r c` / 远端页菜单 `c`）：`Form` 填地址 `host[:port]`、名称（可留空自动命名）、
   配对码与是否只读 → 后台探测 → `Confirm` 展示对端信息与证书指纹 → 后台配对、保存凭证与配置并
   预热缓存（TUI 仅支持直连，SSH 目标请用 CLI）。
-- 服务器核心与信息：`server.install` 确认后按注册的变体/版本重装核心；`server.version` 提示版本与
-  核心状态；`server.logs` 打开控制台日志；`server.send` 聚焦控制台输入。
+- 服务器属性：`server.props` 打开交互式属性设置表单（`Form`），按需保存改动项；核心安装 /
+  版本信息 / 日志 / 发送命令不再单独暴露菜单项，日志与控制台输入统一走 `c` 控制台。
 - Mod 页动作（选中行作用于当前服务器的 `mods/`）：`server.mod.add`（`Space m a` / Mod 页菜单 `a`）
   用 `Form` 填项目与可选版本 → 后台 `mods.plan_install` → 展示摘要并确认 → `mods.install`；
   `server.mod.disable` 停用（移入停用目录）、`server.mod.remove` 确认后移入回收站、
@@ -236,8 +239,8 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
   其他「列表 + 详情」页面复用同一组件。
 - 打开 TUI 不触碰钥匙串、不拉起远端刷新进程：远端状态读本地缓存，凭证延迟到首次实际发帧时再打开。
 - 远端服务器：列表使用限定名 `远端/名称` 并标注来源，控制台历史走 `LogsTail` 路由读取对端日志。
-- `server.props` 用只读信息浮层展示 `server.properties` 原文；`workspace.init` 经 `Form` 填名称/目录
-  初始化工作区；`workspace.doctor` 后台体检并用信息浮层列出发现。
+- `server.props` 用 `Form` 编辑 `server.properties`，保存时仅写入改动项并提示重启生效；
+  `workspace.init` 经 `Form` 填名称/目录初始化工作区；`workspace.doctor` 后台体检并用信息浮层列出发现。
 - 信息浮层（`Modal::Info`）：`j`/`k` 滚动、`PgUp`/`PgDn` 翻页、`Esc`/`q`/`Enter` 关闭。
 - EULA：启动遇 `EulaRequired` 时弹 `Confirm`「接受 Mojang EULA」，`y` 接受并重试启动。
 
@@ -252,7 +255,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 
 | 页签 | 菜单键与动作 |
 | --- | --- |
-| 服务器 | `s` 启动 · `x` 停止 · `R` 重启 · `N` 新建 · `d` 删除 · `c` 控制台 · `b` 备份 · `S` 设置 · `e` 属性 · `L` 日志 · `I` 安装核心 · `V` 版本 · `A` 链接目录 · `u` 发送命令 |
+| 服务器 | `s` 启动 · `x` 停止 · `R` 重启 · `N` 新建 · `d` 删除 · `c` 控制台 · `b` 备份 · `S` 设置 · `e` 属性 · `A` 链接目录 |
 | 备份 | `c` 创建备份 · `d` 删除快照 · `r` 恢复快照 · `V` 校验快照 · `u` 清理旧快照 · `f` 刷新列表 |
 | Mod | `a` 添加 Mod · `u` 更新 Mod · `f` 修复 Mod · `d` 停用 Mod · `r` 移除 Mod · `O` 可更新项 |
 | Java | `s` 扫描 Java · `I` 安装 Java · `u` 卸载 Java · `f` 刷新列表 |
@@ -489,8 +492,8 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   新建（`registry.create` + `lifecycle.install_jar_checked`，变体/版本选择器 + 名称表单，异步；
   整合包走「项目搜索 + 版本」选择器，按清单固定加载器版本后再布置文件）、
   删除（`lifecycle.remove_server`，注销 / 连磁盘数据一起删，需输入服务器名确认）、
-  重装核心（按已注册变体/版本 `install_jar_checked`）、版本信息（注册表 + 核心状态）、
-  链接外部目录（`registry.link`）、查看属性（`ServerPropsService::read` → 信息浮层）、
+  链接外部目录（`registry.link`）、属性设置（`server.properties` 键值 → `Form` 行内编辑，
+  仅写入改动项，经 `commands::props` 支持本地与远端）、
   启动 EULA 确认（`EulaRequired` → 接受并重试）。
 - Java：运行时列表（`java.list`）、扫描（`java.scan`，异步）、安装
   （`java.install`，表单选大版本/包类型，异步）、注销/卸载（`java.uninstall`，经确认浮层）。

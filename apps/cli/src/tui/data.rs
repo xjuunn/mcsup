@@ -197,16 +197,6 @@ pub(crate) trait DataSource {
     /// 只查看可更新的 Mod（异步：结果经消息提示）
     fn mod_outdated(&self, _server: &str) {}
 
-    /// 服务器版本与核心信息（同步）
-    fn server_version(&self, _name: &str) -> Result<String, String> {
-        Err(pick(
-            self.lang(),
-            "当前数据源不支持读取版本信息",
-            "this data source does not support reading version info",
-        ))
-    }
-    /// 重新安装当前注册版本的核心（异步）
-    fn server_install(&self, _name: &str) {}
     /// 注册 / 链接外部服务器目录（同步）
     fn server_link(&self, _path: &str, _name: &str) -> Result<String, String> {
         Err(pick(
@@ -215,12 +205,24 @@ pub(crate) trait DataSource {
             "this data source does not support linking directories",
         ))
     }
-    /// 读取 server.properties 原文
-    fn server_props(&self, _name: &str) -> Result<String, String> {
+    /// 读取 server.properties 的键值（保持文件顺序）
+    fn server_props_entries(&self, _name: &str) -> Result<Vec<(String, String)>, String> {
         Err(pick(
             self.lang(),
             "当前数据源不支持读取属性",
             "this data source does not support reading properties",
+        ))
+    }
+    /// 写入 server.properties 的若干改动项
+    fn server_props_set(
+        &self,
+        _name: &str,
+        _updates: &[(String, String)],
+    ) -> Result<String, String> {
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持写入属性",
+            "this data source does not support writing properties",
         ))
     }
 
@@ -531,10 +533,6 @@ impl DataSource for SampleSource {
         Ok(format!("已移除 {file}"))
     }
 
-    fn server_version(&self, name: &str) -> Result<String, String> {
-        Ok(format!("{name}：vanilla 1.20.1 · 核心已安装"))
-    }
-
     fn server_link(&self, _path: &str, name: &str) -> Result<String, String> {
         Ok(format!(
             "已链接 {}",
@@ -580,8 +578,19 @@ impl DataSource for SampleSource {
         Ok(format!("已创建并注册工作区 {name}"))
     }
 
-    fn server_props(&self, name: &str) -> Result<String, String> {
-        Ok(format!("server-name={name}\nonline-mode=false"))
+    fn server_props_entries(&self, name: &str) -> Result<Vec<(String, String)>, String> {
+        Ok(vec![
+            ("server-name".to_owned(), name.to_owned()),
+            ("online-mode".to_owned(), "false".to_owned()),
+        ])
+    }
+
+    fn server_props_set(
+        &self,
+        _name: &str,
+        updates: &[(String, String)],
+    ) -> Result<String, String> {
+        Ok(format!("已写入 {} 项属性（重启生效）", updates.len()))
     }
 
     fn send_command(&self, _server: &str, command: &str) -> Result<String, String> {

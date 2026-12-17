@@ -1,8 +1,8 @@
 //! 服务动作分派与生命周期操作
 
 use super::{
-    ActionId, App, Confirm, ExternalAction, Form, FormPurpose, Level, Modal, Mode, Notice, Pane,
-    Pending, Picker, PickerPurpose, StartResult, Tab, pick,
+    ActionId, App, Confirm, ExternalAction, Form, FormPurpose, Level, Modal, Notice, Pending,
+    Picker, PickerPurpose, StartResult, Tab, pick,
 };
 
 impl App {
@@ -343,16 +343,12 @@ impl App {
         true
     }
 
-    /// 服务器核心 / 版本 / 日志 / 输入 / 设置 / 链接 / Mod 动作
+    /// 服务器属性 / 设置 / 链接 / Mod 动作
     pub(super) fn server_tools_action(&mut self, id: ActionId) -> bool {
         match id {
-            ActionId::ServerInstall => self.open_server_install(),
-            ActionId::ServerVersion => self.show_server_version(),
-            ActionId::ServerLogs => self.open_logs(),
-            ActionId::ServerSend => self.focus_console_input(),
             ActionId::ServerSet => self.open_settings(),
             ActionId::ServerLink => self.open_server_link(),
-            ActionId::ServerProps => self.show_server_props(),
+            ActionId::ServerProps => self.open_server_props(),
             ActionId::ServerModFix => self.open_mod_fix(),
             ActionId::ServerModDisable
             | ActionId::ServerModRemove
@@ -361,57 +357,6 @@ impl App {
             _ => return false,
         }
         true
-    }
-
-    /// 服务器核心安装 / 版本 / 日志 / 发送命令
-    pub(super) fn open_server_install(&mut self) {
-        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
-            return;
-        };
-        self.open_confirm(
-            Confirm::new(
-                pick(self.lang, format!("安装核心 · {server}"), format!("Install core · {server}")),
-                pick(
-                    self.lang,
-                    "按已注册的变体与版本重新下载并安装核心文件？",
-                    "re-download and install the core files for the registered variant and version?",
-                ),
-            ),
-            Pending::ServerInstall(server),
-        );
-    }
-
-    pub(super) fn show_server_version(&mut self) {
-        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
-            return;
-        };
-        match self.source.server_version(&server) {
-            Ok(msg) => self.set_toast(msg),
-            Err(err) => self.set_toast(err),
-        }
-    }
-
-    pub(super) fn open_logs(&mut self) {
-        self.pane = Pane::Console;
-        self.reload_console();
-        self.set_toast(pick(
-            self.lang,
-            "已打开控制台（日志尾部）",
-            "opened console (log tail)",
-        ));
-    }
-
-    pub(super) fn focus_console_input(&mut self) {
-        self.pane = Pane::Console;
-        self.mode = Mode::Insert;
-        self.input.clear();
-        self.set_toast(pick(
-            self.lang,
-            "输入控制台命令并回车发送",
-            "type a console command and press Enter",
-        ));
     }
 
     /// Mod 页动作：停用 / 移除 / 更新 / 过时
@@ -666,14 +611,72 @@ impl App {
         self.finish_sync(result);
     }
 
-    /// 读取并展示 server.properties 原文
-    pub(super) fn show_server_props(&mut self) {
+    /// 打开当前服务器的属性设置面板
+    pub(super) fn open_server_props(&mut self) {
+        use crate::tui::form::Field;
+
         let Some(server) = self.view.current().map(|s| s.name.clone()) else {
             self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
-        match self.source.server_props(&server) {
-            Ok(body) => self.open_info(format!("server.properties · {server}"), body),
+        let entries = match self.source.server_props_entries(&server) {
+            Ok(entries) => entries,
+            Err(err) => {
+                self.set_toast(err);
+                return;
+            }
+        };
+        if entries.is_empty() {
+            self.set_toast(pick(
+                self.lang,
+                format!("{server} 尚无 server.properties（服务器首次启动后由服务端生成）"),
+                format!(
+                    "{server} has no server.properties yet (the server writes it on first start)"
+                ),
+            ));
+            return;
+        }
+        let fields = entries
+            .iter()
+            .map(|(key, value)| Field::text(key, key.clone(), value.clone()))
+            .collect();
+        let title = pick(
+            self.lang,
+            format!("服务器属性 · {server}（{} 项）", entries.len()),
+            format!("Server properties · {server} ({} entries)", entries.len()),
+        );
+        self.modal = Some(Modal::Form {
+            form: Form::new(title, fields),
+            purpose: FormPurpose::ServerProps {
+                server,
+                original: entries,
+            },
+        });
+    }
+
+    /// 提交属性设置面板：只写入有改动的键值
+    pub(super) fn submit_server_props(
+        &mut self,
+        server: &str,
+        original: &[(String, String)],
+        pairs: &[(String, String)],
+    ) {
+        let mut updates = Vec::new();
+        for (key, value) in pairs {
+            let unchanged = original
+                .iter()
+                .find(|(original_key, _)| original_key == key)
+                .is_some_and(|(_, original_value)| original_value == value);
+            if !unchanged {
+                updates.push((key.clone(), value.clone()));
+            }
+        }
+        if updates.is_empty() {
+            self.set_toast(pick(self.lang, "属性未修改", "no property changes"));
+            return;
+        }
+        match self.source.server_props_set(server, &updates) {
+            Ok(msg) => self.set_toast(msg),
             Err(err) => self.set_toast(err),
         }
     }

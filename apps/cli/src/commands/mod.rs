@@ -11,7 +11,7 @@ mod origin;
 pub(crate) mod plugin;
 mod plugin_bindings;
 mod plugin_host;
-mod props;
+pub(crate) mod props;
 pub(crate) mod remote;
 mod self_update;
 pub(crate) mod server_mod;

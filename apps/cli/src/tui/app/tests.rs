@@ -7,6 +7,54 @@ fn app() -> App {
     App::new(Box::new(SampleSource::new()))
 }
 
+type PropsLog = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
+
+struct PropsSource {
+    entries: Vec<(String, String)>,
+    saved: PropsLog,
+}
+
+impl PropsSource {
+    fn new(entries: Vec<(String, String)>) -> (Self, PropsLog) {
+        let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            Self {
+                entries,
+                saved: std::sync::Arc::clone(&saved),
+            },
+            saved,
+        )
+    }
+}
+
+impl DataSource for PropsSource {
+    fn workspace(&self) -> WorkspaceView {
+        WorkspaceView::sample()
+    }
+    fn console(&self, _server: &str) -> Vec<ConsoleLine> {
+        Vec::new()
+    }
+    fn tab_rows(&self, _tab: Tab, _server: Option<&str>) -> Vec<RowItem> {
+        Vec::new()
+    }
+    fn server_props_entries(&self, _name: &str) -> Result<Vec<(String, String)>, String> {
+        Ok(self.entries.clone())
+    }
+    fn server_props_set(
+        &self,
+        _name: &str,
+        updates: &[(String, String)],
+    ) -> Result<String, String> {
+        self.saved.lock().unwrap().push(updates.to_vec());
+        Ok(format!("已写入 {} 项属性（重启生效）", updates.len()))
+    }
+}
+
+fn props_app(entries: Vec<(String, String)>) -> (App, PropsLog) {
+    let (source, saved) = PropsSource::new(entries);
+    (App::new(Box::new(source)), saved)
+}
+
 fn chord(code: KeyCode) -> Chord {
     Chord {
         code,
@@ -967,33 +1015,6 @@ fn mod_fix_plans_then_confirms_and_applies() {
 }
 
 #[test]
-fn server_version_and_install_and_console_actions() {
-    let mut a = app();
-    a.apply(Action::Run(ActionId::ServerVersion));
-    assert!(
-        a.toast
-            .as_deref()
-            .unwrap_or_default()
-            .contains("survival：vanilla 1.20.1")
-    );
-    a.apply(Action::Run(ActionId::ServerInstall));
-    assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
-    a.handle_chord(chord(KeyCode::Char('y')));
-    assert!(
-        a.toast
-            .as_deref()
-            .unwrap_or_default()
-            .contains("正在安装 survival 的核心")
-    );
-    a.apply(Action::Run(ActionId::ServerLogs));
-    assert_eq!(a.pane, Pane::Console);
-    a.apply(Action::Run(ActionId::ServerSend));
-    assert_eq!(a.mode, Mode::Insert);
-    assert_eq!(a.pane, Pane::Console);
-    assert!(a.input.is_empty());
-}
-
-#[test]
 fn mod_disable_and_remove_use_selected_row() {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
@@ -1227,28 +1248,80 @@ fn plugin_verify_and_remote_ping_actions() {
 }
 
 #[test]
-fn server_props_opens_scrollable_info_modal() {
-    let mut a = app();
+fn server_props_form_edits_and_saves_only_changed_entries() {
+    let (mut a, saved) = props_app(vec![
+        ("server-name".to_owned(), "survival".to_owned()),
+        ("online-mode".to_owned(), "false".to_owned()),
+        ("motd".to_owned(), "A server".to_owned()),
+    ]);
     a.apply(Action::Run(ActionId::ServerProps));
     match &a.modal {
-        Some(Modal::Info {
-            title,
-            body,
-            scroll,
+        Some(Modal::Form {
+            form,
+            purpose: FormPurpose::ServerProps { server, original },
         }) => {
-            assert!(title.contains("server.properties"));
-            assert!(body.contains("server-name=survival"));
-            assert_eq!(*scroll, 0);
+            assert_eq!(server, "survival");
+            assert_eq!(original.len(), 3);
+            assert!(form.title.contains("服务器属性"));
+            assert!(form.title.contains("survival"));
+            assert!(form.title.contains("3 项"));
+            assert_eq!(form.fields.len(), 3);
+            assert_eq!(form.fields[0].key, "server-name");
+            assert_eq!(form.fields[0].label, "server-name");
+            assert_eq!(form.fields[0].value, "survival");
+            assert_eq!(form.fields[1].key, "online-mode");
+            assert_eq!(form.fields[1].value, "false");
         }
-        _ => panic!("expected info modal"),
+        _ => panic!("expected server properties form"),
     }
+    // 下移到 online-mode，回车就地编辑，清空后改成 true
     a.handle_chord(chord(KeyCode::Char('j')));
-    match &a.modal {
-        Some(Modal::Info { scroll, .. }) => assert_eq!(*scroll, 1),
-        _ => panic!("expected info modal after scroll"),
+    a.handle_chord(chord(KeyCode::Enter));
+    for _ in 0.."false".len() {
+        a.handle_chord(chord(KeyCode::Backspace));
     }
-    a.handle_chord(chord(KeyCode::Char('q')));
+    for c in "true".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
     assert!(a.modal.is_none());
+    assert_eq!(
+        *saved.lock().unwrap(),
+        vec![vec![("online-mode".to_owned(), "true".to_owned())]]
+    );
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("已写入 1 项属性")
+    );
+}
+
+#[test]
+fn server_props_unchanged_save_and_empty_file_hint() {
+    let (mut a, saved) = props_app(vec![("server-name".to_owned(), "survival".to_owned())]);
+    a.apply(Action::Run(ActionId::ServerProps));
+    a.handle_chord(ctrl_s());
+    assert!(a.modal.is_none());
+    assert!(saved.lock().unwrap().is_empty());
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("属性未修改")
+    );
+
+    let (mut empty, _) = props_app(Vec::new());
+    empty.apply(Action::Run(ActionId::ServerProps));
+    assert!(empty.modal.is_none());
+    assert!(
+        empty
+            .toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("尚无 server.properties")
+    );
 }
 
 #[test]

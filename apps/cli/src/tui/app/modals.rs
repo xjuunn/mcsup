@@ -966,14 +966,6 @@ impl App {
                 ));
                 self.source.mod_update_apply(&server);
             }
-            Pending::ServerInstall(server) => {
-                self.set_toast(pick(
-                    self.lang,
-                    format!("正在安装 {server} 的核心…"),
-                    format!("installing core of {server}…"),
-                ));
-                self.source.server_install(&server);
-            }
             Pending::PluginRemove(id) => {
                 let result = self.source.plugin_remove(&id);
                 self.finish_sync(result);

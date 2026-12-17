@@ -84,12 +84,8 @@ pub(crate) enum ActionId {
     ServerBackupVerify,
     /// 服务器：新建
     ServerCreate,
-    /// 服务器：安装核心
-    ServerInstall,
     /// 服务器：链接目录
     ServerLink,
-    /// 服务器：日志
-    ServerLogs,
     /// Mod：添加
     ServerModAdd,
     /// Mod：停用
@@ -104,22 +100,18 @@ pub(crate) enum ActionId {
     ServerModRemove,
     /// Mod：更新
     ServerModUpdate,
-    /// 服务器：查看属性
+    /// 服务器：属性设置
     ServerProps,
     /// 服务器：删除
     ServerRemove,
     /// 服务器：重启
     ServerRestart,
-    /// 服务器：发送控制台命令
-    ServerSend,
     /// 服务器：设置
     ServerSet,
     /// 服务器：启动
     ServerStart,
     /// 服务器：停止
     ServerStop,
-    /// 服务器：版本信息
-    ServerVersion,
     /// 工作区：体检
     WorkspaceDoctor,
     /// 工作区：初始化
@@ -174,9 +166,7 @@ impl ActionId {
             Self::ServerBackupRestore => bi("备份：恢复", "backups: restore"),
             Self::ServerBackupVerify => bi("备份：校验", "backups: verify"),
             Self::ServerCreate => bi("新建服务器", "create server"),
-            Self::ServerInstall => bi("安装核心", "install core"),
             Self::ServerLink => bi("链接目录", "link directory"),
-            Self::ServerLogs => bi("查看日志", "view logs"),
             Self::ServerModAdd => bi("Mod：添加", "mods: add"),
             Self::ServerModDisable => bi("Mod：停用", "mods: disable"),
             Self::ServerModFix => bi("Mod：修复", "mods: fix"),
@@ -184,14 +174,12 @@ impl ActionId {
             Self::ServerModOutdated => bi("Mod：可更新", "mods: outdated"),
             Self::ServerModRemove => bi("Mod：移除", "mods: remove"),
             Self::ServerModUpdate => bi("Mod：更新", "mods: update"),
-            Self::ServerProps => bi("查看属性", "show properties"),
+            Self::ServerProps => bi("服务器属性", "server properties"),
             Self::ServerRemove => bi("删除服务器", "remove server"),
             Self::ServerRestart => bi("重启", "restart"),
-            Self::ServerSend => bi("发送命令", "send command"),
             Self::ServerSet => bi("服务设置", "server settings"),
             Self::ServerStart => bi("启动", "start"),
             Self::ServerStop => bi("停止", "stop"),
-            Self::ServerVersion => bi("版本信息", "version info"),
             Self::WorkspaceDoctor => bi("工作区：体检", "workspaces: doctor"),
             Self::WorkspaceInit => bi("工作区：初始化", "workspaces: init"),
             Self::WorkspaceList => bi("工作区：列表", "workspaces: list"),

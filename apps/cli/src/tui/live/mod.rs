@@ -33,7 +33,7 @@ use mcsup::port::{
 use mcsup::service::{
     ApplyOptions, ConfigKey, CreateOptions, DoctorService, FixJava, InitOutcome, InstallPlan,
     InstallSpec, InstallerContext, LifecycleError, ListOptions, ModFixPlan, ModpackInstallOptions,
-    ServerInstaller, ServerPropsService, ServerSettingsService, Severity, StartOptions, UpdatePlan,
+    ServerInstaller, ServerSettingsService, Severity, StartOptions, UpdatePlan,
 };
 use tokio::runtime::Handle;
 
@@ -55,7 +55,7 @@ mod observer;
 use helpers::{
     apply_fix_java, create_and_install, create_modpack_and_install, err_row, finish_task,
     live_statuses, origin_from_input, origin_from_record, pending_capabilities, plugin_state_label,
-    reinstall_core, snapshot_status, summarize_fix_plan, summarize_update_plan, to_console_line,
+    snapshot_status, summarize_fix_plan, summarize_update_plan, to_console_line,
 };
 use lifecycle::{run_restart, run_start, run_stop};
 use observer::UiTaskObserver;
@@ -1390,64 +1390,6 @@ impl DataSource for LiveSource {
         });
     }
 
-    fn server_version(&self, name: &str) -> Result<String, String> {
-        let srv = self.mc.registry.get(name).map_err(|err| err.to_string())?;
-        let core = if srv.meta.jar.is_some() {
-            self.pick("核心已安装", "core installed")
-        } else {
-            self.pick("核心未安装", "core not installed")
-        };
-        Ok(self.pick(
-            format!(
-                "{name}：{} {} · {core}",
-                srv.meta.variant.as_str(),
-                srv.meta.version.as_str()
-            ),
-            format!(
-                "{name}: {} {} · {core}",
-                srv.meta.variant.as_str(),
-                srv.meta.version.as_str()
-            ),
-        ))
-    }
-
-    fn server_install(&self, name: &str) {
-        let mc = Arc::clone(&self.mc);
-        let tx = self.tx.clone();
-        let lang = self.lang;
-        let name = name.to_owned();
-        let observer = UiTaskObserver::new(
-            format!("server:{name}"),
-            name.clone(),
-            self.tx.clone(),
-            lang,
-        )
-        .subject(name.clone());
-        self.handle.spawn(async move {
-            let result = reinstall_core(&mc, &name, Some(&observer), lang).await;
-            let (msg, ok) = match result {
-                Ok(()) => (
-                    pick(
-                        lang,
-                        format!("已重新安装 {name} 的核心"),
-                        format!("reinstalled the core of {name}"),
-                    ),
-                    true,
-                ),
-                Err(err) => (
-                    pick(
-                        lang,
-                        format!("安装核心失败：{err}"),
-                        format!("core install failed: {err}"),
-                    ),
-                    false,
-                ),
-            };
-            finish_task(&tx, &format!("server:{name}"), &name, &msg, ok);
-            let _ = tx.send(Msg::Toast(msg));
-        });
-    }
-
     fn server_link(&self, path: &str, name: &str) -> Result<String, String> {
         let path = path.trim();
         if path.is_empty() {
@@ -1491,17 +1433,12 @@ impl DataSource for LiveSource {
         })
     }
 
-    fn server_props(&self, name: &str) -> Result<String, String> {
-        let svc = ServerPropsService::new(Arc::clone(&self.mc.registry));
-        let report = svc.read(name).map_err(|err| err.to_string())?;
-        if report.text.is_empty() {
-            Ok(self.pick(
-                format!("（{} 不存在或为空）", report.path.display()),
-                format!("({} does not exist or is empty)", report.path.display()),
-            ))
-        } else {
-            Ok(report.text)
-        }
+    fn server_props_entries(&self, name: &str) -> Result<Vec<(String, String)>, String> {
+        crate::commands::props::read_entries_for_tui(name, self.lang)
+    }
+
+    fn server_props_set(&self, name: &str, updates: &[(String, String)]) -> Result<String, String> {
+        crate::commands::props::write_for_tui(name, updates, self.lang)
     }
 
     fn config_keys(&self) -> Vec<ChoiceItem> {
