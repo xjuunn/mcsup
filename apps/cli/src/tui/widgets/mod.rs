@@ -60,23 +60,6 @@ pub(crate) fn status_label(kind: StatusKind, lang: Lang) -> &'static str {
     }
 }
 
-/// 模式徽标：不同模式不同底色，一眼看出当前在哪个模式
-pub(crate) fn mode_badge(theme: Theme, mode: Mode) -> Span<'static> {
-    let (label, bg) = match mode {
-        Mode::Normal => (" NORMAL ", theme.accent),
-        Mode::Insert => (" INSERT ", theme.running),
-        Mode::Select => (" SELECT ", theme.accent_alt),
-        Mode::Search => (" SEARCH ", theme.stopping),
-    };
-    Span::styled(
-        label,
-        Style::default()
-            .fg(theme.bg)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD),
-    )
-}
-
 /// 顶部标题栏：左侧品牌 + 工作区，右侧版本
 pub(crate) fn header(frame: &mut Frame<'_>, area: Rect, theme: Theme, workspace: &str, lang: Lang) {
     let block = Block::default().style(Style::default().bg(theme.header_bg));
@@ -111,16 +94,19 @@ pub(crate) fn header(frame: &mut Frame<'_>, area: Rect, theme: Theme, workspace:
     frame.render_widget(Paragraph::new(right).alignment(Alignment::Right), pad);
 }
 
-/// 底部页面菜单栏：模式徽标 + 当前页独立菜单 + 右侧临时提示（toast）
+/// 底部菜单栏：Space 菜单提示 / 当前页二级动作 / Insert 提示 + 右侧 toast
 ///
-/// 菜单项按可用宽度自适应：优先展示前面的动作，放不下的以 `…` 收尾；有提示时
-/// 在右侧预留提示区域，避免菜单按键高亮色块与提示文字重叠。
+/// 未打开 Space 菜单时只显示 `Space 菜单` 提示；按 Space 后展示当前页的二级
+/// 快捷键。菜单项按可用宽度自适应，放不下的以 `…` 收尾；有提示时在右侧预留
+/// 提示区域，避免按键高亮色块与提示文字重叠。
+#[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包结构体反而更绕
 pub(crate) fn menu_bar(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
     mode: Mode,
     items: &[MenuItem],
+    open: bool,
     lang: Lang,
     toast: Option<&str>,
 ) {
@@ -136,21 +122,41 @@ pub(crate) fn menu_bar(
         return;
     }
 
+    let chips: Vec<(String, String)> = if mode == Mode::Insert {
+        vec![
+            (
+                "Enter".to_owned(),
+                crate::i18n::text(lang, "发送", "send").to_owned(),
+            ),
+            (
+                "Esc".to_owned(),
+                crate::i18n::text(lang, "返回", "back").to_owned(),
+            ),
+        ]
+    } else if open {
+        items
+            .iter()
+            .map(|item| (item.key.label(), item.desc.get(lang).to_owned()))
+            .collect()
+    } else {
+        vec![(
+            "Space".to_owned(),
+            crate::i18n::text(lang, "菜单", "menu").to_owned(),
+        )]
+    };
+
     let toast_text = toast.map(|msg| truncate(msg, pad.width.saturating_sub(1) as usize));
     let toast_w = toast_text
         .as_ref()
         .map_or(0, |text| dw(text).saturating_add(1).min(pad.width as usize));
     let reserve_right = if toast_text.is_some() { toast_w + 2 } else { 0 };
-    let mode_w = dw(mode.label()) + 2;
-    let menu_avail = (pad.width as usize).saturating_sub(mode_w + 1 + reserve_right);
+    let menu_avail = (pad.width as usize).saturating_sub(reserve_right);
 
-    let mut spans: Vec<Span<'_>> = vec![mode_badge(theme, mode), Span::raw(" ")];
+    let mut spans: Vec<Span<'_>> = Vec::new();
     let mut used = 0usize;
     let mut hidden = false;
-    for (idx, item) in items.iter().enumerate() {
-        let key = item.key.label();
-        let desc = item.desc.get(lang);
-        let item_w = dw(&key) + dw(desc) + 3;
+    for (idx, (key, desc)) in chips.iter().enumerate() {
+        let item_w = dw(key) + dw(desc) + 3;
         let need = item_w + usize::from(idx > 0) * 2;
         if used + need > menu_avail {
             hidden = true;

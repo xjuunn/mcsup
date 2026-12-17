@@ -150,14 +150,15 @@ fn help_overlay_renders_when_open() {
 
 #[test]
 fn which_key_popup_renders_when_prefix_active() {
-    use crate::tui::keys::Chord;
+    use crate::tui::keys::{Chord, SPACE};
     use crossterm::event::{KeyCode, KeyModifiers};
 
     let backend = TestBackend::new(100, 30);
     let mut terminal = Terminal::new(backend).expect("terminal");
     let mut app = App::new(Box::new(SampleSource::new()));
+    app.prefix.push(SPACE);
     app.prefix.push(Chord {
-        code: KeyCode::Char(' '),
+        code: KeyCode::Char('m'),
         mods: KeyModifiers::NONE,
     });
     terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
@@ -170,7 +171,7 @@ fn which_key_popup_renders_when_prefix_active() {
         text.push('\n');
     }
     assert!(text.contains("which-key"), "which-key 面板缺失:\n{text}");
-    assert!(text.contains("启"), "which-key 候选缺失:\n{text}");
+    assert!(text.contains("修"), "which-key 候选缺失:\n{text}");
 }
 
 #[test]
@@ -362,19 +363,41 @@ fn narrow_toast_has_own_background_not_stale_hint_blocks() {
 
 #[test]
 fn bottom_menu_is_page_specific() {
-    use crate::tui::keys::Action;
+    use crate::tui::keys::{Action, Chord};
+    use crossterm::event::{KeyCode, KeyModifiers};
 
-    let mut app = App::new(Box::new(SampleSource::new()));
-    let compact = |app: &App| {
-        let text = render_app(160, 30, app).join("\n");
-        text.chars().filter(|c| *c != ' ').collect::<String>()
+    let space = Chord {
+        code: KeyCode::Char(' '),
+        mods: KeyModifiers::NONE,
     };
-    let text = compact(&app);
+    let mut app = App::new(Box::new(SampleSource::new()));
+    let bottom = |app: &App| {
+        let line = render_app(160, 30, app).pop().expect("bottom line");
+        line.chars().filter(|c| *c != ' ').collect::<String>()
+    };
+    // 未打开 Space 菜单：只显示 Space 菜单提示，不显示模式徽标与二级动作
+    let text = bottom(&app);
+    assert!(text.contains("Space菜单"), "底栏应提示 Space 菜单:\n{text}");
+    assert!(!text.contains("NORMAL"), "底栏不应显示模式徽标:\n{text}");
+    assert!(
+        !text.contains("启动"),
+        "未按 Space 不应展开二级动作:\n{text}"
+    );
+
+    // 按 Space 后展开当前页二级动作
+    app.handle_chord(space);
+    let text = bottom(&app);
     assert!(text.contains("启动"), "服务器页菜单应显示启动:\n{text}");
     assert!(text.contains("停止"), "服务器页菜单应显示停止:\n{text}");
 
     app.apply(Action::Tab(2));
-    let text = compact(&app);
+    let text = bottom(&app);
+    assert!(
+        text.contains("Space菜单"),
+        "切页后应回到 Space 菜单提示:\n{text}"
+    );
+    app.handle_chord(space);
+    let text = bottom(&app);
     assert!(
         text.contains("创建备份"),
         "备份页菜单应显示创建备份:\n{text}"
@@ -385,14 +408,16 @@ fn bottom_menu_is_page_specific() {
     );
 
     app.apply(Action::Tab(3));
-    let text = compact(&app);
+    app.handle_chord(space);
+    let text = bottom(&app);
     assert!(
         text.contains("修复Mod"),
         "Mod 页菜单应显示修复 Mod:\n{text}"
     );
 
     app.apply(Action::Tab(4));
-    let text = compact(&app);
+    app.handle_chord(space);
+    let text = bottom(&app);
     assert!(
         text.contains("扫描Java"),
         "Java 页菜单应显示扫描 Java:\n{text}"

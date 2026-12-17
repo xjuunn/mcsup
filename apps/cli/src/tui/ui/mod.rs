@@ -94,6 +94,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
             theme,
             app.mode,
             menu::items(app.tab),
+            app.space_menu_open(),
             lang,
             app.toast.as_deref(),
         ),

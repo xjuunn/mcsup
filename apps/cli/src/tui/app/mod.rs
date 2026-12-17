@@ -744,9 +744,18 @@ impl App {
         self.lang
     }
 
+    /// 当前是否处于 Space 菜单（前缀恰为 Space）
+    pub(crate) fn space_menu_open(&self) -> bool {
+        matches!(self.mode, Mode::Normal | Mode::Select)
+            && self.prefix.len() == 1
+            && self.prefix[0] == keys::SPACE
+    }
+
     /// which-key 可续键（前缀激活时）；否则空
+    ///
+    /// Space 菜单由底部菜单栏展示二级动作，不再重复弹出 which-key。
     pub(crate) fn which_key(&self) -> Vec<(Chord, &'static str)> {
-        if self.prefix.is_empty() || self.help_open || self.keymap_open {
+        if self.prefix.is_empty() || self.help_open || self.keymap_open || self.space_menu_open() {
             return Vec::new();
         }
         keys::continuations(self.mode, &self.prefix, self.lang)
@@ -898,20 +907,19 @@ impl App {
     }
 
     fn normal_key(&mut self, chord: Chord) {
+        // Space 菜单：前缀恰为 Space 时优先命中当前页菜单，避免误触单键操作
+        if self.space_menu_open()
+            && let Some(action) = menu::resolve(self.tab, chord)
+        {
+            self.prefix.clear();
+            self.apply(action);
+            return;
+        }
         // 浮层打开时只响应关闭/退出（Esc 由 resolve 处理）
         let mut resolved = keys::resolve(self.mode, &self.prefix, chord);
         // Select 模式复用 Normal 的全局/leader 绑定
         if matches!(resolved, Resolve::None) && self.mode == Mode::Select {
             resolved = keys::resolve(Mode::Normal, &self.prefix, chord);
-        }
-        // 页面菜单：Normal 且无前缀时，未命中全局绑定的按键交给当前页菜单
-        if matches!(resolved, Resolve::None)
-            && self.mode == Mode::Normal
-            && self.prefix.is_empty()
-            && let Some(action) = menu::resolve(self.tab, chord)
-        {
-            self.apply(action);
-            return;
         }
         match resolved {
             Resolve::Execute(action) => {
@@ -3345,8 +3353,7 @@ mod tests {
         let mut a = app();
         a.handle_chord(chord(KeyCode::Char(' ')));
         assert_eq!(a.mode, Mode::Normal);
-        assert!(!a.prefix.is_empty(), "Space 进入前缀等待");
-        assert!(!a.which_key().is_empty(), "which-key 应有候选");
+        assert!(a.space_menu_open(), "Space 打开当前页菜单");
         a.handle_chord(chord(KeyCode::Char('s')));
         assert!(a.prefix.is_empty());
         assert!(a.toast.is_some());
@@ -3361,16 +3368,25 @@ mod tests {
     }
 
     #[test]
-    fn page_menu_keys_run_current_page_actions() {
+    fn page_menu_requires_space_prefix() {
         let mut a = app();
         a.handle_chord(chord(KeyCode::Char('s')));
-        assert!(a.toast.is_some(), "服务器页菜单 s 应触发启动");
+        assert!(a.toast.is_none(), "未按 Space 时 s 不应触发启动");
+        assert_eq!(a.mode, Mode::Normal);
+        // 按 Space 打开菜单，再按 s 触发启动
+        a.handle_chord(chord(KeyCode::Char(' ')));
+        assert!(a.space_menu_open());
+        a.handle_chord(chord(KeyCode::Char('s')));
+        assert!(a.toast.is_some(), "Space s 应触发启动");
+        assert!(!a.space_menu_open());
+        // 备份页菜单
         a.apply(Action::Tab(2));
         assert_eq!(a.tab, Tab::Backups);
+        a.handle_chord(chord(KeyCode::Char(' ')));
         a.handle_chord(chord(KeyCode::Char('c')));
         assert!(
             a.toast.as_deref().is_some_and(|t| t.contains("备份")),
-            "备份页菜单 c 应触发创建备份"
+            "Space c 在备份页应触发创建备份"
         );
     }
 
