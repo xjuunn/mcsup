@@ -448,19 +448,48 @@ impl DataSource for LiveSource {
         });
     }
 
+    fn field_choices(&self, field_key: &str) -> Result<Vec<String>, String> {
+        match field_key {
+            "java-version" => {
+                let runtimes = self
+                    .mc
+                    .java
+                    .list_or_scan(&mut || {}, &mut |_| {})
+                    .map_err(|err| err.to_string())?;
+                let mut majors: Vec<i64> = runtimes.iter().map(|rt| rt.major.as_i64()).collect();
+                majors.sort_unstable_by(|a, b| b.cmp(a));
+                majors.dedup();
+                if majors.is_empty() {
+                    return Err(self.pick(
+                        "未检测到已注册的 Java 运行时",
+                        "no registered Java runtime found",
+                    ));
+                }
+                Ok(majors.into_iter().map(|major| major.to_string()).collect())
+            }
+            "major" => Ok((JavaMajor::MIN..=JavaMajor::RELEASED_MAX)
+                .rev()
+                .map(|major| major.to_string())
+                .collect()),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     fn settings_form(&self, name: &str) -> Result<Vec<Field>, String> {
         let srv = self.mc.registry.get(name).map_err(|err| err.to_string())?;
         let s = &srv.meta.settings;
         Ok(vec![
-            Field::text(
+            Field::dynamic(
                 "java-version",
                 self.pick("Java 大版本", "Java major version"),
                 s.java_major.map_or_else(String::new, |m| m.to_string()),
             ),
-            Field::text(
+            Field::number(
                 "ram",
                 self.pick("内存上限(MiB)", "memory limit (MiB)"),
                 s.ram_mib.map_or_else(String::new, |n| n.to_string()),
+                128,
+                1_048_576,
             ),
             Field::choice(
                 "autostart",

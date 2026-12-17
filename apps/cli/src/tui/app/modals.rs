@@ -2,7 +2,7 @@
 
 use super::{
     App, ChoiceItem, Confirm, Form, FormPurpose, MOD_FIX_BY_LOG, Modal, Pending, Picker,
-    PickerPurpose, PluginVerb, RemoveChoice, Tab, label_choices, pick,
+    PickerPurpose, PluginVerb, RemoveChoice, SuspendedForm, Tab, label_choices, pick,
 };
 
 impl App {
@@ -30,6 +30,50 @@ impl App {
         }
     }
 
+    /// 回车设置字段时打开选择列表：动态字段向数据源实时取选项，静态长选项直接用字段选项
+    pub(super) fn open_form_field_list(&mut self, form: Form, purpose: FormPurpose, field: usize) {
+        let Some(spec) = form.field(field) else {
+            self.modal = Some(Modal::Form { form, purpose });
+            return;
+        };
+        let key = spec.key.clone();
+        let label = spec.label.clone();
+        let options = match &spec.kind {
+            crate::tui::form::FieldKind::Choice(options) => options.clone(),
+            crate::tui::form::FieldKind::Dynamic => match self.source.field_choices(&key) {
+                Ok(options) => options,
+                Err(err) => {
+                    self.modal = Some(Modal::Form { form, purpose });
+                    self.set_toast(err);
+                    return;
+                }
+            },
+            crate::tui::form::FieldKind::Text(_) => {
+                self.modal = Some(Modal::Form { form, purpose });
+                return;
+            }
+        };
+        if options.is_empty() {
+            self.modal = Some(Modal::Form { form, purpose });
+            self.set_toast(pick(
+                self.lang,
+                format!("{label} 没有可选项"),
+                format!("no options available for {label}"),
+            ));
+            return;
+        }
+        let title = pick(
+            self.lang,
+            format!("{} · {label}", form.title),
+            format!("{} · {label}", form.title),
+        );
+        self.suspended_form = Some(SuspendedForm { form, purpose });
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new(title, options),
+            purpose: PickerPurpose::FormField { field },
+        });
+    }
+
     /// 打开只读文本信息浮层
     pub(super) fn open_info(&mut self, title: impl Into<String>, body: impl Into<String>) {
         self.modal = Some(Modal::Info {
@@ -48,7 +92,7 @@ impl App {
     pub(super) fn open_java_install(&mut self) {
         use crate::tui::form::Field;
         let fields = vec![
-            Field::text(
+            Field::dynamic(
                 "major",
                 pick(self.lang, "Java 大版本", "Java major version"),
                 "21",
@@ -251,6 +295,16 @@ impl App {
             }
             PickerPurpose::ConfigKey { unset } => self.on_pick_config_key(&choice, unset),
             PickerPurpose::WorkspaceUse => self.on_pick_workspace(&choice),
+            PickerPurpose::FormField { field } => {
+                if let Some(mut suspended) = self.suspended_form.take() {
+                    suspended.form.set_value(field, choice);
+                    suspended.form.select(field);
+                    self.modal = Some(Modal::Form {
+                        form: suspended.form,
+                        purpose: suspended.purpose,
+                    });
+                }
+            }
         }
     }
 

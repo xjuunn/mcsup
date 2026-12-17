@@ -243,6 +243,121 @@ fn settings_form_lists_fields_and_inline_edits() {
 }
 
 #[test]
+fn settings_form_dynamic_field_opens_picker_and_returns() {
+    use crate::tui::form::Field;
+    use std::sync::{Arc, Mutex};
+
+    struct SettingsSource {
+        saved: Arc<Mutex<Vec<(String, String)>>>,
+    }
+    impl DataSource for SettingsSource {
+        fn workspace(&self) -> WorkspaceView {
+            WorkspaceView::sample()
+        }
+        fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+            Vec::new()
+        }
+        fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+            Vec::new()
+        }
+        fn settings_form(&self, _name: &str) -> Result<Vec<Field>, String> {
+            Ok(vec![
+                Field::dynamic("java-version", "Java 大版本", ""),
+                Field::number("ram", "内存", "2048", 128, 1_048_576),
+                Field::choice(
+                    "autostart",
+                    "自启",
+                    "true",
+                    vec!["true".to_owned(), "false".to_owned()],
+                ),
+            ])
+        }
+        fn field_choices(&self, key: &str) -> Result<Vec<String>, String> {
+            assert_eq!(key, "java-version");
+            Ok(vec!["21".to_owned(), "17".to_owned()])
+        }
+        fn apply_settings(
+            &self,
+            _name: &str,
+            pairs: &[(String, String)],
+        ) -> Result<String, String> {
+            *self.saved.lock().unwrap() = pairs.to_vec();
+            Ok("已保存".to_owned())
+        }
+    }
+
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let mut a = App::new(Box::new(SettingsSource {
+        saved: Arc::clone(&saved),
+    }));
+    a.apply(Action::Run(ActionId::ServerSet));
+    // 回车动态字段 → 打开选择列表
+    a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Picker {
+            picker,
+            purpose: PickerPurpose::FormField { field: 0 },
+        }) => {
+            assert_eq!(picker.items, vec!["21".to_owned(), "17".to_owned()]);
+        }
+        _ => panic!("expected form field picker"),
+    }
+    // 选择后回到设置面板，并回填值
+    a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Form {
+            form,
+            purpose: FormPurpose::Settings,
+        }) => {
+            assert_eq!(form.fields[0].value, "21");
+            assert_eq!(form.selected, 0);
+        }
+        _ => panic!("expected settings form after pick"),
+    }
+    a.handle_chord(ctrl_s());
+    assert!(a.modal.is_none());
+    let pairs = saved.lock().unwrap().clone();
+    assert_eq!(pairs[0], ("java-version".to_owned(), "21".to_owned()));
+}
+
+#[test]
+fn form_field_picker_cancel_restores_form() {
+    use crate::tui::form::Field;
+
+    struct SettingsSource;
+    impl DataSource for SettingsSource {
+        fn workspace(&self) -> WorkspaceView {
+            WorkspaceView::sample()
+        }
+        fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+            Vec::new()
+        }
+        fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+            Vec::new()
+        }
+        fn settings_form(&self, _name: &str) -> Result<Vec<Field>, String> {
+            Ok(vec![Field::dynamic("java-version", "Java 大版本", "")])
+        }
+        fn field_choices(&self, _key: &str) -> Result<Vec<String>, String> {
+            Ok(vec!["21".to_owned()])
+        }
+    }
+
+    let mut a = App::new(Box::new(SettingsSource));
+    a.apply(Action::Run(ActionId::ServerSet));
+    a.handle_chord(chord(KeyCode::Enter));
+    assert!(matches!(a.modal, Some(Modal::Picker { .. })));
+    a.handle_chord(chord(KeyCode::Esc));
+    match &a.modal {
+        Some(Modal::Form {
+            purpose: FormPurpose::Settings,
+            ..
+        }) => {}
+        _ => panic!("cancel should restore the settings form"),
+    }
+}
+
+#[test]
 fn set_toast_sets_message() {
     let mut a = app();
     a.set_toast("hi");

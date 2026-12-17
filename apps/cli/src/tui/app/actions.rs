@@ -555,7 +555,7 @@ impl App {
     pub(super) fn open_server_link(&mut self) {
         use crate::tui::form::Field;
         let fields = vec![
-            Field::text("path", pick(self.lang, "目录路径", "directory path"), ""),
+            Field::required("path", pick(self.lang, "目录路径", "directory path"), ""),
             Field::text(
                 "name",
                 pick(
@@ -890,7 +890,7 @@ impl App {
     /// 打开插件安装表单
     pub(super) fn open_plugin_install(&mut self) {
         use crate::tui::form::Field;
-        let fields = vec![Field::text(
+        let fields = vec![Field::required(
             "source",
             pick(
                 self.lang,
@@ -909,7 +909,7 @@ impl App {
     pub(super) fn open_remote_connect(&mut self) {
         use crate::tui::form::Field;
         let fields = vec![
-            Field::text(
+            Field::required(
                 "target",
                 pick(
                     self.lang,
@@ -923,7 +923,7 @@ impl App {
                 pick(self.lang, "名称（留空自动命名）", "name (auto if empty)"),
                 "",
             ),
-            Field::text(
+            Field::required(
                 "code",
                 pick(
                     self.lang,

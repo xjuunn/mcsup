@@ -473,8 +473,8 @@ pub(crate) fn info_modal(
     );
 }
 
-/// 表格式表单模态：显示全部字段列表，上下/jk 选择，回车进入行内编辑
-#[allow(clippy::too_many_lines)] // 列表、行内编辑与按钮布局集中展示更直观
+/// 表格式表单模态：显示全部字段列表，上下/jk 选择，回车进入行内编辑或选择列表
+#[allow(clippy::too_many_lines)] // 列表、行内编辑、校验提示与按钮布局集中展示更直观
 pub(crate) fn form_modal(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -484,12 +484,14 @@ pub(crate) fn form_modal(
     let theme = ctx.theme;
     let lang = ctx.lang;
     let width = area.width.min(72);
-    let max_visible = usize::from(area.height.saturating_sub(4).max(1));
+    let issue = form.issue();
+    let issue_rows = u16::from(issue.is_some());
+    let max_visible = usize::from(area.height.saturating_sub(4 + issue_rows).max(1));
     let total = form.fields.len();
     let visible_rows = total.clamp(1, max_visible);
     let height = u16::try_from(visible_rows)
         .unwrap_or(u16::MAX)
-        .saturating_add(3)
+        .saturating_add(3 + issue_rows)
         .min(area.height);
     let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
     let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
@@ -512,9 +514,15 @@ pub(crate) fn form_modal(
     if inner.height == 0 {
         return;
     }
-    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
+    let rows = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(issue_rows),
+        Constraint::Length(1),
+    ])
+    .split(inner);
     let content = rows[0];
-    let footer = rows[1];
+    let issue_area = rows[1];
+    let footer = rows[2];
 
     let offset = if form.selected >= visible_rows {
         form.selected + 1 - visible_rows
@@ -534,10 +542,11 @@ pub(crate) fn form_modal(
         let label = pad(&field.label, label_w);
         let value_text = if editing {
             match &field.kind {
-                crate::tui::form::FieldKind::Text => {
+                crate::tui::form::FieldKind::Text(_) => {
                     text_with_cursor(&field.value, form.edit_cursor())
                 }
                 crate::tui::form::FieldKind::Choice(_) => format!("◀ {} ▶", field.value),
+                crate::tui::form::FieldKind::Dynamic => field.value.clone(),
             }
         } else {
             field.value.clone()
@@ -586,6 +595,28 @@ pub(crate) fn form_modal(
     }
     frame.render_widget(Paragraph::new(lines), content);
 
+    if let Some(issue) = issue {
+        let message = match issue {
+            crate::tui::form::FieldIssue::Required => {
+                pick(lang, "此项必填", "this field is required")
+            }
+            crate::tui::form::FieldIssue::InvalidNumber { min, max } => pick(
+                lang,
+                format!("请输入 {min}–{max} 之间的数字"),
+                format!("enter a number between {min} and {max}"),
+            ),
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                format!(" ! {message}"),
+                Style::default()
+                    .fg(theme.crashed)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            issue_area,
+        );
+    }
+
     let buttons: Vec<(&str, &str, ClickTarget)> = if form.is_editing() {
         vec![
             (
@@ -600,12 +631,13 @@ pub(crate) fn form_modal(
             ),
         ]
     } else {
+        let enter_label = if form.selected_needs_list() {
+            crate::i18n::text(lang, "选择", "select")
+        } else {
+            crate::i18n::text(lang, "编辑", "edit")
+        };
         vec![
-            (
-                "Enter",
-                crate::i18n::text(lang, "编辑", "edit"),
-                ClickTarget::Enter,
-            ),
+            ("Enter", enter_label, ClickTarget::Enter),
             (
                 "Ctrl+S",
                 crate::i18n::text(lang, "保存", "save"),

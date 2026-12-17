@@ -114,6 +114,11 @@ pub(crate) enum PickerPurpose {
     },
     /// 工作区：选择要切换的工作区
     WorkspaceUse,
+    /// 表单字段：从动态 / 长选项列表中选择
+    FormField {
+        /// 表单字段下标
+        field: usize,
+    },
 }
 
 /// 表单提交后的用途
@@ -137,6 +142,14 @@ pub(crate) enum FormPurpose {
     },
     /// 初始化工作区（name / dir）
     WorkspaceInit,
+}
+
+/// 打开字段选择列表时暂存的表单（选择 / 取消后恢复原设置面板）
+pub(crate) struct SuspendedForm {
+    /// 表单
+    pub(crate) form: Form,
+    /// 表单用途
+    pub(crate) purpose: FormPurpose,
 }
 
 /// 确认后要执行的动作（携带确认时已选定的目标）
@@ -340,6 +353,8 @@ pub(crate) struct App {
     create_modpack_title: Option<String>,
     /// 当前选择器候选项的 id 映射（标签 → 目标）
     pending_choices: Vec<ChoiceItem>,
+    /// 表单字段选择列表期间暂存的表单
+    suspended_form: Option<SuspendedForm>,
     /// 后台任务回填消息
     rx: Receiver<Msg>,
     /// 数据来源
@@ -407,6 +422,7 @@ impl App {
             create_modpack_project: None,
             create_modpack_title: None,
             pending_choices: Vec::new(),
+            suspended_form: None,
             rx,
             source,
             lang,
@@ -780,6 +796,9 @@ impl App {
                 Modal::Form { mut form, purpose } => match form.handle(chord) {
                     FormOutcome::None => self.modal = Some(Modal::Form { form, purpose }),
                     FormOutcome::Cancel => self.set_toast(pick(self.lang, "已取消", "cancelled")),
+                    FormOutcome::OpenList { field } => {
+                        self.open_form_field_list(form, purpose, field);
+                    }
                     FormOutcome::Submit(pairs) => match purpose {
                         FormPurpose::Settings => self.submit_settings(&pairs),
                         FormPurpose::JavaInstall => self.submit_java_install(&pairs),
@@ -811,8 +830,17 @@ impl App {
                         self.modal = Some(Modal::Picker { picker, purpose });
                     }
                     PickerOutcome::Cancel => {
-                        self.reset_create_state();
-                        self.set_toast(pick(self.lang, "已取消", "cancelled"));
+                        if matches!(purpose, PickerPurpose::FormField { .. })
+                            && let Some(suspended) = self.suspended_form.take()
+                        {
+                            self.modal = Some(Modal::Form {
+                                form: suspended.form,
+                                purpose: suspended.purpose,
+                            });
+                        } else {
+                            self.reset_create_state();
+                            self.set_toast(pick(self.lang, "已取消", "cancelled"));
+                        }
                     }
                     PickerOutcome::Choose(choice) => self.on_pick(picker, purpose, choice),
                     PickerOutcome::Search(keyword) => {

@@ -12,12 +12,47 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use super::keys::Chord;
 
+/// 内联选择字段允许的最大选项数；超过则回车打开选择列表
+pub(crate) const MAX_INLINE_CHOICES: usize = 4;
+
+/// 文本字段校验规则
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextRule {
+    /// 任意文本
+    Any,
+    /// 必填（去空白后非空）
+    Required,
+    /// 十进制数字；空值表示未设置（允许），非空时须在范围内
+    Digits {
+        /// 最小值
+        min: u64,
+        /// 最大值
+        max: u64,
+    },
+}
+
+/// 字段校验失败原因
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FieldIssue {
+    /// 必填项为空
+    Required,
+    /// 数字超出范围或格式非法
+    InvalidNumber {
+        /// 最小值
+        min: u64,
+        /// 最大值
+        max: u64,
+    },
+}
+
 /// 字段类型
 pub(crate) enum FieldKind {
-    /// 自由文本
-    Text,
-    /// 在给定选项间循环（左右键切换）
+    /// 自由文本（带输入校验规则）
+    Text(TextRule),
+    /// 给定选项（少量选项内联切换，过多则回车打开列表）
     Choice(Vec<String>),
+    /// 动态选项：回车时向数据源获取候选列表并打开选择面板
+    Dynamic,
 }
 
 /// 一个字段
@@ -33,13 +68,38 @@ pub(crate) struct Field {
 }
 
 impl Field {
-    /// 文本字段
+    /// 文本字段（不校验）
     pub(crate) fn text(key: &str, label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::with_rule(key, label, value, TextRule::Any)
+    }
+
+    /// 必填文本字段
+    pub(crate) fn required(key: &str, label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::with_rule(key, label, value, TextRule::Required)
+    }
+
+    /// 数字字段（仅允许数字，且非空值须在 `[min, max]`）
+    pub(crate) fn number(
+        key: &str,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        min: u64,
+        max: u64,
+    ) -> Self {
+        Self::with_rule(key, label, value, TextRule::Digits { min, max })
+    }
+
+    fn with_rule(
+        key: &str,
+        label: impl Into<String>,
+        value: impl Into<String>,
+        rule: TextRule,
+    ) -> Self {
         Self {
             key: key.to_owned(),
             label: label.into(),
             value: value.into(),
-            kind: FieldKind::Text,
+            kind: FieldKind::Text(rule),
         }
     }
 
@@ -57,13 +117,72 @@ impl Field {
             kind: FieldKind::Choice(options),
         }
     }
+
+    /// 动态选项字段：回车时通过数据源获取候选列表
+    pub(crate) fn dynamic(key: &str, label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.to_owned(),
+            label: label.into(),
+            value: value.into(),
+            kind: FieldKind::Dynamic,
+        }
+    }
+
+    /// 该字段是否应打开选择列表（动态选项或选项过多）
+    pub(crate) fn needs_list(&self) -> bool {
+        match &self.kind {
+            FieldKind::Dynamic => true,
+            FieldKind::Choice(options) => options.len() > MAX_INLINE_CHOICES,
+            FieldKind::Text(_) => false,
+        }
+    }
+
+    fn allows_char(&self, c: char) -> bool {
+        match &self.kind {
+            FieldKind::Text(TextRule::Digits { .. }) => c.is_ascii_digit(),
+            FieldKind::Text(_) => true,
+            FieldKind::Choice(_) | FieldKind::Dynamic => false,
+        }
+    }
+
+    fn validate(&self) -> Result<(), FieldIssue> {
+        match &self.kind {
+            FieldKind::Text(TextRule::Any) | FieldKind::Choice(_) | FieldKind::Dynamic => Ok(()),
+            FieldKind::Text(TextRule::Required) => {
+                if self.value.trim().is_empty() {
+                    Err(FieldIssue::Required)
+                } else {
+                    Ok(())
+                }
+            }
+            FieldKind::Text(TextRule::Digits { min, max }) => {
+                let trimmed = self.value.trim();
+                if trimmed.is_empty() {
+                    return Ok(());
+                }
+                let parsed = trimmed
+                    .parse::<u64>()
+                    .map_err(|_| FieldIssue::InvalidNumber {
+                        min: *min,
+                        max: *max,
+                    })?;
+                if parsed < *min || parsed > *max {
+                    return Err(FieldIssue::InvalidNumber {
+                        min: *min,
+                        max: *max,
+                    });
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
-/// 表格式表单：一次显示全部字段列表，上下（j/k）选择，回车进入行内编辑
+/// 表格式表单：一次显示全部字段列表，上下（j/k）选择，回车进入行内编辑或选择列表
 ///
 /// 浏览态左侧为 label、右侧为当前值；回车在右侧值上直接编辑（文本就地输入、
-/// 选择项用左右切换），回车确认编辑，`Ctrl+S` 保存，`Esc` 在编辑态撤销修改、
-/// 在浏览态取消整个表单。
+/// 少量选择项用左右 / h/l / Tab 切换），动态或大量选项则打开选择列表；回车确认
+/// 编辑，`Ctrl+S` 保存，`Esc` 在编辑态撤销修改、在浏览态取消整个表单。
 pub(crate) struct Form {
     /// 标题
     pub(crate) title: String,
@@ -77,6 +196,8 @@ pub(crate) struct Form {
     edit_backup: Option<String>,
     /// 文本编辑光标（字符下标）
     edit_cursor: usize,
+    /// 当前字段的校验错误（编辑确认 / 保存校验失败时展示）
+    issue: Option<FieldIssue>,
 }
 
 /// 处理一个按键后的结果
@@ -87,6 +208,11 @@ pub(crate) enum FormOutcome {
     Cancel,
     /// 提交（键值对）
     Submit(Vec<(String, String)>),
+    /// 请求打开选择列表（动态选项或选项过多）
+    OpenList {
+        /// 字段下标
+        field: usize,
+    },
 }
 
 impl Form {
@@ -99,7 +225,25 @@ impl Form {
             editing: None,
             edit_backup: None,
             edit_cursor: 0,
+            issue: None,
         }
+    }
+
+    /// 取某字段（供 App 打开选择列表时读取 key / label / 选项）
+    pub(crate) fn field(&self, index: usize) -> Option<&Field> {
+        self.fields.get(index)
+    }
+
+    /// 当前字段校验错误
+    pub(crate) fn issue(&self) -> Option<FieldIssue> {
+        self.issue
+    }
+
+    /// 当前选中字段是否应打开选择列表
+    pub(crate) fn selected_needs_list(&self) -> bool {
+        self.fields
+            .get(self.selected)
+            .is_some_and(Field::needs_list)
     }
 
     /// 是否正在行内编辑
@@ -127,6 +271,7 @@ impl Form {
             self.edit_backup = None;
         }
         self.selected = index;
+        self.issue = None;
     }
 
     /// 开始编辑当前选中字段
@@ -137,7 +282,16 @@ impl Form {
         self.editing = Some(self.selected);
         self.edit_backup = Some(field.value.clone());
         self.edit_cursor = field.value.chars().count();
+        self.issue = None;
         true
+    }
+
+    /// 设置某字段的值（选择列表回填）
+    pub(crate) fn set_value(&mut self, index: usize, value: String) {
+        if let Some(field) = self.fields.get_mut(index) {
+            field.value = value;
+        }
+        self.issue = None;
     }
 
     /// 处理按键
@@ -150,12 +304,33 @@ impl Form {
             KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.prev(),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.next(),
             KeyCode::Enter => {
+                if self.selected_needs_list() {
+                    return FormOutcome::OpenList {
+                        field: self.selected,
+                    };
+                }
                 self.begin_edit();
             }
             KeyCode::Char('s') if chord.mods.contains(KeyModifiers::CONTROL) => {
+                if let Err((index, issue)) = self.validate_all() {
+                    self.selected = index;
+                    self.begin_edit();
+                    self.issue = Some(issue);
+                    return FormOutcome::None;
+                }
+                self.issue = None;
                 return FormOutcome::Submit(self.collect());
             }
-            KeyCode::Char('S') => return FormOutcome::Submit(self.collect()),
+            KeyCode::Char('S') => {
+                if let Err((index, issue)) = self.validate_all() {
+                    self.selected = index;
+                    self.begin_edit();
+                    self.issue = Some(issue);
+                    return FormOutcome::None;
+                }
+                self.issue = None;
+                return FormOutcome::Submit(self.collect());
+            }
             _ => {}
         }
         FormOutcome::None
@@ -176,57 +351,81 @@ impl Form {
                 }
                 self.editing = None;
                 self.edit_cursor = 0;
+                self.issue = None;
             }
             KeyCode::Enter => {
+                if let Err(issue) = field.validate() {
+                    self.issue = Some(issue);
+                    return FormOutcome::None;
+                }
                 self.editing = None;
                 self.edit_backup = None;
+                self.edit_cursor = 0;
+                self.issue = None;
             }
-            KeyCode::Left if matches!(field.kind, FieldKind::Text) => {
+            KeyCode::Left if matches!(field.kind, FieldKind::Text(_)) => {
                 self.edit_cursor = self.edit_cursor.saturating_sub(1);
             }
-            KeyCode::Right if matches!(field.kind, FieldKind::Text) => {
+            KeyCode::Right if matches!(field.kind, FieldKind::Text(_)) => {
                 let len = field.value.chars().count();
                 self.edit_cursor = (self.edit_cursor + 1).min(len);
             }
-            KeyCode::Home if matches!(field.kind, FieldKind::Text) => self.edit_cursor = 0,
-            KeyCode::End if matches!(field.kind, FieldKind::Text) => {
+            KeyCode::Home if matches!(field.kind, FieldKind::Text(_)) => self.edit_cursor = 0,
+            KeyCode::End if matches!(field.kind, FieldKind::Text(_)) => {
                 self.edit_cursor = field.value.chars().count();
             }
-            KeyCode::Left | KeyCode::Up if matches!(field.kind, FieldKind::Choice(_)) => {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('h') | KeyCode::BackTab
+                if matches!(field.kind, FieldKind::Choice(_)) =>
+            {
                 cycle_choice(field, -1);
+                self.issue = None;
             }
-            KeyCode::Right | KeyCode::Down | KeyCode::Char(' ')
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('l' | ' ') | KeyCode::Tab
                 if matches!(field.kind, FieldKind::Choice(_)) =>
             {
                 cycle_choice(field, 1);
+                self.issue = None;
             }
-            KeyCode::Backspace if matches!(field.kind, FieldKind::Text) => {
+            KeyCode::Backspace if matches!(field.kind, FieldKind::Text(_)) => {
                 if self.edit_cursor > 0 {
                     let start = byte_at(&field.value, self.edit_cursor - 1);
                     let end = byte_at(&field.value, self.edit_cursor);
                     field.value.replace_range(start..end, "");
                     self.edit_cursor -= 1;
+                    self.issue = None;
                 }
             }
-            KeyCode::Delete if matches!(field.kind, FieldKind::Text) => {
+            KeyCode::Delete if matches!(field.kind, FieldKind::Text(_)) => {
                 let len = field.value.chars().count();
                 if self.edit_cursor < len {
                     let start = byte_at(&field.value, self.edit_cursor);
                     let end = byte_at(&field.value, self.edit_cursor + 1);
                     field.value.replace_range(start..end, "");
+                    self.issue = None;
                 }
             }
             KeyCode::Char(c)
                 if !chord.mods.contains(KeyModifiers::CONTROL)
-                    && matches!(field.kind, FieldKind::Text) =>
+                    && matches!(field.kind, FieldKind::Text(_))
+                    && field.allows_char(c) =>
             {
                 let byte = byte_at(&field.value, self.edit_cursor);
                 field.value.insert(byte, c);
                 self.edit_cursor += 1;
+                self.issue = None;
             }
             _ => {}
         }
         FormOutcome::None
+    }
+
+    fn validate_all(&self) -> Result<(), (usize, FieldIssue)> {
+        for (index, field) in self.fields.iter().enumerate() {
+            if let Err(issue) = field.validate() {
+                return Err((index, issue));
+            }
+        }
+        Ok(())
     }
 
     fn collect(&self) -> Vec<(String, String)> {
@@ -240,6 +439,7 @@ impl Form {
         let n = self.fields.len();
         if n > 0 {
             self.selected = (self.selected + 1) % n;
+            self.issue = None;
         }
     }
 
@@ -247,6 +447,7 @@ impl Form {
         let n = self.fields.len();
         if n > 0 {
             self.selected = (self.selected + n - 1) % n;
+            self.issue = None;
         }
     }
 }
@@ -262,7 +463,7 @@ fn byte_at(text: &str, char_index: usize) -> usize {
 fn cycle_choice(field: &mut Field, delta: isize) {
     let options = match &field.kind {
         FieldKind::Choice(options) => options.clone(),
-        FieldKind::Text => return,
+        FieldKind::Text(_) | FieldKind::Dynamic => return,
     };
     if options.is_empty() {
         return;
@@ -605,6 +806,73 @@ mod tests {
         f.handle(chord(KeyCode::Left));
         assert_eq!(f.fields[1].value, "true");
         f.handle(chord(KeyCode::Enter));
+    }
+
+    #[test]
+    fn form_number_filters_input_and_validates_range() {
+        let mut f = Form::new(
+            "t",
+            vec![Field::number("ram", "内存", "2048", 128, 1_048_576)],
+        );
+        f.handle(chord(KeyCode::Enter));
+        // 删除原值
+        for _ in 0..4 {
+            f.handle(chord(KeyCode::Backspace));
+        }
+        // 字母 / 特殊字符被过滤
+        for c in "12a!x".chars() {
+            f.handle(chord(KeyCode::Char(c)));
+        }
+        assert_eq!(f.fields[0].value, "12");
+        // 低于下限：确认失败并保持编辑态
+        assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
+        assert!(f.is_editing());
+        assert_eq!(
+            f.issue(),
+            Some(FieldIssue::InvalidNumber {
+                min: 128,
+                max: 1_048_576
+            })
+        );
+        // 修正到合法值
+        f.handle(chord(KeyCode::Char('8')));
+        assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
+        assert!(!f.is_editing());
+        assert!(f.issue().is_none());
+        assert_eq!(f.fields[0].value, "128");
+    }
+
+    #[test]
+    fn form_choice_supports_hl_and_tab_switching() {
+        let mut f = sample();
+        f.selected = 1;
+        f.handle(chord(KeyCode::Enter));
+        assert!(f.is_editing());
+        f.handle(chord(KeyCode::Char('h')));
+        assert_eq!(f.fields[1].value, "false");
+        f.handle(chord(KeyCode::Char('l')));
+        assert_eq!(f.fields[1].value, "true");
+        f.handle(chord(KeyCode::Tab));
+        assert_eq!(f.fields[1].value, "false");
+        f.handle(chord(KeyCode::BackTab));
+        assert_eq!(f.fields[1].value, "true");
+        f.handle(chord(KeyCode::Enter));
+        assert!(!f.is_editing());
+    }
+
+    #[test]
+    fn form_dynamic_or_large_choice_requests_list() {
+        let mut dynamic = Form::new("t", vec![Field::dynamic("java-version", "Java", "")]);
+        assert!(matches!(
+            dynamic.handle(chord(KeyCode::Enter)),
+            FormOutcome::OpenList { field: 0 }
+        ));
+        let options: Vec<String> = (8..=12).map(|n| n.to_string()).collect();
+        let mut large = Form::new("t", vec![Field::choice("major", "Java", "8", options)]);
+        assert!(matches!(
+            large.handle(chord(KeyCode::Enter)),
+            FormOutcome::OpenList { field: 0 }
+        ));
     }
 
     #[test]

@@ -82,8 +82,11 @@ impl App {
             ClickTarget::FormRow(index) => {
                 if let Some(Modal::Form { form, .. }) = self.modal.as_mut() {
                     form.select(index);
-                    form.begin_edit();
                 }
+                self.handle_chord(Chord {
+                    code: KeyCode::Enter,
+                    mods: KeyModifiers::NONE,
+                });
             }
             _ => self.handle_click(target),
         }

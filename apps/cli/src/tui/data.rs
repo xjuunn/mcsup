@@ -48,6 +48,10 @@ pub(crate) trait DataSource {
             "this data source does not support settings",
         ))
     }
+    /// 表单动态选项：按字段 key 获取候选值（默认无选项）
+    fn field_choices(&self, _field_key: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     /// 应用设置（默认：数据源不支持）
     fn apply_settings(&self, _name: &str, _pairs: &[(String, String)]) -> Result<String, String> {
         Err(pick(
