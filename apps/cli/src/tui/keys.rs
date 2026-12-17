@@ -151,6 +151,9 @@ pub(crate) enum Action {
     CycleSort,
     /// 进入搜索
     EnterSearch,
+    /// 搜索：下一个 / 上一个匹配项
+    SearchNext,
+    SearchPrev,
     /// 进入多选
     EnterSelect,
     /// 回退一级
@@ -180,11 +183,20 @@ pub(crate) enum Action {
     FocusInput,
     /// 复制 / 粘贴
     YankName,
+    YankPath,
     PasteName,
+    /// 收藏 / 跳到收藏
+    ToggleFavorite,
+    JumpFavorite,
+    /// 跳转历史后退 / 前进
+    JumpBack,
+    JumpForward,
+    /// 视图开关
+    ToggleColumns,
+    ToggleMaximize,
+    ToggleSidebar,
     /// 服务命令（类型化动作 id）
     Run(ActionId),
-    /// 一次性提示
-    Hint(BiText),
 }
 
 /// 一条绑定：`mode` 下依次按 `keys` 触发 `action`
@@ -224,6 +236,18 @@ pub(crate) static BINDINGS: &[Binding] = &[
     ),
     bind!(Normal, [k('?')], Action::ToggleHelp, bi("帮助", "help")),
     bind!(Normal, [k('/')], Action::EnterSearch, bi("搜索", "search")),
+    bind!(
+        Normal,
+        [ctrl('n')],
+        Action::SearchNext,
+        bi("下一个匹配", "next match")
+    ),
+    bind!(
+        Normal,
+        [ctrl('p')],
+        Action::SearchPrev,
+        bi("上一个匹配", "previous match")
+    ),
     bind!(
         Normal,
         [named(KeyCode::Esc)],
@@ -383,7 +407,37 @@ pub(crate) static BINDINGS: &[Binding] = &[
         Action::YankName,
         bi("复制名称", "copy name")
     ),
+    bind!(
+        Normal,
+        [k('Y')],
+        Action::YankPath,
+        bi("复制路径", "copy path")
+    ),
     bind!(Normal, [k('p')], Action::PasteName, bi("粘贴", "paste")),
+    bind!(
+        Normal,
+        [k('m')],
+        Action::ToggleFavorite,
+        bi("收藏/取消收藏", "toggle favorite")
+    ),
+    bind!(
+        Normal,
+        [k('\'')],
+        Action::JumpFavorite,
+        bi("跳到收藏", "jump to favorite")
+    ),
+    bind!(
+        Normal,
+        [ctrl('o')],
+        Action::JumpBack,
+        bi("跳转后退", "jump back")
+    ),
+    bind!(
+        Normal,
+        [ctrl('i')],
+        Action::JumpForward,
+        bi("跳转前进", "jump forward")
+    ),
     // Select
     bind!(
         Select,
@@ -765,17 +819,20 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(
         Normal,
         [SPACE, k('v'), k('c')],
-        Action::Hint(bi("列开关：功能接线中", "column toggle: not wired yet")),
-        bi("视图：列", "view: columns")
+        Action::ToggleColumns,
+        bi("视图：列开关", "view: toggle columns")
     ),
     bind!(
         Normal,
         [SPACE, k('v'), k('z')],
-        Action::Hint(bi(
-            "最大化面板：功能接线中",
-            "maximize panel: not wired yet"
-        )),
-        bi("视图：最大化", "view: maximize")
+        Action::ToggleMaximize,
+        bi("视图：最大化面板", "view: maximize panel")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('v'), k('h')],
+        Action::ToggleSidebar,
+        bi("视图：隐藏侧栏", "view: hide sidebar")
     ),
     // Config
     bind!(

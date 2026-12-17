@@ -304,6 +304,7 @@ fn newly_created_server_row_shows_loading_during_install() {
                     memory: "—".into(),
                     players: "—".into(),
                     origin: "local".into(),
+                    path: "/srv/mcsup/servers/fresh".into(),
                 }],
                 selected: 0,
             }

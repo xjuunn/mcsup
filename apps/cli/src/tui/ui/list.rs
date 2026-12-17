@@ -102,9 +102,22 @@ impl ColumnLayout {
     }
 }
 
+/// 名称列前缀：收藏星标与多选标记
+fn name_marker(favorite: bool, multi: bool) -> &'static str {
+    match (favorite, multi) {
+        (true, true) => "★▪ ",
+        (true, false) => "★ ",
+        (false, true) => "▪ ",
+        (false, false) => "",
+    }
+}
+
 /// 计算所有列的自然宽度：单次遍历行数据，取表头与每列文本的最大显示宽度
+#[allow(clippy::too_many_arguments)]
 fn natural_widths(
     view: &WorkspaceView,
+    indices: &[usize],
+    favorites: &BTreeSet<String>,
     selection: &BTreeSet<usize>,
     busy: &[bool],
     spinner_width: usize,
@@ -120,8 +133,10 @@ fn natural_widths(
         uptime: dw(Column::Uptime.header(lang)),
     };
     let loading_width = spinner_width + 1 + dw(loading_label);
-    let multi_prefix = dw("▪ ");
-    for (i, server) in view.servers.iter().enumerate() {
+    for &i in indices {
+        let Some(server) = view.servers.get(i) else {
+            continue;
+        };
         let status_width = if busy.get(i).copied().unwrap_or(false) {
             loading_width
         } else {
@@ -129,7 +144,8 @@ fn natural_widths(
         };
         widths.status = widths.status.max(status_width);
 
-        let name_width = dw(&server.name) + usize::from(selection.contains(&i)) * multi_prefix;
+        let marker = name_marker(favorites.contains(&server.name), selection.contains(&i));
+        let name_width = dw(marker) + dw(&server.name);
         widths.name = widths.name.max(name_width);
         widths.version = widths.version.max(dw(&server.version));
         widths.variant = widths.variant.max(dw(&server.variant));
@@ -143,21 +159,28 @@ fn natural_widths(
 ///
 /// 状态 / 名称必显；次要列按优先级依次尝试加入，放不下则隐藏。名称列优先
 /// 保留最小可读宽度，剩余空间不足时截断并以省略号收尾。
-fn layout_columns(inner_width: usize, natural: NaturalWidths, lang: Lang) -> ColumnLayout {
+fn layout_columns(
+    inner_width: usize,
+    natural: NaturalWidths,
+    lang: Lang,
+    compact: bool,
+) -> ColumnLayout {
     let header_name = dw(Column::Name.header(lang));
     let min_name = natural.name.min(header_name.max(8).min(inner_width));
     let status_width = natural.status.min(inner_width.saturating_sub(min_name + 1));
     let mut used = status_width + 1 + min_name;
     let mut selected = vec![Column::Status, Column::Name];
 
-    for col in Column::OPTIONAL_PRIORITY {
-        let width = natural.get(col);
-        if width == 0 {
-            continue;
-        }
-        if used + 1 + width <= inner_width {
-            used += 1 + width;
-            selected.push(col);
+    if !compact {
+        for col in Column::OPTIONAL_PRIORITY {
+            let width = natural.get(col);
+            if width == 0 {
+                continue;
+            }
+            if used + 1 + width <= inner_width {
+                used += 1 + width;
+                selected.push(col);
+            }
         }
     }
     // 按展示顺序排列可见列
@@ -281,13 +304,14 @@ fn status_cell(
 }
 
 /// 构建一台服务器的一行单元格
-#[allow(clippy::too_many_arguments)] // 行渲染所需的独立参数多，打包结构体反而更绕
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)] // 行渲染所需的独立参数多，打包结构体反而更绕
 fn server_row<'a>(
     layout: &ColumnLayout,
     needs_truncate: &[bool],
     server: &'a super::super::model::ServerView,
     selected: bool,
     multi: bool,
+    favorite: bool,
     is_busy: bool,
     theme: Theme,
     spinner: &str,
@@ -318,35 +342,26 @@ fn server_row<'a>(
                 lang,
             ),
             Column::Name => {
-                let span = if selected {
-                    let text = if truncate {
-                        Cow::Owned(fit(&server.name, width).into_owned())
-                    } else {
-                        Cow::Borrowed(server.name.as_str())
-                    };
-                    Span::styled(text, theme.selected())
-                } else if multi {
-                    let marked = format!("▪ {}", server.name);
-                    let text = if truncate {
-                        fit_owned(marked, width)
-                    } else {
-                        marked
-                    };
-                    Span::styled(
-                        text,
-                        Style::default()
-                            .fg(theme.accent_alt)
-                            .add_modifier(Modifier::BOLD),
-                    )
+                let marked = format!("{}{}", name_marker(favorite, multi), server.name);
+                let text = if truncate {
+                    fit_owned(marked, width)
                 } else {
-                    let text = if truncate {
-                        Cow::Owned(fit(&server.name, width).into_owned())
-                    } else {
-                        Cow::Borrowed(server.name.as_str())
-                    };
-                    Span::styled(text, Style::default().fg(theme.fg))
+                    marked
                 };
-                Cell::from(span)
+                let style = if selected {
+                    theme.selected()
+                } else if multi {
+                    Style::default()
+                        .fg(theme.accent_alt)
+                        .add_modifier(Modifier::BOLD)
+                } else if favorite {
+                    Style::default()
+                        .fg(theme.accent)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.fg)
+                };
+                Cell::from(Span::styled(text, style))
             }
             Column::Version => {
                 let text = if truncate {
@@ -397,15 +412,15 @@ pub(crate) fn render(
     area: Rect,
     ctx: &mut RenderCtx<'_>,
     view: &WorkspaceView,
+    indices: &[usize],
+    favorites: &BTreeSet<String>,
     selection: &BTreeSet<usize>,
+    compact: bool,
     focused: bool,
+    title: &str,
     notice: &NoticeBoard,
 ) {
-    let block = widgets::panel(
-        ctx.theme,
-        crate::i18n::text(ctx.lang, "服务器", "servers"),
-        focused,
-    );
+    let block = widgets::panel(ctx.theme, title, focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -419,8 +434,17 @@ pub(crate) fn render(
         .iter()
         .map(|s| notice.subject_notice(&s.name).is_some())
         .collect();
-    let natural = natural_widths(view, selection, &busy, dw(spinner), loading_label, ctx.lang);
-    let layout = layout_columns(inner.width as usize, natural, ctx.lang);
+    let natural = natural_widths(
+        view,
+        indices,
+        favorites,
+        selection,
+        &busy,
+        dw(spinner),
+        loading_label,
+        ctx.lang,
+    );
+    let layout = layout_columns(inner.width as usize, natural, ctx.lang, compact);
 
     let needs_truncate: Vec<bool> = layout
         .columns
@@ -429,10 +453,9 @@ pub(crate) fn render(
         .map(|(&col, &width)| width < natural.get(col))
         .collect();
     let header = header_row(&layout, &needs_truncate, ctx.theme, ctx.lang);
-    let rows: Vec<Row<'_>> = view
-        .servers
+    let rows: Vec<Row<'_>> = indices
         .iter()
-        .enumerate()
+        .filter_map(|&i| view.servers.get(i).map(|s| (i, s)))
         .map(|(i, s)| {
             server_row(
                 &layout,
@@ -440,6 +463,7 @@ pub(crate) fn render(
                 s,
                 i == view.selected,
                 selection.contains(&i),
+                favorites.contains(&s.name),
                 busy.get(i).copied().unwrap_or(false),
                 ctx.theme,
                 spinner,
@@ -455,12 +479,12 @@ pub(crate) fn render(
         .collect();
     let table = Table::new(rows, widths).header(header).column_spacing(1);
     frame.render_widget(table, inner);
-    // 行命中区：表头占第一行，之后每行一项；只登记可见行
-    for i in 0..view.servers.len() {
-        let Some(rect) = row_rect(inner, i, 1) else {
+    // 行命中区：表头占第一行，之后每行一项；只登记可见行并映射回真实下标
+    for (row, &server_idx) in indices.iter().enumerate() {
+        let Some(rect) = row_rect(inner, row, 1) else {
             break;
         };
-        ctx.hits.add(rect, ClickTarget::SelectServer(i));
+        ctx.hits.add(rect, ClickTarget::SelectServer(server_idx));
     }
 }
 
@@ -505,6 +529,7 @@ mod tests {
                     memory: String::new(),
                     players: "3 / 20".to_owned(),
                     origin: "local".to_owned(),
+                    path: format!("/srv/mcsup/servers/{name}"),
                 })
                 .collect(),
             selected: 0,
@@ -512,7 +537,17 @@ mod tests {
     }
 
     fn natural(view: &WorkspaceView) -> NaturalWidths {
-        natural_widths(view, &BTreeSet::new(), &[false; 8], 1, "安装中", Lang::Zh)
+        let indices: Vec<usize> = (0..view.servers.len()).collect();
+        natural_widths(
+            view,
+            &indices,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &[false; 8],
+            1,
+            "安装中",
+            Lang::Zh,
+        )
     }
 
     #[test]
@@ -525,7 +560,7 @@ mod tests {
     #[test]
     fn layout_keeps_compact_name_and_fits_more_columns() {
         let view = view(&["survival", "creative"]);
-        let layout = layout_columns(70, natural(&view), Lang::Zh);
+        let layout = layout_columns(70, natural(&view), Lang::Zh, false);
         assert_eq!(layout.width_of(Column::Name), "survival".len());
         assert!(layout.columns.contains(&Column::Players));
         assert!(layout.columns.contains(&Column::Uptime));
@@ -534,10 +569,17 @@ mod tests {
     }
 
     #[test]
+    fn compact_layout_keeps_only_status_and_name() {
+        let view = WorkspaceView::sample();
+        let layout = layout_columns(70, natural(&view), Lang::Zh, true);
+        assert_eq!(layout.columns, vec![Column::Status, Column::Name]);
+    }
+
+    #[test]
     fn layout_hides_columns_that_do_not_fit_and_truncates_long_name() {
         let long_name = "a-very-long-server-name-that-does-not-fit";
         let view = view(&[long_name]);
-        let layout = layout_columns(30, natural(&view), Lang::Zh);
+        let layout = layout_columns(30, natural(&view), Lang::Zh, false);
         assert!(layout.width_of(Column::Name) < dw(long_name));
         assert!(!layout.columns.contains(&Column::Variant));
         assert!(!layout.columns.contains(&Column::Version));

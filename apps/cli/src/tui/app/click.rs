@@ -30,19 +30,16 @@ impl App {
             }
             ClickTarget::SelectServer(index) => {
                 if index < self.view.servers.len() {
-                    let before = self.view.selected;
-                    self.view.selected = index;
-                    self.pane = Pane::List;
-                    if before != index {
-                        self.reload_console();
-                        if self.mode == Mode::Select {
-                            self.selection.insert(index);
-                        }
+                    if self.view.selected != index {
+                        self.record_jump();
+                        self.set_selected_server(index);
                     }
+                    self.pane = Pane::List;
                 }
             }
             ClickTarget::SelectRow(index) => {
-                if index < self.tab_rows.len() {
+                if index < self.tab_rows.len() && self.row_selected != index {
+                    self.record_jump();
                     self.row_selected = index;
                 }
             }

@@ -2075,6 +2075,7 @@ fn console_spy_view() -> WorkspaceView {
         memory: "—".to_owned(),
         players: "—".to_owned(),
         origin: origin.to_owned(),
+        path: format!("/srv/mcsup/servers/{name}"),
     };
     WorkspaceView {
         name: "main".to_owned(),
@@ -2570,4 +2571,149 @@ fn new_page_menu_actions_resolve() {
         resolve(Tab::Config, chord(KeyCode::Char('x'))),
         Some(Action::Run(ActionId::WorkspaceRemove))
     ));
+}
+
+#[test]
+fn search_filters_cycles_visible_servers_and_selects_visible_only() {
+    let mut a = app();
+    a.apply(Action::EnterSearch);
+    assert_eq!(a.mode, Mode::Search);
+    for c in "1.20.1".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    assert_eq!(a.mode, Mode::Normal);
+    assert_eq!(a.filter, "1.20.1");
+    assert_eq!(a.visible_server_indices(), vec![0, 2, 4]);
+    assert_eq!(a.view.selected, 0);
+
+    let ctrl_n = Chord {
+        code: KeyCode::Char('n'),
+        mods: KeyModifiers::CONTROL,
+    };
+    let ctrl_p = Chord {
+        code: KeyCode::Char('p'),
+        mods: KeyModifiers::CONTROL,
+    };
+    a.handle_chord(ctrl_n);
+    assert_eq!(a.view.selected, 2);
+    a.handle_chord(ctrl_n);
+    assert_eq!(a.view.selected, 4);
+    a.handle_chord(ctrl_p);
+    assert_eq!(a.view.selected, 2);
+
+    a.apply(Action::SelectAll);
+    assert_eq!(a.selection, [0, 2, 4].into_iter().collect());
+
+    a.handle_chord(chord(KeyCode::Esc));
+    assert!(a.filter.is_empty());
+    assert_eq!(a.visible_server_indices().len(), 6);
+}
+
+#[test]
+fn help_tab_rejects_search() {
+    let mut a = app();
+    a.apply(Action::Tab(8));
+    a.apply(Action::EnterSearch);
+    assert_eq!(a.mode, Mode::Normal);
+    assert!(
+        a.toast
+            .as_deref()
+            .is_some_and(|t| t.contains("不可筛选") || t.contains("cannot be filtered"))
+    );
+}
+
+#[test]
+fn favorites_pin_toggle_and_jump() {
+    let mut a = app();
+    a.handle_chord(chord(KeyCode::Char('j')));
+    assert_eq!(a.view.current().unwrap().name, "creative");
+    a.handle_chord(chord(KeyCode::Char('m')));
+    assert!(a.favorites.contains("creative"));
+    assert_eq!(a.view.servers[0].name, "creative");
+    assert_eq!(a.view.selected, 0);
+
+    a.handle_chord(chord(KeyCode::Char('j')));
+    assert_eq!(a.view.current().unwrap().name, "survival");
+    a.handle_chord(chord(KeyCode::Char('m')));
+    assert!(a.favorites.contains("survival"));
+    assert_eq!(a.view.servers[0].name, "creative");
+    assert_eq!(a.view.servers[1].name, "survival");
+
+    a.handle_chord(chord(KeyCode::Char('j')));
+    assert_eq!(a.view.current().unwrap().name, "atm10");
+    a.handle_chord(chord(KeyCode::Char('\'')));
+    assert_eq!(a.view.current().unwrap().name, "creative");
+    a.handle_chord(chord(KeyCode::Char('\'')));
+    assert_eq!(a.view.current().unwrap().name, "survival");
+    a.handle_chord(chord(KeyCode::Char('\'')));
+    assert_eq!(a.view.current().unwrap().name, "creative");
+
+    a.handle_chord(chord(KeyCode::Char('m')));
+    assert!(!a.favorites.contains("creative"));
+    assert_eq!(a.view.servers[0].name, "survival");
+    assert_eq!(a.view.current().unwrap().name, "creative");
+}
+
+#[test]
+fn yank_name_and_path_paste_into_console_input() {
+    let mut a = app();
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert_eq!(a.register, "survival");
+    a.handle_chord(chord(KeyCode::Char('p')));
+    assert_eq!(a.mode, Mode::Insert);
+    assert_eq!(a.pane, Pane::Console);
+    assert_eq!(a.input.text(), "survival");
+
+    a.mode = Mode::Normal;
+    a.input.clear();
+    a.handle_chord(chord(KeyCode::Char('Y')));
+    assert_eq!(a.register, "/srv/mcsup/servers/survival");
+    a.handle_chord(chord(KeyCode::Char('p')));
+    assert_eq!(a.input.text(), "/srv/mcsup/servers/survival");
+}
+
+#[test]
+fn view_toggles_update_layout_flags() {
+    let mut a = app();
+    assert!(!a.compact_columns);
+    a.apply(Action::ToggleColumns);
+    assert!(a.compact_columns);
+    a.apply(Action::ToggleColumns);
+    assert!(!a.compact_columns);
+
+    a.apply(Action::ToggleMaximize);
+    assert!(a.maximized);
+    assert!(!a.sidebar_hidden);
+    a.apply(Action::ToggleSidebar);
+    assert!(a.sidebar_hidden);
+    assert!(!a.maximized);
+    assert_eq!(a.pane, Pane::Console);
+    a.apply(Action::ToggleSidebar);
+    assert!(!a.sidebar_hidden);
+    assert_eq!(a.pane, Pane::List);
+}
+
+#[test]
+fn jump_history_backs_and_forwards_across_servers_and_tabs() {
+    let mut a = app();
+    a.apply(Action::MoveDown);
+    a.apply(Action::MoveDown);
+    assert_eq!(a.view.selected, 2);
+    a.apply(Action::JumpBack);
+    assert_eq!(a.view.selected, 1);
+    a.apply(Action::JumpBack);
+    assert_eq!(a.view.selected, 0);
+    a.apply(Action::JumpForward);
+    assert_eq!(a.view.selected, 1);
+    a.apply(Action::JumpForward);
+    assert_eq!(a.view.selected, 2);
+
+    a.apply(Action::Tab(2));
+    assert_eq!(a.tab, Tab::Backups);
+    a.apply(Action::JumpBack);
+    assert_eq!(a.tab, Tab::Servers);
+    assert_eq!(a.view.selected, 2);
+    a.apply(Action::JumpForward);
+    assert_eq!(a.tab, Tab::Backups);
 }

@@ -25,6 +25,8 @@ pub(crate) struct ServerView {
     pub(crate) players: String,
     /// 归属来源（`local` 或远端名）
     pub(crate) origin: String,
+    /// 服务器目录（远端条目为空）
+    pub(crate) path: String,
 }
 
 /// 控制台里的一行
@@ -91,6 +93,7 @@ impl WorkspaceView {
                 memory: "2.4 / 4.0 GiB".into(),
                 players: "3 / 20".into(),
                 origin: "local".into(),
+                path: "/srv/mcsup/servers/survival".into(),
             },
             ServerView {
                 name: "creative".into(),
@@ -101,6 +104,7 @@ impl WorkspaceView {
                 memory: "1.1 / 2.0 GiB".into(),
                 players: "0 / 30".into(),
                 origin: "local".into(),
+                path: "/srv/mcsup/servers/creative".into(),
             },
             ServerView {
                 name: "atm10".into(),
@@ -111,6 +115,7 @@ impl WorkspaceView {
                 memory: "0.6 / 8.0 GiB".into(),
                 players: "—".into(),
                 origin: "local".into(),
+                path: "/srv/mcsup/servers/atm10".into(),
             },
             ServerView {
                 name: "skyfactory".into(),
@@ -121,6 +126,7 @@ impl WorkspaceView {
                 memory: "0.3 / 4.0 GiB".into(),
                 players: "1 / 10".into(),
                 origin: "prod-box".into(),
+                path: "/srv/mcsup/servers/skyfactory".into(),
             },
             ServerView {
                 name: "modded-test".into(),
@@ -131,6 +137,7 @@ impl WorkspaceView {
                 memory: "—".into(),
                 players: "—".into(),
                 origin: "local".into(),
+                path: "/srv/mcsup/servers/modded-test".into(),
             },
             ServerView {
                 name: "pvp-arena".into(),
@@ -141,6 +148,7 @@ impl WorkspaceView {
                 memory: "—".into(),
                 players: "—".into(),
                 origin: "prod-box".into(),
+                path: "/srv/mcsup/servers/pvp-arena".into(),
             },
         ];
         Self {
@@ -153,26 +161,6 @@ impl WorkspaceView {
     /// 当前选中的服务器
     pub(crate) fn current(&self) -> Option<&ServerView> {
         self.servers.get(self.selected)
-    }
-
-    /// 选中项上移
-    pub(crate) fn select_prev(&mut self) {
-        if self.servers.is_empty() {
-            return;
-        }
-        self.selected = if self.selected == 0 {
-            self.servers.len() - 1
-        } else {
-            self.selected - 1
-        };
-    }
-
-    /// 选中项下移
-    pub(crate) fn select_next(&mut self) {
-        if self.servers.is_empty() {
-            return;
-        }
-        self.selected = (self.selected + 1) % self.servers.len();
     }
 }
 

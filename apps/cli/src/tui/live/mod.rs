@@ -164,6 +164,11 @@ impl DataSource for LiveSource {
                     memory: "—".to_owned(),
                     players: "—".to_owned(),
                     origin: origin_label,
+                    path: if origin.is_local() {
+                        srv.dir.display().to_string()
+                    } else {
+                        String::new()
+                    },
                 }
             })
             .collect();

@@ -164,11 +164,13 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx
             crate::i18n::text(lang, "帮助", "help"),
             &help_entries(lang),
             None,
+            None,
         ),
         _ => {
-            let rows: Vec<(&str, &str)> = app
-                .tab_rows
+            let indices = app.visible_row_indices();
+            let rows: Vec<(&str, &str)> = indices
                 .iter()
+                .filter_map(|&i| app.tab_rows.get(i))
                 .map(|r| (r.title.as_str(), r.detail.as_str()))
                 .collect();
             render_pairs(
@@ -178,6 +180,7 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx
                 app.tab.label(lang),
                 &rows,
                 Some(app.row_selected),
+                Some(&indices),
             );
         }
     }
@@ -192,27 +195,61 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Render
     } else {
         panes::PaneFocus::Primary
     };
-    let layout = panes::responsive_split(area, focus, 38, 62);
+    let split = panes::responsive_split(area, focus, 38, 62);
+    let (list_area, console_area) = if app.sidebar_hidden {
+        (None, Some(area))
+    } else if app.maximized {
+        match app.pane {
+            Pane::List => (Some(area), None),
+            Pane::Console => (None, Some(area)),
+        }
+    } else {
+        (split.primary, split.detail)
+    };
 
-    if let Some(list_area) = layout.primary {
+    let indices = app.visible_server_indices();
+    if let Some(list_area) = list_area {
         ctx.hits
             .add(list_area, ClickTarget::Action(keys::Action::Pane(0)));
         if app.view.servers.is_empty() {
             list::render_empty(frame, list_area, theme, app.pane == Pane::List, lang);
         } else {
+            let title = if app.filter.is_empty() {
+                pick(lang, "服务器", "servers").clone()
+            } else {
+                pick(
+                    lang,
+                    format!(
+                        "服务器 · {}/{} · {}",
+                        indices.len(),
+                        app.view.servers.len(),
+                        app.filter
+                    ),
+                    format!(
+                        "servers · {}/{} · {}",
+                        indices.len(),
+                        app.view.servers.len(),
+                        app.filter
+                    ),
+                )
+            };
             list::render(
                 frame,
                 list_area,
                 ctx,
                 &app.view,
+                &indices,
+                &app.favorites,
                 &app.selection,
+                app.compact_columns,
                 app.pane == Pane::List,
+                &title,
                 &app.notice,
             );
         }
     }
 
-    if let Some(console_area) = layout.detail {
+    if let Some(console_area) = console_area {
         ctx.hits
             .add(console_area, ClickTarget::Action(keys::Action::Pane(1)));
         let title = app.view.current().map_or_else(
@@ -247,6 +284,7 @@ fn render_pairs(
     title: &str,
     rows: &[(&str, &str)],
     selected: Option<usize>,
+    row_indices: Option<&[usize]>,
 ) {
     let theme = ctx.theme;
     let lang = ctx.lang;
@@ -272,7 +310,8 @@ fn render_pairs(
         .iter()
         .enumerate()
         .map(|(i, (primary, detail))| {
-            let is_sel = selected == Some(i);
+            let actual = row_indices.map_or(i, |indices| indices[i]);
+            let is_sel = selected == Some(actual);
             let marker = if is_sel { "▸" } else { " " };
             let primary_style = if is_sel {
                 Style::default()
@@ -295,7 +334,8 @@ fn render_pairs(
             let Some(rect) = row_rect(inner, i, 0) else {
                 break;
             };
-            ctx.hits.add(rect, ClickTarget::SelectRow(i));
+            let target = row_indices.map_or(i, |indices| indices[i]);
+            ctx.hits.add(rect, ClickTarget::SelectRow(target));
         }
     }
     frame.render_widget(Paragraph::new(lines), inner);

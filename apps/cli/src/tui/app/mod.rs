@@ -308,6 +308,14 @@ enum TextTarget {
     Search,
 }
 
+/// 跳转历史目标：页签 + 服务器名 + 行下标
+#[derive(Clone)]
+struct JumpTarget {
+    tab: Tab,
+    server: Option<String>,
+    row: usize,
+}
+
 /// 应用状态
 #[allow(clippy::struct_excessive_bools)] // 交互状态开关各自独立，合并成枚举反而失真
 pub(crate) struct App {
@@ -381,6 +389,21 @@ pub(crate) struct App {
     pub(crate) theme_name: &'static str,
     /// 当前排序键
     sort_key: &'static str,
+    /// 当前面板提交的过滤词（空 = 不过滤）
+    pub(crate) filter: String,
+    /// 收藏服务器名（置顶显示）
+    pub(crate) favorites: BTreeSet<String>,
+    /// 最近一次 yank 的内容（`y` 名称 / `Y` 路径），`p` 粘贴
+    register: String,
+    /// 视图：隐藏次要列，仅显示状态与名称
+    pub(crate) compact_columns: bool,
+    /// 视图：最大化当前聚焦面板
+    pub(crate) maximized: bool,
+    /// 视图：隐藏服务器列表侧栏，仅显示控制台
+    pub(crate) sidebar_hidden: bool,
+    /// 跳转历史后退 / 前进栈
+    jump_back: Vec<JumpTarget>,
+    jump_forward: Vec<JumpTarget>,
     /// 建服向导已选变体（等待版本列表 / 进入名称输入）
     create_variant: Option<String>,
     /// 建服向导已选版本
@@ -458,6 +481,14 @@ impl App {
             theme: Theme::dark(),
             theme_name: "dark",
             sort_key: "name",
+            filter: String::new(),
+            favorites: BTreeSet::new(),
+            register: String::new(),
+            compact_columns: false,
+            maximized: false,
+            sidebar_hidden: false,
+            jump_back: Vec::new(),
+            jump_forward: Vec::new(),
             create_variant: None,
             create_version: None,
             create_source: None,
@@ -1061,17 +1092,48 @@ impl App {
                 }
             }
             TextTarget::Search => {
+                let query = self.search.text().trim().to_owned();
+                self.mode = Mode::Normal;
+                if query.is_empty() {
+                    let had_filter = !self.filter.is_empty();
+                    self.filter.clear();
+                    self.set_toast(pick(
+                        self.lang,
+                        if had_filter {
+                            "已清除筛选".to_owned()
+                        } else {
+                            "已取消搜索".to_owned()
+                        },
+                        if had_filter {
+                            "filter cleared".to_owned()
+                        } else {
+                            "search cancelled".to_owned()
+                        },
+                    ));
+                    return;
+                }
+                let matches = self.filter_match_count(&query);
+                if matches == 0 {
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("无匹配：{query}"),
+                        format!("no matches: {query}"),
+                    ));
+                    return;
+                }
+                self.filter.clone_from(&query);
+                self.select_first_filtered();
                 self.set_toast(pick(
                     self.lang,
-                    format!("搜索：{}", self.search.text().trim()),
-                    format!("search: {}", self.search.text().trim()),
+                    format!("筛选：{query}（{matches} 项，Ctrl+n/Ctrl+p 切换）"),
+                    format!("filter: {query} ({matches} matches, Ctrl+n/Ctrl+p to cycle)"),
                 ));
-                self.mode = Mode::Normal;
             }
         }
     }
 
     /// 应用一个语义动作
+    #[allow(clippy::too_many_lines)] // 语义动作的集中分派表
     pub(crate) fn apply(&mut self, action: Action) {
         match action {
             Action::Quit => self.should_quit = true,
@@ -1080,9 +1142,19 @@ impl App {
             Action::CycleTheme => self.cycle_theme(),
             Action::CycleSort => self.sort_next(),
             Action::EnterSearch => {
-                self.mode = Mode::Search;
-                self.search.clear();
+                if self.tab == Tab::Help {
+                    self.set_toast(pick(
+                        self.lang,
+                        "当前页不可筛选",
+                        "this tab cannot be filtered",
+                    ));
+                } else {
+                    self.mode = Mode::Search;
+                    self.search.clear();
+                }
             }
+            Action::SearchNext => self.step_search(true),
+            Action::SearchPrev => self.step_search(false),
             Action::EnterSelect => {
                 self.mode = Mode::Select;
                 self.selection.insert(self.view.selected);
@@ -1114,27 +1186,123 @@ impl App {
                 self.mode = Mode::Insert;
             }
             Action::SelectToggle => self.toggle_selection(),
-            Action::SelectAll => self.selection = (0..self.view.servers.len()).collect(),
+            Action::SelectAll => {
+                self.selection = self.visible_server_indices().into_iter().collect();
+            }
             Action::SelectCollapse => {
                 self.selection.clear();
                 self.selection.insert(self.view.selected);
             }
             Action::YankName => {
                 if let Some(s) = self.view.current() {
+                    self.register = s.name.clone();
+                    let name = s.name.clone();
                     self.set_toast(pick(
                         self.lang,
-                        format!("已复制名称：{}", s.name),
-                        format!("copied name: {}", s.name),
+                        format!("已复制名称：{name}"),
+                        format!("copied name: {name}"),
+                    ));
+                }
+            }
+            Action::YankPath => {
+                if let Some(s) = self.view.current() {
+                    let path = if s.path.is_empty() {
+                        s.name.clone()
+                    } else {
+                        s.path.clone()
+                    };
+                    self.register.clone_from(&path);
+                    self.set_toast(pick(
+                        self.lang,
+                        format!("已复制路径：{path}"),
+                        format!("copied path: {path}"),
                     ));
                 }
             }
             Action::PasteName => {
-                if let Some(s) = self.view.current() {
-                    self.input.push_str(&s.name);
+                let text = if self.register.is_empty() {
+                    self.view
+                        .current()
+                        .map(|s| s.name.clone())
+                        .unwrap_or_default()
+                } else {
+                    self.register.clone()
+                };
+                if text.is_empty() {
+                    return;
                 }
+                self.focus_console();
+                self.mode = Mode::Insert;
+                self.input.push_str(&text);
+                self.set_toast(pick(
+                    self.lang,
+                    format!("已粘贴：{text}"),
+                    format!("pasted: {text}"),
+                ));
+            }
+            Action::ToggleFavorite => self.toggle_favorite(),
+            Action::JumpFavorite => self.jump_favorite(),
+            Action::JumpBack => self.jump_history(false),
+            Action::JumpForward => self.jump_history(true),
+            Action::ToggleColumns => {
+                self.compact_columns = !self.compact_columns;
+                self.set_toast(pick(
+                    self.lang,
+                    if self.compact_columns {
+                        "列：仅状态与名称"
+                    } else {
+                        "列：完整显示"
+                    },
+                    if self.compact_columns {
+                        "columns: status and name only"
+                    } else {
+                        "columns: all visible"
+                    },
+                ));
+            }
+            Action::ToggleMaximize => {
+                self.maximized = !self.maximized;
+                if self.maximized {
+                    self.sidebar_hidden = false;
+                }
+                self.set_toast(pick(
+                    self.lang,
+                    if self.maximized {
+                        "面板：已最大化"
+                    } else {
+                        "面板：已恢复分栏"
+                    },
+                    if self.maximized {
+                        "panel: maximized"
+                    } else {
+                        "panel: split restored"
+                    },
+                ));
+            }
+            Action::ToggleSidebar => {
+                self.sidebar_hidden = !self.sidebar_hidden;
+                if self.sidebar_hidden {
+                    self.maximized = false;
+                    self.pane = Pane::Console;
+                    self.reload_console();
+                } else {
+                    self.pane = Pane::List;
+                }
+                self.set_toast(pick(
+                    self.lang,
+                    if self.sidebar_hidden {
+                        "侧栏：已隐藏"
+                    } else {
+                        "侧栏：已显示"
+                    },
+                    if self.sidebar_hidden {
+                        "sidebar: hidden"
+                    } else {
+                        "sidebar: shown"
+                    },
+                ));
             }
             Action::Run(id) => self.run_id(id),
-            Action::Hint(msg) => self.set_toast(msg.get(self.lang).to_owned()),
         }
     }
 
@@ -1148,50 +1316,400 @@ impl App {
         } else if self.mode == Mode::Select {
             self.selection.clear();
             self.mode = Mode::Normal;
+        } else if !self.filter.is_empty() {
+            self.filter.clear();
+            self.set_toast(pick(self.lang, "已清除筛选", "filter cleared"));
         } else if self.pane == Pane::Console {
             self.pane = Pane::List;
         }
     }
 
-    fn on_move(&mut self, delta: isize, to_top: bool) {
-        // 非 Servers 页：移动行选中
+    fn matches_filter(query: &str, text: &str) -> bool {
+        text.to_lowercase().contains(&query.to_lowercase())
+    }
+
+    fn filter_match_count(&self, query: &str) -> usize {
+        if query.is_empty() {
+            return match self.tab {
+                Tab::Servers => self.view.servers.len(),
+                Tab::Help => 0,
+                _ => self.tab_rows.len(),
+            };
+        }
+        match self.tab {
+            Tab::Servers => self
+                .view
+                .servers
+                .iter()
+                .filter(|s| {
+                    Self::matches_filter(query, &s.name)
+                        || Self::matches_filter(query, &s.version)
+                        || Self::matches_filter(query, &s.variant)
+                        || Self::matches_filter(query, &s.origin)
+                        || Self::matches_filter(query, &s.path)
+                })
+                .count(),
+            Tab::Help => 0,
+            _ => self
+                .tab_rows
+                .iter()
+                .filter(|r| {
+                    Self::matches_filter(query, &r.title)
+                        || Self::matches_filter(query, &r.detail)
+                        || r.id
+                            .as_deref()
+                            .is_some_and(|id| Self::matches_filter(query, id))
+                })
+                .count(),
+        }
+    }
+
+    /// 当前过滤词下可见的服务器下标（保持原顺序）
+    pub(crate) fn visible_server_indices(&self) -> Vec<usize> {
+        self.view
+            .servers
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                self.filter.is_empty()
+                    || Self::matches_filter(&self.filter, &s.name)
+                    || Self::matches_filter(&self.filter, &s.version)
+                    || Self::matches_filter(&self.filter, &s.variant)
+                    || Self::matches_filter(&self.filter, &s.origin)
+                    || Self::matches_filter(&self.filter, &s.path)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// 当前过滤词下可见的非 Servers 页行下标
+    pub(crate) fn visible_row_indices(&self) -> Vec<usize> {
+        self.tab_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                self.filter.is_empty()
+                    || Self::matches_filter(&self.filter, &r.title)
+                    || Self::matches_filter(&self.filter, &r.detail)
+                    || r.id
+                        .as_deref()
+                        .is_some_and(|id| Self::matches_filter(&self.filter, id))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn select_first_filtered(&mut self) {
+        match self.tab {
+            Tab::Servers => {
+                if let Some(index) = self.visible_server_indices().into_iter().next() {
+                    self.set_selected_server(index);
+                }
+            }
+            Tab::Help => {}
+            _ => {
+                if let Some(index) = self.visible_row_indices().into_iter().next() {
+                    self.row_selected = index;
+                }
+            }
+        }
+    }
+
+    fn step_search(&mut self, forward: bool) {
+        if self.filter.is_empty() {
+            self.set_toast(pick(
+                self.lang,
+                "未启用搜索（按 / 筛选当前面板）",
+                "no active search (press / to filter the current panel)",
+            ));
+            return;
+        }
+        if self.tab == Tab::Servers {
+            let indices = self.visible_server_indices();
+            if indices.len() < 2 {
+                return;
+            }
+            let pos = indices
+                .iter()
+                .position(|&i| i == self.view.selected)
+                .unwrap_or(0);
+            let next = if forward {
+                (pos + 1) % indices.len()
+            } else {
+                (pos + indices.len() - 1) % indices.len()
+            };
+            let target = indices[next];
+            self.record_jump();
+            self.set_selected_server(target);
+        } else if self.tab != Tab::Help {
+            let indices = self.visible_row_indices();
+            if indices.len() < 2 {
+                return;
+            }
+            let pos = indices
+                .iter()
+                .position(|&i| i == self.row_selected)
+                .unwrap_or(0);
+            let next = if forward {
+                (pos + 1) % indices.len()
+            } else {
+                (pos + indices.len() - 1) % indices.len()
+            };
+            self.record_jump();
+            self.row_selected = indices[next];
+        }
+    }
+
+    fn jump_target(&self) -> JumpTarget {
+        JumpTarget {
+            tab: self.tab,
+            server: self.view.current().map(|s| s.name.clone()),
+            row: self.row_selected,
+        }
+    }
+
+    fn record_jump(&mut self) {
+        let target = self.jump_target();
+        if self.jump_back.last().is_none_or(|prev| {
+            prev.tab != target.tab || prev.server != target.server || prev.row != target.row
+        }) {
+            self.jump_back.push(target);
+            if self.jump_back.len() > 100 {
+                self.jump_back.remove(0);
+            }
+            self.jump_forward.clear();
+        }
+    }
+
+    fn jump_history(&mut self, forward: bool) {
+        let target = if forward {
+            self.jump_forward.pop()
+        } else {
+            self.jump_back.pop()
+        };
+        let Some(target) = target else {
+            self.set_toast(pick(
+                self.lang,
+                if forward {
+                    "没有更晚的跳转"
+                } else {
+                    "没有更早的跳转"
+                },
+                if forward {
+                    "no later jump"
+                } else {
+                    "no earlier jump"
+                },
+            ));
+            return;
+        };
+        let current = self.jump_target();
+        if forward {
+            self.jump_back.push(current);
+        } else {
+            self.jump_forward.push(current);
+        }
+        self.restore_jump(target);
+    }
+
+    fn restore_jump(&mut self, target: JumpTarget) {
+        self.filter.clear();
+        self.tab = target.tab;
+        self.row_selected = target.row;
+        self.refresh_tab();
+        if let Some(name) = target.server
+            && let Some(pos) = self.view.servers.iter().position(|s| s.name == name)
+            && pos != self.view.selected
+        {
+            self.set_selected_server(pos);
+        }
+        self.clamp_row_selected();
+        self.clamp_server_selected();
+    }
+
+    fn toggle_favorite(&mut self) {
+        let Some(name) = self.view.current().map(|s| s.name.clone()) else {
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+            return;
+        };
+        if self.favorites.remove(&name) {
+            self.set_toast(pick(
+                self.lang,
+                format!("已取消收藏：{name}"),
+                format!("removed favorite: {name}"),
+            ));
+        } else {
+            self.favorites.insert(name.clone());
+            self.set_toast(pick(
+                self.lang,
+                format!("已收藏：{name}"),
+                format!("favorited: {name}"),
+            ));
+        }
+        self.pin_favorites(Some(&name));
+    }
+
+    fn jump_favorite(&mut self) {
+        if self.favorites.is_empty() {
+            self.set_toast(pick(
+                self.lang,
+                "没有收藏的服务器（按 m 收藏）",
+                "no favorite servers (press m to favorite)",
+            ));
+            return;
+        }
+        self.record_jump();
         if self.tab != Tab::Servers {
-            let n = self.tab_rows.len();
+            self.tab = Tab::Servers;
+            self.row_selected = 0;
+            self.refresh_tab();
+        }
+        let mut indices = self.visible_server_indices();
+        if !indices
+            .iter()
+            .any(|&i| self.favorites.contains(&self.view.servers[i].name))
+            && !self.filter.is_empty()
+        {
+            self.filter.clear();
+            indices = self.visible_server_indices();
+        }
+        let favs: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| self.favorites.contains(&self.view.servers[i].name))
+            .collect();
+        let Some(&first) = favs.first() else {
+            self.set_toast(pick(
+                self.lang,
+                "收藏的服务器不在当前筛选结果中",
+                "favorite servers are outside the current filter",
+            ));
+            return;
+        };
+        let current = self.view.current().map(|s| s.name.clone());
+        let target = if current
+            .as_deref()
+            .is_some_and(|name| self.favorites.contains(name))
+        {
+            let pos = favs
+                .iter()
+                .position(|&i| Some(&self.view.servers[i].name) == current.as_ref())
+                .unwrap_or(0);
+            favs[(pos + 1) % favs.len()]
+        } else {
+            first
+        };
+        self.set_selected_server(target);
+        self.pane = Pane::List;
+        let name = self.view.servers[target].name.clone();
+        self.set_toast(pick(
+            self.lang,
+            format!("跳到收藏：{name}"),
+            format!("jumped to favorite: {name}"),
+        ));
+    }
+
+    fn pin_favorites(&mut self, selected: Option<&str>) {
+        if !self.favorites.is_empty() {
+            self.view
+                .servers
+                .sort_by_key(|s| !self.favorites.contains(&s.name));
+        }
+        if let Some(name) = selected
+            && let Some(pos) = self.view.servers.iter().position(|s| s.name == name)
+        {
+            self.view.selected = pos;
+        }
+        self.clamp_server_selected();
+    }
+
+    fn set_selected_server(&mut self, index: usize) {
+        if index >= self.view.servers.len() {
+            return;
+        }
+        let changed = self.view.selected != index;
+        self.view.selected = index;
+        if changed {
+            self.reload_console();
+        }
+        if self.mode == Mode::Select {
+            self.selection.insert(index);
+        }
+    }
+
+    fn clamp_server_selected(&mut self) {
+        let indices = self.visible_server_indices();
+        if indices.is_empty() {
+            self.view.selected = self
+                .view
+                .selected
+                .min(self.view.servers.len().saturating_sub(1));
+            return;
+        }
+        if !indices.contains(&self.view.selected) {
+            self.view.selected = indices[0];
+        }
+    }
+
+    fn on_move(&mut self, delta: isize, to_top: bool) {
+        // 非 Servers 页：在过滤后的可见行中移动选中
+        if self.tab != Tab::Servers {
+            let indices = self.visible_row_indices();
+            let n = indices.len();
             if n == 0 {
                 return;
             }
-            if to_top {
-                self.row_selected = 0;
+            let pos = indices
+                .iter()
+                .position(|&i| i == self.row_selected)
+                .unwrap_or(0);
+            let next = if to_top {
+                0
             } else if delta == 0 {
-                self.row_selected = n - 1;
+                n - 1
             } else if delta < 0 {
-                self.row_selected = self.row_selected.saturating_sub(u(-delta));
+                pos.saturating_sub(u(-delta))
             } else {
-                self.row_selected = (self.row_selected + u(delta)).min(n - 1);
+                (pos + u(delta)).min(n - 1)
+            };
+            let target = indices[next];
+            if target != self.row_selected {
+                self.record_jump();
+                self.row_selected = target;
             }
             return;
         }
         match self.pane {
             Pane::List => {
-                let before = self.view.selected;
-                if to_top {
-                    self.view.selected = 0;
-                } else if delta == 0 {
-                    self.view.selected = self.view.servers.len().saturating_sub(1);
-                } else if delta < 0 {
-                    for _ in 0..(-delta) {
-                        self.view.select_prev();
-                    }
-                } else {
-                    for _ in 0..delta {
-                        self.view.select_next();
-                    }
+                let indices = self.visible_server_indices();
+                let n = indices.len();
+                if n == 0 {
+                    return;
                 }
-                if self.view.selected != before {
-                    self.reload_console();
-                    if self.mode == Mode::Select {
-                        self.selection.insert(self.view.selected);
+                let pos = indices
+                    .iter()
+                    .position(|&i| i == self.view.selected)
+                    .unwrap_or(0);
+                let next = if to_top {
+                    0
+                } else if delta == 0 {
+                    n - 1
+                } else {
+                    let forward = delta > 0;
+                    let mut cur = pos;
+                    for _ in 0..delta.unsigned_abs() % n {
+                        cur = if forward {
+                            (cur + 1) % n
+                        } else {
+                            (cur + n - 1) % n
+                        };
                     }
+                    cur
+                };
+                let target = indices[next];
+                if target != self.view.selected {
+                    self.record_jump();
+                    self.set_selected_server(target);
                 }
             }
             Pane::Console => {
@@ -1225,8 +1743,10 @@ impl App {
     /// 切换页签并刷新其数据
     fn set_tab(&mut self, tab: Tab) {
         if tab != self.tab {
+            self.record_jump();
             self.tab = tab;
             self.prefix.clear();
+            self.filter.clear();
             self.row_selected = 0;
             self.refresh_tab();
             if tab == Tab::Mods {
@@ -1240,25 +1760,39 @@ impl App {
     pub(crate) fn refresh_tab(&mut self) {
         let server = self.view.current().map(|s| s.name.clone());
         self.tab_rows = self.source.tab_rows(self.tab, server.as_deref());
+        if !self.filter.is_empty() && self.filter_match_count(&self.filter) == 0 {
+            self.filter.clear();
+        }
         self.clamp_row_selected();
     }
 
-    /// 把行选中限制在有效范围内
+    /// 把行选中限制在有效范围内（过滤时也保持在可见项上）
     fn clamp_row_selected(&mut self) {
-        if self.row_selected >= self.tab_rows.len() {
-            self.row_selected = self.tab_rows.len().saturating_sub(1);
+        if self.tab == Tab::Servers || self.tab == Tab::Help {
+            if self.row_selected >= self.tab_rows.len() {
+                self.row_selected = self.tab_rows.len().saturating_sub(1);
+            }
+            return;
+        }
+        let indices = self.visible_row_indices();
+        if indices.is_empty() {
+            self.row_selected = self.row_selected.min(self.tab_rows.len().saturating_sub(1));
+            return;
+        }
+        if !indices.contains(&self.row_selected) {
+            self.row_selected = indices[0];
         }
     }
 
-    /// 重新读取工作区快照（保留按名字的选中项）
+    /// 重新读取工作区快照（保留按名字的选中项，收藏置顶）
     pub(crate) fn reload_workspace(&mut self) {
         let selected = self.view.current().map(|s| s.name.clone());
         self.view = self.source.workspace();
-        if let Some(name) = selected
-            && let Some(pos) = self.view.servers.iter().position(|s| s.name == name)
-        {
-            self.view.selected = pos;
+        self.pin_favorites(selected.as_deref());
+        if !self.filter.is_empty() && self.filter_match_count(&self.filter) == 0 {
+            self.filter.clear();
         }
+        self.clamp_server_selected();
     }
 
     /// 刷新控制台历史（切换服务器 / 接真实数据时调用）
@@ -1350,11 +1884,7 @@ impl App {
             .copied()
             .find(|k| *k == key)
             .unwrap_or("name");
-        if let Some(name) = selected
-            && let Some(pos) = self.view.servers.iter().position(|s| s.name == name)
-        {
-            self.view.selected = pos;
-        }
+        self.pin_favorites(selected.as_deref());
         true
     }
 }
