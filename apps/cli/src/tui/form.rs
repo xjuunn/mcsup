@@ -65,6 +65,8 @@ pub(crate) struct Field {
     pub(crate) value: String,
     /// 类型
     pub(crate) kind: FieldKind,
+    /// 是否允许留空 / 选择「不设置」走默认行为
+    optional: bool,
 }
 
 impl Field {
@@ -100,6 +102,7 @@ impl Field {
             label: label.into(),
             value: value.into(),
             kind: FieldKind::Text(rule),
+            optional: false,
         }
     }
 
@@ -115,6 +118,7 @@ impl Field {
             label: label.into(),
             value: value.into(),
             kind: FieldKind::Choice(options),
+            optional: false,
         }
     }
 
@@ -125,7 +129,20 @@ impl Field {
             label: label.into(),
             value: value.into(),
             kind: FieldKind::Dynamic,
+            optional: false,
         }
+    }
+
+    /// 标记为可留空（空值 = 不设置，走系统默认）
+    #[must_use]
+    pub(crate) fn optional(mut self) -> Self {
+        self.optional = true;
+        self
+    }
+
+    /// 是否可留空
+    pub(crate) fn is_optional(&self) -> bool {
+        self.optional
     }
 
     /// 该字段是否应打开选择列表（动态选项或选项过多）
@@ -146,6 +163,9 @@ impl Field {
     }
 
     fn validate(&self) -> Result<(), FieldIssue> {
+        if self.optional && self.value.trim().is_empty() {
+            return Ok(());
+        }
         match &self.kind {
             FieldKind::Text(TextRule::Any) | FieldKind::Choice(_) | FieldKind::Dynamic => Ok(()),
             FieldKind::Text(TextRule::Required) => {
@@ -840,6 +860,26 @@ mod tests {
         assert!(!f.is_editing());
         assert!(f.issue().is_none());
         assert_eq!(f.fields[0].value, "128");
+    }
+
+    #[test]
+    fn form_optional_field_allows_empty_and_submits_empty() {
+        let mut f = Form::new(
+            "t",
+            vec![Field::number("ram", "内存", "2048", 128, 1_048_576).optional()],
+        );
+        f.handle(chord(KeyCode::Enter));
+        for _ in 0..4 {
+            f.handle(chord(KeyCode::Backspace));
+        }
+        assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
+        assert!(!f.is_editing());
+        match f.handle(ctrl(KeyCode::Char('s'))) {
+            FormOutcome::Submit(pairs) => {
+                assert_eq!(pairs, vec![("ram".to_owned(), String::new())]);
+            }
+            _ => panic!("expected submit"),
+        }
     }
 
     #[test]

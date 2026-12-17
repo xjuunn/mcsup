@@ -459,12 +459,6 @@ impl DataSource for LiveSource {
                 let mut majors: Vec<i64> = runtimes.iter().map(|rt| rt.major.as_i64()).collect();
                 majors.sort_unstable_by(|a, b| b.cmp(a));
                 majors.dedup();
-                if majors.is_empty() {
-                    return Err(self.pick(
-                        "未检测到已注册的 Java 运行时",
-                        "no registered Java runtime found",
-                    ));
-                }
                 Ok(majors.into_iter().map(|major| major.to_string()).collect())
             }
             "major" => Ok((JavaMajor::MIN..=JavaMajor::RELEASED_MAX)
@@ -483,14 +477,16 @@ impl DataSource for LiveSource {
                 "java-version",
                 self.pick("Java 大版本", "Java major version"),
                 s.java_major.map_or_else(String::new, |m| m.to_string()),
-            ),
+            )
+            .optional(),
             Field::number(
                 "ram",
                 self.pick("内存上限(MiB)", "memory limit (MiB)"),
                 s.ram_mib.map_or_else(String::new, |n| n.to_string()),
                 128,
                 1_048_576,
-            ),
+            )
+            .optional(),
             Field::choice(
                 "autostart",
                 self.pick("开机自启", "autostart"),
@@ -505,12 +501,13 @@ impl DataSource for LiveSource {
         let mut changed = 0usize;
         for (key, value) in pairs {
             let value = value.trim();
-            if value.is_empty() {
-                continue;
-            }
             let key = SettingKey::parse(key).map_err(|err| err.to_string())?;
-            svc.set(name, key, value, &mut || {}, &mut |_| {})
-                .map_err(|err| err.to_string())?;
+            if value.is_empty() {
+                svc.unset(name, key).map_err(|err| err.to_string())?;
+            } else {
+                svc.set(name, key, value, &mut || {}, &mut |_| {})
+                    .map_err(|err| err.to_string())?;
+            }
             changed += 1;
         }
         Ok(self.pick(

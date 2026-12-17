@@ -321,6 +321,69 @@ fn settings_form_dynamic_field_opens_picker_and_returns() {
 }
 
 #[test]
+fn settings_optional_field_can_choose_unset() {
+    use crate::tui::form::Field;
+    use std::sync::{Arc, Mutex};
+
+    struct SettingsSource {
+        saved: Arc<Mutex<Vec<(String, String)>>>,
+    }
+    impl DataSource for SettingsSource {
+        fn workspace(&self) -> WorkspaceView {
+            WorkspaceView::sample()
+        }
+        fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+            Vec::new()
+        }
+        fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+            Vec::new()
+        }
+        fn settings_form(&self, _name: &str) -> Result<Vec<Field>, String> {
+            Ok(vec![
+                Field::dynamic("java-version", "Java 大版本", "21").optional(),
+            ])
+        }
+        fn field_choices(&self, _key: &str) -> Result<Vec<String>, String> {
+            Ok(vec!["21".to_owned(), "17".to_owned()])
+        }
+        fn apply_settings(
+            &self,
+            _name: &str,
+            pairs: &[(String, String)],
+        ) -> Result<String, String> {
+            *self.saved.lock().unwrap() = pairs.to_vec();
+            Ok("已保存".to_owned())
+        }
+    }
+
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let mut a = App::new(Box::new(SettingsSource {
+        saved: Arc::clone(&saved),
+    }));
+    a.apply(Action::Run(ActionId::ServerSet));
+    a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Picker { picker, .. }) => {
+            assert_eq!(picker.items[0], "不设置（使用默认）");
+            assert_eq!(picker.selected, 1, "默认应定位到当前值 21");
+        }
+        _ => panic!("expected picker"),
+    }
+    // 上移到「不设置」并确认
+    a.handle_chord(chord(KeyCode::Up));
+    a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => assert_eq!(form.fields[0].value, ""),
+        _ => panic!("expected form"),
+    }
+    a.handle_chord(ctrl_s());
+    assert_eq!(
+        saved.lock().unwrap().as_slice(),
+        [("java-version".to_owned(), String::new())]
+    );
+}
+
+#[test]
 fn form_field_picker_cancel_restores_form() {
     use crate::tui::form::Field;
 

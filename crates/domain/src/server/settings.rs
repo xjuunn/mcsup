@@ -132,6 +132,16 @@ impl ServerSettings {
         Ok(())
     }
 
+    /// 清除某项显式设置，恢复默认行为（系统自动选择）
+    pub fn unset(&mut self, key: SettingKey) {
+        match key {
+            SettingKey::JavaVersion => self.java_major = None,
+            SettingKey::Ram => self.ram_mib = None,
+            SettingKey::Autostart => self.autostart = false,
+            SettingKey::BackupScope => self.backup_scope = BackupScope::all(),
+        }
+    }
+
     /// 键的当前值（人类展示口径）；`None` 表示该键尚未设置
     #[must_use]
     pub fn value_of(&self, key: SettingKey) -> Option<String> {

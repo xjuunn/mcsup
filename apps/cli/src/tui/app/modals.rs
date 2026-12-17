@@ -4,6 +4,12 @@ use super::{
     App, ChoiceItem, Confirm, Form, FormPurpose, MOD_FIX_BY_LOG, Modal, Pending, Picker,
     PickerPurpose, PluginVerb, RemoveChoice, SuspendedForm, Tab, label_choices, pick,
 };
+use crate::locale::Lang;
+
+/// 可选字段在选择列表中提供的「不设置」文案
+fn unset_label(lang: Lang) -> String {
+    pick(lang, "不设置（使用默认）", "unset (use default)")
+}
 
 impl App {
     /// 打开选中服务器的设置表单
@@ -38,7 +44,9 @@ impl App {
         };
         let key = spec.key.clone();
         let label = spec.label.clone();
-        let options = match &spec.kind {
+        let current = spec.value.clone();
+        let optional = spec.is_optional();
+        let mut options = match &spec.kind {
             crate::tui::form::FieldKind::Choice(options) => options.clone(),
             crate::tui::form::FieldKind::Dynamic => match self.source.field_choices(&key) {
                 Ok(options) => options,
@@ -53,6 +61,9 @@ impl App {
                 return;
             }
         };
+        if optional {
+            options.insert(0, unset_label(self.lang));
+        }
         if options.is_empty() {
             self.modal = Some(Modal::Form { form, purpose });
             self.set_toast(pick(
@@ -67,9 +78,13 @@ impl App {
             format!("{} · {label}", form.title),
             format!("{} · {label}", form.title),
         );
+        let mut picker = Picker::new(title, options);
+        if let Some(pos) = picker.items.iter().position(|item| item == &current) {
+            picker.selected = pos;
+        }
         self.suspended_form = Some(SuspendedForm { form, purpose });
         self.modal = Some(Modal::Picker {
-            picker: Picker::new(title, options),
+            picker,
             purpose: PickerPurpose::FormField { field },
         });
     }
@@ -297,7 +312,17 @@ impl App {
             PickerPurpose::WorkspaceUse => self.on_pick_workspace(&choice),
             PickerPurpose::FormField { field } => {
                 if let Some(mut suspended) = self.suspended_form.take() {
-                    suspended.form.set_value(field, choice);
+                    let value = if suspended
+                        .form
+                        .field(field)
+                        .is_some_and(crate::tui::form::Field::is_optional)
+                        && choice == unset_label(self.lang)
+                    {
+                        String::new()
+                    } else {
+                        choice
+                    };
+                    suspended.form.set_value(field, value);
                     suspended.form.select(field);
                     self.modal = Some(Modal::Form {
                         form: suspended.form,

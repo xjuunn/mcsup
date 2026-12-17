@@ -130,6 +130,23 @@ impl ServerSettingsService {
         Ok((server.clone(), server.meta.settings))
     }
 
+    /// 清除一项显式设置，恢复默认行为（不校验、不需要 Java 运行时）
+    ///
+    /// # Errors
+    ///
+    /// 服务器不存在或注册表失败时返回 [`SettingsError`]
+    pub fn unset(&self, name: &str, key: SettingKey) -> Result<SettingChange, SettingsError> {
+        let server = self.registry.get(name)?;
+        let mut settings = server.meta.settings;
+        settings.unset(key);
+        self.registry.update_settings(name, &settings)?;
+        Ok(SettingChange {
+            key,
+            value: settings.value_of(key).unwrap_or_default(),
+            settings,
+        })
+    }
+
     /// 设置一项：解析并校验值，持久化后返回结果
     ///
     /// `java-version` 会触发 Java 首次扫描（回调与 `java list` 同一套，
@@ -528,6 +545,26 @@ mod tests {
         // 校验失败不落库：绑定保持 21
         let (_server, settings) = svc.read("alpha").expect("read");
         assert_eq!(settings.java_major, Some(JavaMajor::parse(21).expect("21")));
+    }
+
+    #[test]
+    fn unset_clears_optional_settings_to_defaults() {
+        let (svc, _tmp) = fixture(Vec::new());
+        set(&svc, SettingKey::Ram, "2G").expect("set ram");
+        set(&svc, SettingKey::Autostart, "true").expect("set autostart");
+        let change = svc.unset("alpha", SettingKey::Ram).expect("unset ram");
+        assert_eq!(change.value, "");
+        assert_eq!(change.settings.ram_mib, None);
+        let change = svc
+            .unset("alpha", SettingKey::JavaVersion)
+            .expect("unset java");
+        assert_eq!(change.settings.java_major, None);
+        let change = svc
+            .unset("alpha", SettingKey::Autostart)
+            .expect("unset autostart");
+        assert!(!change.settings.autostart);
+        let (_server, settings) = svc.read("alpha").expect("read");
+        assert_eq!(settings, ServerSettings::default());
     }
 
     #[test]

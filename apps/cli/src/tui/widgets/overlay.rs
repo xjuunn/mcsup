@@ -548,6 +548,8 @@ pub(crate) fn form_modal(
                 crate::tui::form::FieldKind::Choice(_) => format!("◀ {} ▶", field.value),
                 crate::tui::form::FieldKind::Dynamic => field.value.clone(),
             }
+        } else if field.value.is_empty() && field.is_optional() {
+            pick(lang, "（默认）", "(default)")
         } else {
             field.value.clone()
         };
