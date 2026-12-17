@@ -523,6 +523,8 @@ fn backup_page_renders_master_detail_and_click_targets() {
     );
     assert!(compact.contains("UTC"), "创建时间应标明 UTC:\n{text}");
     assert!(compact.contains("失败"), "失败快照应显示状态:\n{text}");
+    assert!(compact.contains("增量"), "快照应显示增量类型:\n{text}");
+    assert!(compact.contains("全量"), "快照应显示全量类型:\n{text}");
 
     // 窄屏：默认只显示服务器栏，回车进入快照栏
     let narrow = render_app(100, 30, &app).join("\n");

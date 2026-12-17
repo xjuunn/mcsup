@@ -604,6 +604,8 @@ pub struct BackupRow<'a> {
     pub label: Option<&'a str>,
     /// 父快照 id（增量基线）；首份为 `null`
     pub parent: Option<&'a str>,
+    /// 备份类型：`full` / `incremental`
+    pub kind: &'a str,
     /// 状态：`in_progress` / `complete` / `failed`
     pub status: &'a str,
     /// 备份范围（顶层项）；空数组 = 整个服务器目录
@@ -764,6 +766,7 @@ mod tests {
             server: "alpha",
             label: Some("before-upgrade"),
             parent: None,
+            kind: "incremental",
             status: "complete",
             scope: vec!["world".to_owned()],
             files: 3,
@@ -790,6 +793,7 @@ mod tests {
             "\"id\":\"20260101t000000-abcdef\"",
             "\"label\":\"before-upgrade\"",
             "\"parent\":null",
+            "\"kind\":\"incremental\"",
             "\"status\":\"complete\"",
             "\"scope\":[\"world\"]",
             "\"server_online\":true",

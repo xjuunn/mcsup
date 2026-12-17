@@ -13,8 +13,8 @@ use crate::progress::TaskSpinner;
 use crate::prompts;
 use anyhow::{Context, Result};
 use mcsup::domain::backup::{
-    BackupScope, ContentHash, Page, RestoreTarget, RetentionInput, SnapshotId, SnapshotSummary,
-    parse_age,
+    BackupKind, BackupScope, ContentHash, Page, RestoreTarget, RetentionInput, SnapshotId,
+    SnapshotSummary, parse_age,
 };
 use mcsup::domain::server::meta::ServerName;
 use mcsup::domain::server::settings::parse_backup_scope;
@@ -31,21 +31,39 @@ fn backup_service() -> Result<BackupService> {
     Ok(mcsup.backup.clone())
 }
 
-/// `backup create`：默认全量；`--scope` 覆盖服务属性范围
+/// `backup create`：类型缺省按历史自动选择；`--scope` 覆盖服务属性范围
 ///
 /// # Errors
 ///
-/// 服务器不存在、范围为空、CAS / 扫描 / 记录写入失败时返回错误
+/// 服务器不存在、类型冲突、范围为空、CAS / 扫描 / 记录写入失败时返回错误
 pub(crate) async fn create(
     name: &str,
     label: Option<&str>,
     scope: Option<&str>,
+    kind: Option<&str>,
     no_reuse: bool,
     printer: Printer,
 ) -> Result<()> {
     let service = backup_service()?;
     let scope = match scope {
         Some(raw) => Some(parse_scope(printer.lang(), raw)?),
+        None => None,
+    };
+    let kind = match kind {
+        Some(raw) => Some(parse_kind(printer.lang(), raw)?),
+        None if printer.is_interactive() => {
+            let spinner = TaskSpinner::new(
+                crate::i18n::pick(
+                    printer.lang(),
+                    "正在读取备份历史…",
+                    "reading backup history…",
+                ),
+                printer.is_human(),
+            );
+            let suggested = service.suggest_create_kind(name);
+            spinner.finish();
+            Some(prompt_kind(printer.lang(), suggested?)?)
+        }
         None => None,
     };
     // 标签缺省且交互时询问（允许留空 = 无标签）
@@ -71,6 +89,7 @@ pub(crate) async fn create(
     let options = CreateOptions {
         label,
         scope,
+        kind,
         no_reuse,
         flush_wait_ms: None,
     };
@@ -92,18 +111,19 @@ pub(crate) async fn create(
     let outcome = result?;
 
     let row = row_of(&outcome.snapshot);
+    let kind_label = backup_kind_label(outcome.snapshot.kind, printer.lang());
     printer.print_outcome(
         &crate::i18n::pick(
             printer.lang(),
             format!(
-                "已创建备份 {}（{} 个文件，新增 {}，复用 {}）",
+                "已创建{kind_label}备份 {}（{} 个文件，新增 {}，复用 {}）",
                 outcome.snapshot.id.as_str(),
                 outcome.snapshot.files,
                 outcome.snapshot.added,
                 outcome.snapshot.reused
             ),
             format!(
-                "created backup {} ({} files, {} added, {} reused)",
+                "created {kind_label} backup {} ({} files, {} added, {} reused)",
                 outcome.snapshot.id.as_str(),
                 outcome.snapshot.files,
                 outcome.snapshot.added,
@@ -168,6 +188,7 @@ pub(crate) fn list(name: &str, page: usize, page_size: usize, printer: Printer) 
         table.set_header([
             "ID",
             crate::i18n::text(printer.lang(), "时间", "time"),
+            crate::i18n::text(printer.lang(), "类型", "kind"),
             crate::i18n::text(printer.lang(), "状态", "status"),
             crate::i18n::text(printer.lang(), "文件", "files"),
             crate::i18n::text(printer.lang(), "大小", "size"),
@@ -177,6 +198,7 @@ pub(crate) fn list(name: &str, page: usize, page_size: usize, printer: Printer) 
             table.add_row([
                 snapshot.id.as_str(),
                 &utc_display(snapshot.created_at),
+                backup_kind_label(snapshot.kind, printer.lang()),
                 snapshot.status.as_str(),
                 &snapshot.files.to_string(),
                 &output::human_bytes(snapshot.total_bytes),
@@ -559,6 +581,7 @@ fn row_of(snapshot: &SnapshotSummary) -> BackupRow<'_> {
         server: snapshot.server.as_str(),
         label: snapshot.label.as_deref(),
         parent: snapshot.parent.as_ref().map(SnapshotId::as_str),
+        kind: snapshot.kind.as_str(),
         status: snapshot.status.as_str(),
         scope: snapshot.scope.entries().to_vec(),
         files: snapshot.files,
@@ -568,6 +591,66 @@ fn row_of(snapshot: &SnapshotSummary) -> BackupRow<'_> {
         added_bytes: snapshot.added_bytes,
         server_online: snapshot.server_online,
         created_at: snapshot.created_at,
+    }
+}
+
+/// 备份类型的稳定中文 / 英文展示
+fn backup_kind_label(kind: BackupKind, lang: crate::locale::Lang) -> &'static str {
+    match kind {
+        BackupKind::Full => crate::i18n::text(lang, "全量", "full"),
+        BackupKind::Incremental => crate::i18n::text(lang, "增量", "incremental"),
+        _ => crate::i18n::text(lang, "未知", "unknown"),
+    }
+}
+
+/// `--kind` 解析：只接受 full / incremental
+fn parse_kind(lang: crate::locale::Lang, raw: &str) -> Result<BackupKind> {
+    BackupKind::parse(raw).map_err(|_| {
+        AppDiagnostic::usage(
+            crate::i18n::pick(
+                lang,
+                format!("备份类型非法：{raw}"),
+                format!("invalid backup kind: {raw}"),
+            ),
+            Some(crate::i18n::pick(
+                lang,
+                "可用类型：full（全量）、incremental（增量）",
+                "valid kinds: full, incremental",
+            )),
+        )
+        .into()
+    })
+}
+
+/// 交互式选择备份类型，默认项由是否存在可恢复备份决定
+fn prompt_kind(lang: crate::locale::Lang, default: BackupKind) -> Result<BackupKind> {
+    let choices = vec![
+        crate::i18n::pick(lang, "全量（完整备份）", "full (complete backup)"),
+        crate::i18n::pick(
+            lang,
+            "增量（复用父快照未改动文件）",
+            "incremental (reuse unchanged files from parent)",
+        ),
+    ];
+    let default_choice = match default {
+        BackupKind::Incremental => choices[1].as_str(),
+        _ => choices[0].as_str(),
+    };
+    let picked = prompts::select_choice(
+        lang,
+        &crate::i18n::pick(lang, "备份类型", "backup kind"),
+        &choices,
+        Some(default_choice),
+        &crate::i18n::pick(
+            lang,
+            "增量需要一份完整备份作为基线",
+            "incremental requires a complete backup as its base",
+        ),
+    )?;
+    if picked == choices[1] {
+        Ok(BackupKind::Incremental)
+    } else {
+        Ok(BackupKind::Full)
     }
 }
 

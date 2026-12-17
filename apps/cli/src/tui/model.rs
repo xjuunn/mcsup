@@ -229,13 +229,17 @@ pub(crate) struct ChoiceItem {
 /// 样例备份快照（测试与无后端演示用）
 #[cfg(test)]
 pub(crate) fn sample_backups(server: &str) -> Vec<mcsup::domain::backup::SnapshotSummary> {
-    use mcsup::domain::backup::{BackupScope, SnapshotId, SnapshotStatus, SnapshotSummary};
+    use mcsup::domain::backup::{
+        BackupKind, BackupScope, SnapshotId, SnapshotStatus, SnapshotSummary,
+    };
 
     let rows = [
         (
             "20260102t093000-a1b2c3",
             Some("升级前"),
             SnapshotStatus::Complete,
+            BackupKind::Incremental,
+            Some("20260101t220000-d4e5f6"),
             128,
             3,
             124,
@@ -249,6 +253,8 @@ pub(crate) fn sample_backups(server: &str) -> Vec<mcsup::domain::backup::Snapsho
             "20260101t220000-d4e5f6",
             None,
             SnapshotStatus::Complete,
+            BackupKind::Full,
+            None,
             120,
             0,
             120,
@@ -262,6 +268,8 @@ pub(crate) fn sample_backups(server: &str) -> Vec<mcsup::domain::backup::Snapsho
             "20251231t180000-778899",
             Some("失败"),
             SnapshotStatus::Failed,
+            BackupKind::Full,
+            None,
             14,
             0,
             14,
@@ -278,6 +286,8 @@ pub(crate) fn sample_backups(server: &str) -> Vec<mcsup::domain::backup::Snapsho
                 id,
                 label,
                 status,
+                kind,
+                parent,
                 files,
                 deleted,
                 added,
@@ -291,7 +301,8 @@ pub(crate) fn sample_backups(server: &str) -> Vec<mcsup::domain::backup::Snapsho
                 workspace_id: "main".to_owned(),
                 server: server.to_owned(),
                 label: label.map(str::to_owned),
-                parent: None,
+                parent: parent.map(|raw| SnapshotId::parse(raw).expect("sample parent id")),
+                kind,
                 scope: BackupScope::all(),
                 status,
                 files,
@@ -305,6 +316,19 @@ pub(crate) fn sample_backups(server: &str) -> Vec<mcsup::domain::backup::Snapsho
             },
         )
         .collect()
+}
+
+/// 备份类型展示文案
+pub(crate) fn backup_kind_label(
+    kind: mcsup::domain::backup::BackupKind,
+    lang: crate::locale::Lang,
+) -> &'static str {
+    use mcsup::domain::backup::BackupKind;
+    match kind {
+        BackupKind::Full => crate::i18n::text(lang, "全量", "full"),
+        BackupKind::Incremental => crate::i18n::text(lang, "增量", "incremental"),
+        _ => crate::i18n::text(lang, "未知", "unknown"),
+    }
 }
 
 /// 快照状态展示文案

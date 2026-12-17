@@ -106,6 +106,7 @@ CLI 又为远端提前分流、根本不装配 `InstallSession`。本阶段把�
   进度帧按 ≥128 KiB / ≥100 ms 节流，阶段与输出不节流。
 - 协议版本升到 2：新增帧对旧客户端是破坏性变更，必须一起升版。
 - 协议版本升到 3：备份帧载荷由完整快照清单改为摘要，字段集合变化。
+- 协议版本升到 4：备份创建请求与快照摘要新增 `kind` 字段，旧对端无法表达备份类型。
 
 #### 服务（`service`）
 
@@ -343,9 +344,9 @@ Java 用 `JavaService::install/uninstall`。失败由各错误自己的 `categor
   `SnapshotVerified{snapshot, objects, bytes, broken}` / `Pruned{removed,
   objects_reclaimed, bytes_reclaimed, dry_run}`。
 - `wire::WireSnapshotSummary`：`SnapshotId` / `BackupScope` /
-  `SnapshotStatus` 文本互转，往返一致性由测试锁定；`files` / `deleted` 是
-  清单规模而不是清单本身。协议版本随之升到 3（载荷字段集合变化，旧对端
-  解不出新帧）。
+  `SnapshotStatus` / `BackupKind` 文本互转，往返一致性由测试锁定；`files` /
+  `deleted` 是清单规模而不是清单本身。协议版本随之升到 3（载荷字段集合变化，
+  旧对端解不出新帧），备份类型字段加入后升到 4。
 - 备份恢复写路径的领域判定（可恢复性、运行中禁恢复、目标冲突、范围空）
   仍收敛在 `service` / `domain`，agent 分发与客户端都只搬参数。
 
@@ -482,7 +483,7 @@ roundtrip 全量权限覆盖补 `BackupList` 样例（`Permission::Backup` 豁�
 新模块 `protocol::remote`（与本地 IPC 的 `protocol` 平级，互不共用版本号）：
 
 - 独立 `REMOTE_PROTOCOL_VERSION = 1`（阶段 14 新增中间帧后升到 2；备份帧
-  载荷改摘要后升到 3）。不复用
+  载荷改摘要后升到 3；备份类型字段落地后升到 4）。不复用
   `PROTOCOL_VERSION`：远端两端
   可以分别升级，把版本绑在一起会让「本地 CLI 与 supervisor 的 IPC 协议」
   和「跨机器协议」互相拖住。

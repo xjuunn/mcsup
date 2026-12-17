@@ -371,6 +371,8 @@ fn create_backs_up_everything_by_default() {
     assert_eq!(outcome.snapshot.files, 4);
     assert_eq!(outcome.snapshot.added, 4);
     assert_eq!(outcome.snapshot.status, SnapshotStatus::Complete);
+    assert_eq!(outcome.snapshot.kind, BackupKind::Full);
+    assert!(outcome.snapshot.parent.is_none());
     assert_eq!(outcome.snapshot.server, "alpha");
     assert!(!outcome.snapshot.server_online);
     assert!(!outcome.snapshot.id.as_str().is_empty());
@@ -450,11 +452,117 @@ fn second_backup_reuses_unchanged_files() {
     let second = fx.create();
 
     assert_eq!(second.snapshot.parent.as_ref(), Some(&first.snapshot.id));
+    assert_eq!(second.snapshot.kind, BackupKind::Incremental);
     assert_eq!(second.snapshot.added, 0);
     assert_eq!(second.snapshot.added_bytes, 0);
     // world/level.dat + mods/big.jar + mcsup.json 全部复用
     assert_eq!(second.snapshot.reused, 3);
     assert!(second.snapshot.is_redundant());
+}
+
+#[test]
+fn backup_kind_can_be_explicit_and_validates_prerequisites() {
+    let fx = Fixture::new(FakeSupervisor::stopped());
+    fx.write("world/level.dat", b"level");
+
+    // 无基线时显式增量必须报错，且不留占位快照
+    let err = fx
+        .service
+        .create(
+            "alpha",
+            &CreateOptions {
+                kind: Some(BackupKind::Incremental),
+                ..CreateOptions::default()
+            },
+            &CancellationToken::new(),
+        )
+        .expect_err("incremental needs a parent");
+    assert!(
+        matches!(err, BackupError::IncrementalWithoutParent),
+        "{err}"
+    );
+    assert_eq!(
+        fx.service
+            .list("alpha", Page::new(1, 10))
+            .expect("list")
+            .total,
+        0
+    );
+    assert_eq!(
+        fx.service.suggest_create_kind("alpha").expect("suggest"),
+        BackupKind::Full
+    );
+
+    // 显式增量与 no_reuse 冲突，即使已有基线
+    let first = fx.create();
+    let err = fx
+        .service
+        .create(
+            "alpha",
+            &CreateOptions {
+                kind: Some(BackupKind::Incremental),
+                no_reuse: true,
+                ..CreateOptions::default()
+            },
+            &CancellationToken::new(),
+        )
+        .expect_err("conflict");
+    assert!(matches!(err, BackupError::ConflictingBackupKind), "{err}");
+    assert_eq!(
+        fx.service.suggest_create_kind("alpha").expect("suggest"),
+        BackupKind::Incremental
+    );
+
+    // 有历史时显式全量：不挂父快照、不复用
+    let full = fx
+        .service
+        .create(
+            "alpha",
+            &CreateOptions {
+                kind: Some(BackupKind::Full),
+                ..CreateOptions::default()
+            },
+            &CancellationToken::new(),
+        )
+        .expect("explicit full");
+    assert_eq!(full.snapshot.kind, BackupKind::Full);
+    assert!(full.snapshot.parent.is_none());
+    assert_eq!(full.snapshot.reused, 0);
+
+    // 显式增量：挂最新完整快照为父
+    let incremental = fx
+        .service
+        .create(
+            "alpha",
+            &CreateOptions {
+                kind: Some(BackupKind::Incremental),
+                ..CreateOptions::default()
+            },
+            &CancellationToken::new(),
+        )
+        .expect("explicit incremental");
+    assert_eq!(incremental.snapshot.kind, BackupKind::Incremental);
+    let parent = incremental.snapshot.parent.as_ref().expect("parent");
+    assert!(
+        parent == &full.snapshot.id || parent == &first.snapshot.id,
+        "parent should be one of the complete snapshots: {parent}"
+    );
+    assert_ne!(incremental.snapshot.id, first.snapshot.id);
+
+    // 旧开关 no_reuse 仍等价于强制全量
+    let forced = fx
+        .service
+        .create(
+            "alpha",
+            &CreateOptions {
+                no_reuse: true,
+                ..CreateOptions::default()
+            },
+            &CancellationToken::new(),
+        )
+        .expect("no_reuse");
+    assert_eq!(forced.snapshot.kind, BackupKind::Full);
+    assert!(forced.snapshot.parent.is_none());
 }
 
 #[test]

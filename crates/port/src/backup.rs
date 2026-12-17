@@ -1,6 +1,7 @@
 use crate::CancellationToken;
 use domain::backup::{
-    BackupScope, ContentHash, RelPath, RetentionPolicy, Snapshot, SnapshotId, SnapshotSummary,
+    BackupKind, BackupScope, ContentHash, RelPath, RetentionPolicy, Snapshot, SnapshotId,
+    SnapshotSummary,
 };
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -489,6 +490,8 @@ pub struct RemoteBackupCreate {
     pub label: Option<String>,
     /// 备份范围；`None` = 用对端服务器属性里的范围
     pub scope: Option<BackupScope>,
+    /// 备份类型；`None` = 由对端自动选择
+    pub kind: Option<BackupKind>,
     /// 禁用增量复用（强制全量）
     pub no_reuse: bool,
     /// 等待 `save-all` 落盘的毫秒数

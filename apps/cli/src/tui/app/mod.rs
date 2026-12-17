@@ -2183,6 +2183,7 @@ impl App {
                 .label
                 .as_deref()
                 .is_some_and(|label| Self::matches_filter(query, label))
+            || Self::matches_filter(query, super::model::backup_kind_label(snap.kind, self.lang))
             || Self::matches_filter(
                 query,
                 super::model::backup_status_label(snap.status, self.lang),

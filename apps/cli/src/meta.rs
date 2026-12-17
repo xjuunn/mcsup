@@ -627,8 +627,8 @@ pub(crate) fn server_backup() -> &'static str {
 #[must_use]
 pub(crate) fn backup_create() -> &'static str {
     t(
-        "创建备份（默认全量，有历史时增量复用未改动文件）",
-        "create a backup (full by default; reuses unchanged files from history)",
+        "创建备份（无备份时默认全量，有备份时默认增量；可显式指定类型）",
+        "create a backup (defaults to full with no backups, incremental otherwise; kind can be explicit)",
     )
 }
 
@@ -702,10 +702,18 @@ pub(crate) fn backup_scope_arg() -> &'static str {
 }
 
 #[must_use]
+pub(crate) fn backup_kind_arg() -> &'static str {
+    t(
+        "备份类型：full（全量）或 incremental（增量）；缺省按是否存在可恢复备份自动选择",
+        "backup kind: full or incremental; omitted selects automatically from restorable backups",
+    )
+}
+
+#[must_use]
 pub(crate) fn backup_no_reuse_arg() -> &'static str {
     t(
-        "禁用增量复用，强制重读全部文件（怀疑元数据不可靠时）",
-        "disable incremental reuse and re-read every file",
+        "禁用增量复用，强制全量（等价于 --kind full，不可与 --kind incremental 同用）",
+        "disable incremental reuse and force a full backup (like --kind full; conflicts with --kind incremental)",
     )
 }
 

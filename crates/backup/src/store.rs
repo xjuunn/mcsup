@@ -6,7 +6,9 @@
 //! [`SnapshotStatus::Failed`]：进程在写入途中崩溃后，索引里留下的是可识别
 //! 的失败记录，而不是一个看不见的幽灵快照。
 
-use domain::backup::{BackupScope, ContentHash, RelPath, Snapshot, SnapshotId, SnapshotStatus};
+use domain::backup::{
+    BackupKind, BackupScope, ContentHash, RelPath, Snapshot, SnapshotId, SnapshotStatus,
+};
 use port::{SnapshotRepository, SnapshotStoreError};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -38,6 +40,9 @@ struct SnapshotRecord {
     label: Option<String>,
     #[serde(default)]
     parent: Option<String>,
+    /// 备份类型；旧记录缺失时按 parent 推断
+    #[serde(default)]
+    kind: Option<String>,
     #[serde(default)]
     scope: Vec<String>,
     status: String,
@@ -83,6 +88,10 @@ impl TryFrom<SnapshotRecord> for Snapshot {
             Some(raw) => Some(SnapshotId::parse(&raw).map_err(|err| corrupt(&record.id, err))?),
             None => None,
         };
+        let kind = match record.kind {
+            Some(raw) => BackupKind::parse(&raw).map_err(|err| corrupt(&record.id, err))?,
+            None => BackupKind::default_for(parent.is_some()),
+        };
         let status =
             SnapshotStatus::parse(&record.status).map_err(|err| corrupt(&record.id, err))?;
         let scope = BackupScope::from_entries(record.scope.clone())
@@ -113,6 +122,7 @@ impl TryFrom<SnapshotRecord> for Snapshot {
             server: record.server,
             label: record.label,
             parent,
+            kind,
             scope,
             status,
             content,
@@ -135,6 +145,7 @@ impl From<&Snapshot> for SnapshotRecord {
             server: snapshot.server.clone(),
             label: snapshot.label.clone(),
             parent: snapshot.parent.as_ref().map(|id| id.as_str().to_owned()),
+            kind: Some(snapshot.kind.as_str().to_owned()),
             scope: snapshot.scope.entries().to_vec(),
             status: snapshot.status.as_str().to_owned(),
             deleted: snapshot
@@ -316,6 +327,7 @@ fn placeholder(id: &SnapshotId) -> Snapshot {
         server: String::new(),
         label: None,
         parent: None,
+        kind: BackupKind::Full,
         scope: BackupScope::all(),
         status: SnapshotStatus::Failed,
         content: domain::backup::SnapshotContent::default(),
@@ -451,6 +463,7 @@ mod tests {
             server: server.to_owned(),
             label: Some("manual".to_owned()),
             parent: None,
+            kind: BackupKind::Full,
             scope: BackupScope::from_entries(["world"]).expect("scope"),
             status: SnapshotStatus::Complete,
             content: SnapshotContent::new(
@@ -477,6 +490,45 @@ mod tests {
         assert_eq!(loaded, snapshot);
         // 完成后不应残留 partial 标记
         assert!(!index.dir_of(&snapshot.id).join(PARTIAL_FILE).exists());
+    }
+
+    #[test]
+    fn old_record_without_kind_infers_from_parent() {
+        let (_dir, index) = index();
+        let snapshot = sample("20260101t000000-a", "alpha", 100);
+        let dir = index.dir_of(&snapshot.id);
+        fs::create_dir_all(&dir).expect("mkdir");
+        let mut record = SnapshotRecord::from(&snapshot);
+        record.kind = None;
+        fs::write(
+            dir.join(SNAPSHOT_FILE),
+            serde_json::to_vec(&record).expect("serialize"),
+        )
+        .expect("write");
+        assert_eq!(index.get(&snapshot.id).expect("get").kind, BackupKind::Full);
+
+        record.parent = Some("20251231t000000-z".to_owned());
+        fs::write(
+            dir.join(SNAPSHOT_FILE),
+            serde_json::to_vec(&record).expect("serialize"),
+        )
+        .expect("write");
+        assert_eq!(
+            index.get(&snapshot.id).expect("get").kind,
+            BackupKind::Incremental
+        );
+    }
+
+    #[test]
+    fn incremental_kind_round_trips() {
+        let (_dir, index) = index();
+        let mut snapshot = sample("20260102t000000-b", "alpha", 200);
+        snapshot.kind = BackupKind::Incremental;
+        snapshot.parent = Some(SnapshotId::parse("20260101t000000-a").expect("id"));
+        index.complete(&snapshot).expect("complete");
+        let loaded = index.get(&snapshot.id).expect("get");
+        assert_eq!(loaded.kind, BackupKind::Incremental);
+        assert_eq!(loaded.parent, snapshot.parent);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use super::model::{ChoiceItem, ConsoleLine, RowItem, WorkspaceView};
 use super::tab::Tab;
 use crate::i18n::pick;
 use crate::locale::Lang;
-use mcsup::domain::backup::{RestoreTarget, RetentionInput, SnapshotSummary};
+use mcsup::domain::backup::{BackupKind, RestoreTarget, RetentionInput, SnapshotSummary};
 use mcsup::service::PruneOutcome;
 
 /// 启动结果：区分「需要同意 EULA」以便界面弹窗确认
@@ -296,6 +296,17 @@ pub(crate) trait DataSource {
     fn backup_snapshots(&self, _server: &str) -> Result<Vec<SnapshotSummary>, String> {
         Ok(Vec::new())
     }
+    /// 创建备份时的默认类型：存在可恢复快照则增量，否则全量
+    fn backup_default_kind(&self, server: &str) -> BackupKind {
+        match self.backup_snapshots(server) {
+            Ok(snapshots) => BackupKind::default_for(
+                snapshots
+                    .iter()
+                    .any(|snapshot| snapshot.status.is_restorable()),
+            ),
+            Err(_) => BackupKind::Full,
+        }
+    }
     /// 异步读取快照列表（结果经 [`Msg::Backups`] 回填）
     ///
     /// 返回 `false` 表示不支持异步，调用方回退到同步的
@@ -306,7 +317,7 @@ pub(crate) trait DataSource {
         false
     }
     /// 创建备份（异步：后台执行，结果经消息回填）
-    fn backup_create(&self, _server: &str, _label: Option<&str>) {}
+    fn backup_create(&self, _server: &str, _label: Option<&str>, _kind: BackupKind) {}
     /// 修改快照备注（`None` = 清除）；异步实现立即返回提示
     fn backup_update_label(
         &self,

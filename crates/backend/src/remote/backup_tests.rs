@@ -34,6 +34,7 @@ fn create_then_list_roundtrips() {
             &RemoteBackupCreate {
                 label: Some("before-upgrade".to_owned()),
                 scope: None,
+                kind: None,
                 no_reuse: false,
                 flush_wait_ms: Some(2000),
             },
@@ -46,12 +47,34 @@ fn create_then_list_roundtrips() {
         created.snapshot.status,
         domain::backup::SnapshotStatus::Complete
     );
+    assert_eq!(created.snapshot.kind, domain::backup::BackupKind::Full);
     assert_eq!(created.snapshot.files, 1);
 
     let page = remote.list(id, Page::new(1, 20)).expect("list");
     assert_eq!(page.total, 1);
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].id, created.snapshot.id);
+}
+
+#[test]
+fn create_forwards_requested_kind() {
+    let harness = PairingHarness::spawn();
+    let remote = executor(&harness);
+    let id = &server_id();
+
+    let created = remote
+        .create(
+            id,
+            &RemoteBackupCreate {
+                kind: Some(domain::backup::BackupKind::Incremental),
+                ..RemoteBackupCreate::default()
+            },
+        )
+        .expect("create");
+    assert_eq!(
+        created.snapshot.kind,
+        domain::backup::BackupKind::Incremental
+    );
 }
 
 #[test]

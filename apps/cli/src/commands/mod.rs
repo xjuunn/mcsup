@@ -392,11 +392,20 @@ async fn backup(action: BackupAction, printer: Printer) -> Result<()> {
             name,
             label,
             scope,
+            kind,
             no_reuse,
         } => {
             let name =
                 server_ops::require_server_name(name.as_deref(), "server backup create", printer)?;
-            backup::create(&name, label.as_deref(), scope.as_deref(), no_reuse, printer).await
+            backup::create(
+                &name,
+                label.as_deref(),
+                scope.as_deref(),
+                kind.as_deref(),
+                no_reuse,
+                printer,
+            )
+            .await
         }
         BackupAction::List {
             name,

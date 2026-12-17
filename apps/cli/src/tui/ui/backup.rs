@@ -13,7 +13,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use crate::i18n::pick;
 use crate::tui::app::{App, BackupPane};
 use crate::tui::hit::{ClickTarget, row_rect};
-use crate::tui::model::backup_status_label;
+use crate::tui::model::{backup_kind_label, backup_status_label};
 use crate::tui::render::RenderCtx;
 use crate::tui::theme::Theme;
 use crate::tui::widgets::{self, truncate};
@@ -220,11 +220,13 @@ fn render_snapshots(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Rend
             Style::default().fg(theme.fg)
         };
         let label = snap.label.as_deref().unwrap_or("—");
+        let kind = backup_kind_label(snap.kind, lang);
         let status = backup_status_label(snap.status, lang);
         let raw = format!(
-            "{marker}{} {}  {}  {} · {} · {} {}",
+            "{marker}{} {}  {}  {}  {} · {} · {} {}",
             status_dot(snap.status),
             time_label(snap.created_at),
+            kind,
             label,
             crate::output::human_bytes(snap.total_bytes),
             snap.files,
@@ -284,6 +286,10 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderC
         (
             pick(lang, "备注", "label"),
             snap.label.clone().unwrap_or_else(|| "—".to_owned()),
+        ),
+        (
+            pick(lang, "类型", "kind"),
+            backup_kind_label(snap.kind, lang).to_owned(),
         ),
         (
             pick(lang, "状态", "status"),

@@ -157,6 +157,7 @@ fn backup_roundtrip_through_cli() {
     assert_eq!(first["snapshot"]["server"], "alpha");
     assert_eq!(first["snapshot"]["label"], "first");
     assert_eq!(first["snapshot"]["parent"], serde_json::Value::Null);
+    assert_eq!(first["snapshot"]["kind"], "full");
     // world/level.dat + server.properties + mcsup.json
     assert_eq!(first["snapshot"]["files"], 3, "{first}");
     assert_eq!(first["snapshot"]["reused"], 0, "{first}");
@@ -177,6 +178,7 @@ fn backup_roundtrip_through_cli() {
         second["snapshot"]["parent"], id1,
         "第二份的父快照应是第一份"
     );
+    assert_eq!(second["snapshot"]["kind"], "incremental");
     assert_eq!(
         second["snapshot"]["added"], 1,
         "只新增改动的 level.dat: {second}"
@@ -194,7 +196,9 @@ fn backup_roundtrip_through_cli() {
     let items = page["items"].as_array().expect("items");
     assert_eq!(items.len(), 2);
     assert_eq!(items[0]["id"].as_str(), Some(id2.as_str()), "最新在前");
+    assert_eq!(items[0]["kind"], "incremental");
     assert_eq!(items[1]["id"].as_str(), Some(id1.as_str()));
+    assert_eq!(items[1]["kind"], "full");
 
     // ---- verify：完好 ----
     let verify = backup(&home, &["verify", "alpha", &id1, "--output", "json"]);
@@ -362,6 +366,105 @@ fn backup_verify_without_id_exits_2() {
     assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
     assert!(out.stdout.is_empty(), "用法错误不得输出数据");
     assert!(stderr(&out).contains("快照 id"), "{}", stderr(&out));
+}
+
+/// 显式类型：无基线增量报用法错误；全量可覆盖默认增量；冲突开关报用法错误
+#[test]
+fn backup_create_kind_flags() {
+    let home = temp_home();
+    let ws = init_workspace(&home, "ws1");
+    let srv = register_server(&home, &ws, "alpha");
+    seed(&srv);
+
+    let no_base = backup(
+        &home,
+        &[
+            "create",
+            "alpha",
+            "--kind",
+            "incremental",
+            "--output",
+            "json",
+            "--lang",
+            "zh",
+        ],
+    );
+    assert_eq!(
+        no_base.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr(&no_base)
+    );
+    assert!(
+        stderr(&no_base).contains("基线") || stderr(&no_base).contains("完整备份"),
+        "{}",
+        stderr(&no_base)
+    );
+
+    let first = backup(
+        &home,
+        &["create", "alpha", "--kind", "full", "--output", "json"],
+    );
+    ok(&first, "explicit full");
+    let first = stdout_json(&first);
+    assert_eq!(first["snapshot"]["kind"], "full");
+    assert_eq!(first["snapshot"]["parent"], serde_json::Value::Null);
+
+    let second = backup(&home, &["create", "alpha", "--output", "json"]);
+    ok(&second, "default incremental");
+    let second = stdout_json(&second);
+    assert_eq!(second["snapshot"]["kind"], "incremental");
+    let first_id = first["snapshot"]["id"].as_str().expect("first id");
+    assert_eq!(second["snapshot"]["parent"], first_id);
+
+    let forced_full = backup(
+        &home,
+        &["create", "alpha", "--kind", "full", "--output", "json"],
+    );
+    ok(&forced_full, "force full after history");
+    let forced_full = stdout_json(&forced_full);
+    assert_eq!(forced_full["snapshot"]["kind"], "full");
+    assert_eq!(forced_full["snapshot"]["parent"], serde_json::Value::Null);
+
+    let conflict = backup(
+        &home,
+        &[
+            "create",
+            "alpha",
+            "--kind",
+            "incremental",
+            "--no-reuse",
+            "--output",
+            "json",
+            "--lang",
+            "zh",
+        ],
+    );
+    assert_eq!(
+        conflict.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr(&conflict)
+    );
+    assert!(stderr(&conflict).contains("冲突"), "{}", stderr(&conflict));
+
+    let invalid = backup(
+        &home,
+        &[
+            "create", "alpha", "--kind", "delta", "--output", "json", "--lang", "zh",
+        ],
+    );
+    assert_eq!(
+        invalid.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr(&invalid)
+    );
+    assert!(
+        stderr(&invalid).contains("备份类型"),
+        "{}",
+        stderr(&invalid)
+    );
 }
 
 /// 服务器不存在 → 未找到 3

@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use domain::backup::{
-    BackupScope, ContentHash, Page, RelPath, RestoreTarget, RetentionInput, Snapshot, SnapshotId,
-    SnapshotStatus, SnapshotSummary, ensure_restore_stopped,
+    BackupKind, BackupScope, ContentHash, Page, RelPath, RestoreTarget, RetentionInput, Snapshot,
+    SnapshotId, SnapshotStatus, SnapshotSummary, ensure_restore_stopped,
 };
 use port::{
     Backend, ContentStore, ScanError, ScanRules, SnapshotRepository, SnapshotStoreError,
@@ -121,6 +121,12 @@ pub enum BackupError {
     /// 保留策略非法（`--keep` 与 `--older-than` 同时给出）
     #[error("keep and older-than are mutually exclusive")]
     ConflictingRetention,
+    /// 显式要求增量，但不存在可作为基线的完整快照
+    #[error("incremental backup requires a complete parent snapshot")]
+    IncrementalWithoutParent,
+    /// 显式要求增量，同时禁用增量复用（`no_reuse`）
+    #[error("incremental backup conflicts with no_reuse")]
+    ConflictingBackupKind,
     /// 恢复被用户取消（暂存区已清理，原目录不变）
     #[error("restore was cancelled")]
     RestoreCancelled,
@@ -153,9 +159,11 @@ impl BackupError {
             Self::NotRestorable { .. }
             | Self::RestoreWhileRunning { .. }
             | Self::TargetExists(_) => port::ErrorCategory::Conflict,
-            Self::EmptyScope | Self::InvalidLabel { .. } | Self::ConflictingRetention => {
-                port::ErrorCategory::Usage
-            }
+            Self::EmptyScope
+            | Self::InvalidLabel { .. }
+            | Self::ConflictingRetention
+            | Self::IncrementalWithoutParent
+            | Self::ConflictingBackupKind => port::ErrorCategory::Usage,
             Self::RestoreCancelled => port::ErrorCategory::Cancelled,
             Self::VerifyFailed { .. } | Self::DuplicatePath(_) | Self::InvalidSnapshotId(_) => {
                 port::ErrorCategory::Failure
@@ -188,6 +196,8 @@ impl BackupError {
             Self::VerifyFailed { id, broken } => BackupErrorKind::VerifyFailed { id, broken },
             Self::InvalidLabel { raw } => BackupErrorKind::InvalidLabel { raw },
             Self::ConflictingRetention => BackupErrorKind::ConflictingRetention,
+            Self::IncrementalWithoutParent => BackupErrorKind::IncrementalWithoutParent,
+            Self::ConflictingBackupKind => BackupErrorKind::ConflictingBackupKind,
             Self::RestoreCancelled => BackupErrorKind::RestoreCancelled,
         };
         Some(kind)
@@ -236,6 +246,10 @@ pub enum BackupErrorKind<'a> {
     },
     /// 保留策略冲突
     ConflictingRetention,
+    /// 显式要求增量但没有可复用基线
+    IncrementalWithoutParent,
+    /// 显式要求增量但禁用了复用
+    ConflictingBackupKind,
     /// 恢复被取消
     RestoreCancelled,
 }
@@ -247,6 +261,8 @@ pub struct CreateOptions {
     pub label: Option<String>,
     /// 覆盖服务属性里的备份范围；`None` = 用服务器配置
     pub scope: Option<BackupScope>,
+    /// 备份类型；`None` = 自动（有可恢复基线则增量，否则全量）
+    pub kind: Option<BackupKind>,
     /// 跳过父快照复用提示（强制全量重读，用于怀疑元数据不可靠时）
     pub no_reuse: bool,
     /// 运行中等待 `save-all` 落盘的时长
@@ -437,7 +453,7 @@ impl BackupService {
 
     // ---- create ----
 
-    /// 创建一份快照（默认全量；有父快照时靠复用提示做增量）
+    /// 创建一份快照（默认有可恢复基线时增量，否则全量；可显式指定类型）
     ///
     /// 服务器运行中也能备份：先 `save-off` 关盘，`save-all flush` 落盘，
     /// 扫描期间不会再有不一致写入，结束时由 `SaveGuard` 保证 `save-on`。
@@ -460,6 +476,7 @@ impl BackupService {
             let options = port::RemoteBackupCreate {
                 label: options.label.clone(),
                 scope: options.scope.clone(),
+                kind: options.kind,
                 no_reuse: options.no_reuse,
                 flush_wait_ms: options.flush_wait_ms,
             };
@@ -527,11 +544,17 @@ impl BackupService {
             }
         }
 
-        let parent = layout
+        let latest_restorable = layout
             .index
             .list_for_server(name)?
             .into_iter()
             .rfind(|snapshot| snapshot.status.is_restorable());
+        let kind = resolve_create_kind(options, latest_restorable.is_some())?;
+        let parent = if kind == BackupKind::Incremental {
+            latest_restorable
+        } else {
+            None
+        };
         let rules = ScanRules {
             scope: scope.clone(),
             reuse: if options.no_reuse {
@@ -572,6 +595,7 @@ impl BackupService {
             id,
             label,
             parent.as_ref(),
+            kind,
             &scope,
             &rules,
             outcome,
@@ -657,6 +681,46 @@ impl BackupService {
             },
             message: err.to_string(),
         })
+    }
+
+    /// 按现有快照给出创建时的默认备份类型
+    ///
+    /// 存在任一可恢复快照则默认增量，否则全量。远端逐页查询对端索引，
+    /// 避免只看第一页而漏掉较早的完整快照。
+    ///
+    /// # Errors
+    ///
+    /// 服务器不存在、索引读取或远端查询失败时返回 [`BackupError`]
+    pub fn suggest_create_kind(&self, name: &str) -> Result<BackupKind, BackupError> {
+        if let Some((server_id, remote)) = self.route_remote(name)? {
+            let size = 100;
+            let mut number = 1;
+            loop {
+                let page = Page::new(number, size);
+                let outcome = remote
+                    .list(&server_id, page)
+                    .map_err(|err| Self::remote_failure(name, &err))?;
+                if outcome
+                    .items
+                    .iter()
+                    .any(|snapshot| snapshot.status.is_restorable())
+                {
+                    return Ok(BackupKind::Incremental);
+                }
+                let pages = Page::new(outcome.page, outcome.page_size).pages(outcome.total);
+                if outcome.items.is_empty() || number >= pages {
+                    return Ok(BackupKind::Full);
+                }
+                number += 1;
+            }
+        }
+        let layout = self.resolve(name)?;
+        let has_base = layout
+            .index
+            .list_for_server(name)?
+            .iter()
+            .any(|snapshot| snapshot.status.is_restorable());
+        Ok(BackupKind::default_for(has_base))
     }
 
     // ---- list ----
@@ -1203,6 +1267,26 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     )
 }
 
+/// 合并请求类型、`no_reuse` 与是否存在可恢复基线
+fn resolve_create_kind(
+    options: &CreateOptions,
+    has_parent: bool,
+) -> Result<BackupKind, BackupError> {
+    if options.kind == Some(BackupKind::Incremental) {
+        if options.no_reuse {
+            return Err(BackupError::ConflictingBackupKind);
+        }
+        if !has_parent {
+            return Err(BackupError::IncrementalWithoutParent);
+        }
+        return Ok(BackupKind::Incremental);
+    }
+    if options.kind == Some(BackupKind::Full) || options.no_reuse {
+        return Ok(BackupKind::Full);
+    }
+    Ok(BackupKind::default_for(has_parent))
+}
+
 /// 由扫描结果与父快照构造要落盘的快照对象
 ///
 /// 计算删除墓碑（父快照有、本次没有的路径）与复用计数，补齐工作区标识。
@@ -1213,6 +1297,7 @@ fn build_snapshot(
     id: SnapshotId,
     label: Option<String>,
     parent: Option<&Snapshot>,
+    kind: BackupKind,
     scope: &BackupScope,
     rules: &ScanRules,
     outcome: port::ScanOutcome,
@@ -1241,6 +1326,7 @@ fn build_snapshot(
         server: name.to_owned(),
         label,
         parent: parent.map(|parent| parent.id.clone()),
+        kind,
         scope: scope.clone(),
         status: SnapshotStatus::Complete,
         content: domain::backup::SnapshotContent::new(outcome.entries, deleted)?

@@ -553,6 +553,16 @@ pub(crate) fn backup(kind: &BackupErrorKind<'_>, lang: Lang) -> String {
             "--keep 与 --older-than 只能二选一".to_owned(),
             "--keep and --older-than are mutually exclusive".to_owned(),
         ),
+        BackupErrorKind::IncrementalWithoutParent => pick(
+            lang,
+            "没有可用的完整备份作为基线，无法创建增量备份；请先创建全量备份或使用 --kind full".to_owned(),
+            "incremental backup needs a complete parent snapshot; create a full backup first or use --kind full".to_owned(),
+        ),
+        BackupErrorKind::ConflictingBackupKind => pick(
+            lang,
+            "--no-reuse 与 --kind incremental 冲突；全量请用 --kind full 或去掉 --kind".to_owned(),
+            "--no-reuse conflicts with --kind incremental; use --kind full or omit --kind".to_owned(),
+        ),
         _ => "backup operation failed".to_owned(),
     }
 }

@@ -253,6 +253,7 @@ impl RemoteBackupPort for RemoteBackups {
             server_id: server_id.as_str().to_owned(),
             label: options.label.clone(),
             scope: options.scope.as_ref().map(|scope| scope.entries().to_vec()),
+            kind: options.kind.map(|kind| kind.as_str().to_owned()),
             no_reuse: options.no_reuse,
             flush_wait_ms: options.flush_wait_ms,
         })?;

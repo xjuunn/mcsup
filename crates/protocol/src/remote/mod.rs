@@ -43,7 +43,10 @@ use wire::{
 ///
 /// 3：备份帧的载荷由完整快照清单（`entries` / `stamps`）改为摘要，只带清单
 /// 规模。字段集合变了，旧对端解不出新帧、新对端也解不出旧帧——同样必须升版。
-pub const REMOTE_PROTOCOL_VERSION: u32 = 3;
+///
+/// 4：快照摘要增加备份类型，创建快照请求可指定类型。旧对端不接受新字段与
+/// 新的类型语义，属于破坏性变更。
+pub const REMOTE_PROTOCOL_VERSION: u32 = 4;
 
 /// 单帧字节上限
 ///
@@ -385,6 +388,8 @@ pub enum Request {
         label: Option<String>,
         /// 备份范围（顶层项）；`None` = 用对端服务器属性里的范围
         scope: Option<Vec<String>>,
+        /// 备份类型（`full` / `incremental`）；`None` = 由对端自动选择
+        kind: Option<String>,
         /// 禁用增量复用（强制全量）
         no_reuse: bool,
         /// 等待 `save-all` 落盘的毫秒数
@@ -1013,6 +1018,7 @@ mod tests {
             server: "web".to_owned(),
             label: Some("before-upgrade".to_owned()),
             parent: None,
+            kind: "full".to_owned(),
             scope: vec!["world".to_owned()],
             status: "complete".to_owned(),
             files: 1,
@@ -1173,6 +1179,7 @@ mod tests {
                 server_id: "550e8400-e29b-41d4-a716-446655440000".to_owned(),
                 label: Some("before-upgrade".to_owned()),
                 scope: Some(vec!["world".to_owned()]),
+                kind: Some("incremental".to_owned()),
                 no_reuse: false,
                 flush_wait_ms: Some(2000),
             },
@@ -1486,6 +1493,7 @@ mod tests {
                 server_id: "id".to_owned(),
                 label: None,
                 scope: None,
+                kind: None,
                 no_reuse: false,
                 flush_wait_ms: None,
             },

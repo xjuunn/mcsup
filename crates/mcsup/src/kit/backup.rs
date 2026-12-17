@@ -8,7 +8,7 @@
 use super::config::KitConfig;
 use super::error::KitError;
 use super::options::RunOptions;
-use domain::backup::{BackupScope, Page, RestoreTarget, RetentionInput};
+use domain::backup::{BackupKind, BackupScope, Page, RestoreTarget, RetentionInput};
 use domain::server::meta::ServerName;
 use service::{
     CreateOptions, CreateOutcome, DeleteOutcome, PruneOutcome, RestoreOutcome, SnapshotPage,
@@ -30,6 +30,7 @@ use std::time::Duration;
 pub struct BackupNow {
     label: Option<String>,
     scope: Option<BackupScope>,
+    kind: Option<BackupKind>,
     no_reuse: Option<bool>,
     flush_wait_ms: Option<u64>,
     run: RunOptions,
@@ -47,6 +48,13 @@ impl BackupNow {
     #[must_use]
     pub fn scope(mut self, scope: BackupScope) -> Self {
         self.scope = Some(scope);
+        self
+    }
+
+    /// 显式指定备份类型；缺省按是否存在可恢复备份自动选择
+    #[must_use]
+    pub fn kind(mut self, kind: BackupKind) -> Self {
+        self.kind = Some(kind);
         self
     }
 
@@ -78,6 +86,7 @@ impl BackupNow {
         let create = CreateOptions {
             label: self.label,
             scope: self.scope,
+            kind: self.kind,
             no_reuse: self.no_reuse.unwrap_or(config.no_reuse),
             flush_wait_ms: Some(self.flush_wait_ms.unwrap_or(config.flush_wait_ms)),
         };
@@ -323,6 +332,7 @@ mod tests {
         assert_eq!(resolved.flush_wait_ms, Some(500));
         assert!(resolved.label.is_none());
         assert!(resolved.scope.is_none());
+        assert!(resolved.kind.is_none());
     }
 
     /// 单次设置优先于配置
@@ -334,10 +344,12 @@ mod tests {
         };
         let (resolved, _run) = BackupNow::default()
             .label("before-upgrade")
+            .kind(BackupKind::Full)
             .no_reuse(false)
             .flush_wait_ms(100)
             .resolve(&config);
         assert_eq!(resolved.label.as_deref(), Some("before-upgrade"));
+        assert_eq!(resolved.kind, Some(BackupKind::Full));
         assert!(!resolved.no_reuse);
         assert_eq!(resolved.flush_wait_ms, Some(100));
     }

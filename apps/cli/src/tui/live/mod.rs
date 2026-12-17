@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mcsup::bootstrap::Mcsup;
-use mcsup::domain::backup::{Page, RestoreTarget, RetentionInput, SnapshotStatus, SnapshotSummary};
+use mcsup::domain::backup::{
+    BackupKind, Page, RestoreTarget, RetentionInput, SnapshotStatus, SnapshotSummary,
+};
 use mcsup::domain::java::{JavaMajor, JavaPackageType};
 use mcsup::domain::plugin::PluginId;
 use mcsup::domain::plugin::capability::Capability;
@@ -2037,6 +2039,13 @@ impl DataSource for LiveSource {
         });
     }
 
+    fn backup_default_kind(&self, server: &str) -> BackupKind {
+        self.mc
+            .backup
+            .suggest_create_kind(server)
+            .unwrap_or(BackupKind::Full)
+    }
+
     fn backup_snapshots(&self, server: &str) -> Result<Vec<SnapshotSummary>, String> {
         self.mc
             .backup
@@ -2079,7 +2088,7 @@ impl DataSource for LiveSource {
         true
     }
 
-    fn backup_create(&self, server: &str, label: Option<&str>) {
+    fn backup_create(&self, server: &str, label: Option<&str>, kind: BackupKind) {
         let svc = self.mc.backup.clone();
         let lang = self.lang;
         let server = server.to_owned();
@@ -2089,6 +2098,7 @@ impl DataSource for LiveSource {
             let options = CreateOptions {
                 label,
                 scope: None,
+                kind: Some(kind),
                 no_reuse: false,
                 flush_wait_ms: None,
             };

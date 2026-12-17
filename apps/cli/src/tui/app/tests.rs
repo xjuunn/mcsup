@@ -2750,11 +2750,17 @@ impl DataSource for BackupSource {
     fn backup_snapshots(&self, server: &str) -> Result<Vec<SnapshotSummary>, String> {
         Ok(crate::tui::model::sample_backups(server))
     }
-    fn backup_create(&self, server: &str, label: Option<&str>) {
-        self.calls
-            .lock()
-            .unwrap()
-            .push(format!("create:{server}:{}", label.unwrap_or("")));
+    fn backup_create(
+        &self,
+        server: &str,
+        label: Option<&str>,
+        kind: mcsup::domain::backup::BackupKind,
+    ) {
+        self.calls.lock().unwrap().push(format!(
+            "create:{server}:{}:{}",
+            kind.as_str(),
+            label.unwrap_or("")
+        ));
     }
     fn backup_update_label(
         &self,
@@ -2814,6 +2820,22 @@ impl DataSource for BackupSource {
 fn backup_app() -> (App, BackupCalls) {
     let (source, calls) = BackupSource::new();
     (App::new(Box::new(source)), calls)
+}
+
+#[test]
+fn backup_create_form_defaults_kind_from_history() {
+    let (mut a, _calls) = backup_app();
+    a.apply(Action::Tab(2));
+    a.apply(Action::Run(ActionId::ServerBackupCreate));
+    match a.modal {
+        Some(Modal::Form { form, .. }) => {
+            assert_eq!(form.fields.len(), 2);
+            assert_eq!(form.fields[0].key, "kind");
+            assert_eq!(form.fields[0].value, "incremental");
+            assert_eq!(form.fields[1].key, "label");
+        }
+        _ => panic!("备份创建表单未打开"),
+    }
 }
 
 #[test]
@@ -2911,7 +2933,13 @@ fn backup_label_create_and_verify_wire_to_source() {
         "20260102t093000-a1b2c3",
         &[("label".to_owned(), "发布前".to_owned())],
     );
-    a.submit_backup_create("survival", &[("label".to_owned(), "手动".to_owned())]);
+    a.submit_backup_create(
+        "survival",
+        &[
+            ("kind".to_owned(), "full".to_owned()),
+            ("label".to_owned(), "手动".to_owned()),
+        ],
+    );
     a.apply(Action::Run(ActionId::ServerBackupVerify));
     let calls = calls.lock().unwrap();
     assert!(
@@ -2919,7 +2947,7 @@ fn backup_label_create_and_verify_wire_to_source() {
         "{calls:?}"
     );
     assert!(
-        calls.contains(&"create:survival:手动".to_owned()),
+        calls.contains(&"create:survival:full:手动".to_owned()),
         "{calls:?}"
     );
     assert!(

@@ -388,6 +388,69 @@ pub struct InvalidSnapshotStatus {
     pub raw: String,
 }
 
+/// 备份类型：全量，或基于父快照的增量
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BackupKind {
+    /// 完整备份，不依赖父快照
+    #[default]
+    Full,
+    /// 增量备份，复用父快照中未改动的文件
+    Incremental,
+}
+
+impl BackupKind {
+    /// 线缆 / 存储 / CLI 口径文本
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Incremental => "incremental",
+        }
+    }
+
+    /// 从文本解析
+    ///
+    /// # Errors
+    ///
+    /// 未知文本返回 [`InvalidBackupKind`]
+    pub fn parse(raw: &str) -> Result<Self, InvalidBackupKind> {
+        match raw {
+            "full" => Ok(Self::Full),
+            "incremental" => Ok(Self::Incremental),
+            other => Err(InvalidBackupKind {
+                raw: other.to_owned(),
+            }),
+        }
+    }
+
+    /// 按是否存在可复用基线选择默认类型
+    ///
+    /// 无基线时只能全量；有基线时优先增量，显式全量仍可覆盖。
+    #[must_use]
+    pub const fn default_for(has_base: bool) -> Self {
+        if has_base {
+            Self::Incremental
+        } else {
+            Self::Full
+        }
+    }
+}
+
+impl fmt::Display for BackupKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// 备份类型文本非法
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("invalid backup kind: {raw} (expected full or incremental)")]
+pub struct InvalidBackupKind {
+    /// 原始输入
+    pub raw: String,
+}
+
 /// 一份快照的元数据
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -401,6 +464,8 @@ pub struct Snapshot {
     pub label: Option<String>,
     /// 父快照：增量基线；首份为 `None`
     pub parent: Option<SnapshotId>,
+    /// 备份类型：全量或增量
+    pub kind: BackupKind,
     /// 备份范围
     pub scope: BackupScope,
     /// 状态
@@ -441,6 +506,7 @@ impl Snapshot {
             server: self.server.clone(),
             label: self.label.clone(),
             parent: self.parent.clone(),
+            kind: self.kind,
             scope: self.scope.clone(),
             status: self.status,
             files: self.content.len(),
@@ -472,6 +538,8 @@ pub struct SnapshotSummary {
     pub label: Option<String>,
     /// 父快照：增量基线；首份为 `None`
     pub parent: Option<SnapshotId>,
+    /// 备份类型：全量或增量
+    pub kind: BackupKind,
     /// 备份范围
     pub scope: BackupScope,
     /// 状态
@@ -826,6 +894,23 @@ mod tests {
         assert_eq!(content.deleted(), [rel("world/old.dat")]);
     }
 
+    // ---- BackupKind ----
+
+    #[test]
+    fn backup_kind_roundtrips_text_and_defaults_by_history() {
+        for (raw, kind) in [
+            ("full", BackupKind::Full),
+            ("incremental", BackupKind::Incremental),
+        ] {
+            assert_eq!(BackupKind::parse(raw).expect("kind"), kind);
+            assert_eq!(kind.as_str(), raw);
+            assert_eq!(kind.to_string(), raw);
+        }
+        assert_eq!(BackupKind::default_for(false), BackupKind::Full);
+        assert_eq!(BackupKind::default_for(true), BackupKind::Incremental);
+        assert!(BackupKind::parse("delta").is_err());
+    }
+
     // ---- RetentionPolicy ----
 
     fn snapshot(id: &str, at: i64, status: SnapshotStatus) -> Snapshot {
@@ -835,6 +920,7 @@ mod tests {
             server: "alpha".to_owned(),
             label: None,
             parent: None,
+            kind: BackupKind::Full,
             scope: BackupScope::all(),
             status,
             content: SnapshotContent::default(),

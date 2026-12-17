@@ -443,6 +443,8 @@ pub(crate) enum BackupAction {
         label: Option<String>,
         #[arg(long, value_name = "ITEMS", help = crate::meta::backup_scope_arg())]
         scope: Option<String>,
+        #[arg(long, value_name = "KIND", help = crate::meta::backup_kind_arg())]
+        kind: Option<String>,
         #[arg(long, help = crate::meta::backup_no_reuse_arg())]
         no_reuse: bool,
     },

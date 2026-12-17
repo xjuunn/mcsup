@@ -573,6 +573,11 @@ Object`），相同内容只存一次；Snapshot 记录各文件到哈希的映�
 快照备注只改索引元数据（`BackupService::update_label`，规范化首尾空白、留空清除），
 不触碰 CAS 与内容清单；远端条目经 `BackupLabel` 帧在对端修改后回传摘要。
 
+备份类型 `BackupKind`（`full` / `incremental`）与默认策略、父快照选择、冲突判定
+都在 `domain::backup` 与 `service::backup`：没有可用快照时默认全量，否则默认
+增量；显式全量不挂父快照，显式增量必须已有可用快照；`no_reuse` 强制全量并与
+显式增量冲突。快照记录保存 `kind`，旧记录按是否有父快照推断。
+
 增量 = 与父快照比较：复用提示必须用父快照记录时的 `(size, mtime)`
 （`SnapshotContent::stamps()`）与当前磁盘比对，而不是用当前文件的 mtime 反推。
 快照记录删除墓碑（`deleted`），否则恢复后已删文件会复活；原地恢复另外清除

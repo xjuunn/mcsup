@@ -103,12 +103,14 @@ impl Agent {
                 server_id,
                 label,
                 scope,
+                kind,
                 no_reuse,
                 flush_wait_ms,
             } => self.backup_create(
                 server_id,
                 label.as_deref(),
                 scope.as_ref(),
+                kind.as_deref(),
                 *no_reuse,
                 *flush_wait_ms,
             ),
@@ -888,12 +890,19 @@ impl Agent {
         server_id: &str,
         label: Option<&str>,
         scope: Option<&Vec<String>>,
+        kind: Option<&str>,
         no_reuse: bool,
         flush_wait_ms: Option<u64>,
     ) -> Response {
         let name = match self.name_of(server_id) {
             Ok(name) => name,
             Err(response) => return response,
+        };
+        let kind = match kind.map(domain::backup::BackupKind::parse).transpose() {
+            Ok(kind) => kind,
+            Err(err) => {
+                return RemoteFailure::new(ErrorKind::INVALID, err.to_string()).into_response();
+            }
         };
         let options = service::CreateOptions {
             label: label.map(str::to_owned),
@@ -909,6 +918,7 @@ impl Agent {
                 }
                 None => None,
             },
+            kind,
             no_reuse,
             flush_wait_ms,
         };

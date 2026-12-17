@@ -496,8 +496,9 @@ remotes/<name>/
 - 复用 `protocol::Frame`，首帧为 `Hello { protocol_version, agent_version,
   capabilities }`。
 - `PROTOCOL_VERSION` 不匹配直接拒绝，不猜测兼容；破坏性变更走新增字段 +
-  版本递增。当前 `REMOTE_PROTOCOL_VERSION = 3`（2 新增中间帧
-  `Response::Task`；3 把备份帧载荷由完整快照清单改为摘要）。
+  版本递增。当前 `REMOTE_PROTOCOL_VERSION = 4`（2 新增中间帧
+  `Response::Task`；3 把备份帧载荷由完整快照清单改为摘要；4 在备份创建请求与
+  快照摘要中携带备份类型 `kind`）。
 - 能力协商决定可选能力（backup / file / java / streaming）是否可用。
 - 日志 follow 用 `LogsFollow` 长轮询帧承载（断线即取消，无会话状态）。
 - **进度通道**：长任务（装核心 / 装 Java / 整合包布置）在终结响应之前回若干
@@ -541,7 +542,7 @@ service ──TaskObserver──▶ 本地：apps/cli/src/progress.rs
 8. 远端备份：`RemoteBackupPort`（按服务器身份寻址、域类型出入参），
    `BackupService` 按条目来源路由——远端条目整段转发到对端执行（扫描、
    CAS、恢复写盘都在对端），跨线只走元数据帧（`WireSnapshotSummary`：
-   元数据 + 清单规模，不含 `entries` / `stamps`），CAS 对象与内容清单都留在
+   元数据（含 `kind`）+ 清单规模，不含 `entries` / `stamps`），CAS 对象与内容清单都留在
    对端——完整清单随文件数线性增长，一页几十份会超出单帧上限；agent 侧复用
    与本地 CLI 同一份 `BackupService`；快照备注更新经 `BackupLabel` 帧在对端落索引。
 9. CLI：`remote serve/connect/reconnect/list/status/ping/disconnect/revoke`，

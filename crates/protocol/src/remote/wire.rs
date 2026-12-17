@@ -717,6 +717,8 @@ pub struct WireSnapshotSummary {
     pub label: Option<String>,
     /// 父快照 id（增量基线）
     pub parent: Option<String>,
+    /// 备份类型（`full` / `incremental`）
+    pub kind: String,
     /// 备份范围（顶层项）；空 = 整个目录
     pub scope: Vec<String>,
     /// 状态文本（`in_progress` / `complete` / `failed`）
@@ -747,6 +749,7 @@ impl From<&domain::backup::SnapshotSummary> for WireSnapshotSummary {
             server: snapshot.server.clone(),
             label: snapshot.label.clone(),
             parent: snapshot.parent.as_ref().map(|id| id.as_str().to_owned()),
+            kind: snapshot.kind.as_str().to_owned(),
             scope: snapshot.scope.entries().to_vec(),
             status: snapshot.status.as_str().to_owned(),
             files: snapshot.files,
@@ -778,6 +781,8 @@ impl TryFrom<WireSnapshotSummary> for domain::backup::SnapshotSummary {
                         .map_err(|err| corrupt("snapshot parent", &raw, err))
                 })
                 .transpose()?,
+            kind: domain::backup::BackupKind::parse(&wire.kind)
+                .map_err(|err| corrupt("snapshot kind", &wire.kind, err))?,
             scope: BackupScope::from_entries(wire.scope)
                 .map_err(|err| corrupt("snapshot scope", "", err))?,
             status: domain::backup::SnapshotStatus::parse(&wire.status)

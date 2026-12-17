@@ -150,6 +150,7 @@ pub(crate) mod mcsup_agent_shim {
                 server: server.to_owned(),
                 label: None,
                 parent: None,
+                kind: "full".to_owned(),
                 scope: Vec::new(),
                 status: "complete".to_owned(),
                 files: 1,
@@ -469,8 +470,13 @@ pub(crate) mod mcsup_agent_shim {
                     lines: (0..*lines).map(|i| format!("log line {i}")).collect(),
                 },
                 // 备份垫片：一台固定快照的内存索引（create 追加，delete/prune 移除）
-                Request::BackupCreate { server_id, .. } => {
-                    let snapshot = MemAgent::snapshot(server_id);
+                Request::BackupCreate {
+                    server_id, kind, ..
+                } => {
+                    let mut snapshot = MemAgent::snapshot(server_id);
+                    if let Some(kind) = kind {
+                        snapshot.kind.clone_from(kind);
+                    }
                     let mut guard = self.snapshots.lock().expect("lock");
                     guard.push(snapshot.clone());
                     Response::SnapshotCreated {

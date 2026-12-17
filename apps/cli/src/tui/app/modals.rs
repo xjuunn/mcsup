@@ -1333,13 +1333,25 @@ impl App {
 
     /// 提交创建备份表单
     pub(super) fn submit_backup_create(&mut self, server: &str, pairs: &[(String, String)]) {
+        let kind = match Self::form_pair(pairs, "kind") {
+            "full" => mcsup::domain::backup::BackupKind::Full,
+            "incremental" => mcsup::domain::backup::BackupKind::Incremental,
+            other => {
+                self.set_toast(pick(
+                    self.lang,
+                    format!("备份类型非法：{other}"),
+                    format!("invalid backup kind: {other}"),
+                ));
+                return;
+            }
+        };
         let label = Self::form_label(pairs);
         self.set_toast(pick(
             self.lang,
             format!("备份 {server}…"),
             format!("backing up {server}…"),
         ));
-        self.source.backup_create(server, label.as_deref());
+        self.source.backup_create(server, label.as_deref(), kind);
     }
 
     /// 提交修改备注表单
@@ -1460,10 +1472,37 @@ impl App {
         }
     }
 
-    /// 打开创建备份表单（可填写备注）
+    /// 打开创建备份表单（选择类型并可填写备注）
     pub(super) fn open_backup_create_form(&mut self, server: &str) {
         use crate::tui::form::Field;
+        use mcsup::domain::backup::BackupKind;
+        let default_kind = if self.tab == Tab::Backups
+            && self.backup_server.as_deref() == Some(server)
+            && !self.backup_loading
+            && self.backup_error.is_none()
+        {
+            BackupKind::default_for(
+                self.backup_rows
+                    .iter()
+                    .any(|snapshot| snapshot.status.is_restorable()),
+            )
+        } else {
+            self.source.backup_default_kind(server)
+        };
         let fields = vec![
+            Field::choice(
+                "kind",
+                pick(
+                    self.lang,
+                    "备份类型（full 全量 / incremental 增量）",
+                    "backup kind (full / incremental)",
+                ),
+                default_kind.as_str(),
+                vec![
+                    BackupKind::Full.as_str().to_owned(),
+                    BackupKind::Incremental.as_str().to_owned(),
+                ],
+            ),
             Field::text(
                 "label",
                 pick(self.lang, "备注（可选）", "label (optional)"),
