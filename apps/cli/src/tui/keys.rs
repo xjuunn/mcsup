@@ -21,8 +21,6 @@ pub(crate) enum Mode {
     Insert,
     /// 服务器多选
     Select,
-    /// `:` 命令行
-    Command,
     /// `/` 过滤
     Search,
 }
@@ -34,7 +32,6 @@ impl Mode {
             Self::Normal => "NORMAL",
             Self::Insert => "INSERT",
             Self::Select => "SELECT",
-            Self::Command => "COMMAND",
             Self::Search => "SEARCH",
         }
     }
@@ -153,8 +150,6 @@ pub(crate) enum Action {
     CycleSort,
     /// 打开服务设置表单
     ServerSettings,
-    /// 进入命令模式
-    EnterCommand,
     /// 进入搜索
     EnterSearch,
     /// 进入多选
@@ -229,12 +224,6 @@ pub(crate) static BINDINGS: &[Binding] = &[
         bi("强制退出", "force quit")
     ),
     bind!(Normal, [k('?')], Action::ToggleHelp, bi("帮助", "help")),
-    bind!(
-        Normal,
-        [k(':')],
-        Action::EnterCommand,
-        bi("命令模式", "command mode")
-    ),
     bind!(Normal, [k('/')], Action::EnterSearch, bi("搜索", "search")),
     bind!(
         Normal,
@@ -507,12 +496,6 @@ pub(crate) static BINDINGS: &[Binding] = &[
         bi("键位帮助", "keymap help")
     ),
     bind!(Normal, [SPACE, k('q')], Action::Quit, bi("退出", "quit")),
-    bind!(
-        Normal,
-        [SPACE, SPACE],
-        Action::EnterCommand,
-        bi("命令面板", "command palette")
-    ),
     // ---- Space 子菜单 ----
     // 备份
     bind!(
@@ -958,10 +941,7 @@ mod tests {
             resolve(Mode::Normal, &[], c('q')),
             Resolve::Execute(Action::Quit)
         );
-        assert_eq!(
-            resolve(Mode::Normal, &[], c(':')),
-            Resolve::Execute(Action::EnterCommand)
-        );
+        assert_eq!(resolve(Mode::Normal, &[], c(':')), Resolve::None);
     }
 
     #[test]

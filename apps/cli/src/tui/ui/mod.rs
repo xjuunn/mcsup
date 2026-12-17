@@ -16,29 +16,11 @@ use ratatui::widgets::Paragraph;
 use crate::i18n::pick;
 use crate::locale::Lang;
 use crate::tui::app::{App, Pane};
-use crate::tui::command;
 use crate::tui::keys::{self, Mode};
+use crate::tui::menu;
 use crate::tui::tab::Tab;
 use crate::tui::theme::Theme;
 use crate::tui::widgets;
-
-/// 底部状态栏里的全局快捷键提示（定长数组，避免每帧堆分配）
-fn footer_hints(lang: Lang) -> [(&'static str, &'static str); 5] {
-    const HINTS: [(&str, crate::i18n::BiText); 5] = [
-        ("Space", crate::i18n::bi("菜单", "menu")),
-        ("1-8", crate::i18n::bi("页签", "tabs")),
-        (":", crate::i18n::bi("命令", "command")),
-        ("?", crate::i18n::bi("帮助", "help")),
-        ("q", crate::i18n::bi("退出", "quit")),
-    ];
-    [
-        (HINTS[0].0, HINTS[0].1.get(lang)),
-        (HINTS[1].0, HINTS[1].1.get(lang)),
-        (HINTS[2].0, HINTS[2].1.get(lang)),
-        (HINTS[3].0, HINTS[3].1.get(lang)),
-        (HINTS[4].0, HINTS[4].1.get(lang)),
-    ]
-}
 
 /// 帮助页 / 浮层里的键位概览
 pub(crate) fn help_entries(lang: Lang) -> Vec<(&'static str, &'static str)> {
@@ -75,7 +57,10 @@ pub(crate) fn help_entries(lang: Lang) -> Vec<(&'static str, &'static str)> {
             "v",
             crate::i18n::text(lang, "多选模式", "multi-select mode"),
         ),
-        (":", crate::i18n::text(lang, "命令模式", "command mode")),
+        (
+            crate::i18n::text(lang, "底栏", "footer"),
+            crate::i18n::text(lang, "每页独立动作菜单", "page-specific action menu"),
+        ),
         ("/", crate::i18n::text(lang, "搜索", "search")),
         ("?", crate::i18n::text(lang, "帮助", "help")),
         ("q / Ctrl+C", crate::i18n::text(lang, "退出", "quit")),
@@ -102,14 +87,14 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
     render_body(frame, rows[2], app, theme);
 
     match app.mode {
-        Mode::Command => widgets::command_bar(frame, rows[3], theme, ':', &app.command_line),
         Mode::Search => widgets::command_bar(frame, rows[3], theme, '/', &app.search),
-        _ => widgets::status_bar(
+        _ => widgets::menu_bar(
             frame,
             rows[3],
             theme,
             app.mode,
-            &footer_hints(lang),
+            menu::items(app.tab),
+            lang,
             app.toast.as_deref(),
         ),
     }
@@ -119,11 +104,6 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App) {
         let prefix = keys::keys_label(&app.prefix);
         widgets::which_key(frame, rows[2], theme, &prefix, &wk);
     }
-    if app.mode == Mode::Command && !app.command_line.text().trim().is_empty() {
-        let items = command::complete(app.command_line.text(), lang);
-        widgets::completions(frame, rows[2], theme, &items, lang);
-    }
-
     if app.help_open {
         widgets::help_overlay(frame, rows[2], theme, &help_entries(lang), lang);
     }

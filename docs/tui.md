@@ -1,9 +1,9 @@
 # TUI 设计（`mcsup tui`）
 
-本文件是 TUI 的**权威设计**：模式、键位、`:` 命令、leader 菜单、交互约定与
+本文件是 TUI 的**权威设计**：模式、键位、页面菜单、leader 菜单、交互约定与
 快捷键架构。代码落点在 `apps/cli/src/tui/`。
 
-> **变更同步（硬性）**：任何对 TUI 键位、模式、`:` 命令、leader 菜单、组件或
+> **变更同步（硬性）**：任何对 TUI 键位、模式、页面菜单、leader 菜单、组件或
 > 交互的调整，必须同步更新本文件；反之，改本文件后实现必须跟上。键位以
 > `tui/keys.rs` 的绑定表为准，本文件与之保持一致，二者不一致视为缺陷。
 
@@ -11,13 +11,13 @@
 
 | Helix 概念 | mcsup 落地 |
 | --- | --- |
-| 模式化（Normal / Insert / Select） | Normal 导航操作、Insert 输入、Select 多选服务器、Command `:` |
+| 模式化（Normal / Insert / Select） | Normal 导航操作、Insert 输入、Select 多选服务器 |
 | 选择先行 | 先选中服务器（可多选），`Space` 动作作用于选区 |
 | 不依赖 Ctrl | 主键位不用 Ctrl；`Ctrl+d/u` 半页、`Ctrl+o/i` 跳转历史作为可选加速 |
 | `Space` leader + which-key | 按前缀弹候选，逐层收窄，状态栏实时预览 |
 | `g` 两段 goto、`G` 到底 | `g g` 顶、`G` 底；`g` 前缀统一跳转 |
 | 计数前缀 | `3 j` 下移 3 行 |
-| `:` 命令模式 + 补全 | 全量 CLI 命令 + TUI 本地命令，逐段模糊补全 |
+| 页面菜单 | 底部按页签展示独立动作菜单，按键直接触发，宽度不足自动收起 |
 | 多选区 | Select 模式选多台服务器，批量操作 |
 | jumplist / 搜索 | `Ctrl-o`/`Ctrl-i`；`/` 搜索 + `n`/`N` |
 
@@ -25,10 +25,9 @@
 
 | 模式 | 进入 | 行为 | 退出 |
 | --- | --- | --- | --- |
-| Normal | 默认 | 导航、选择、leader、命令、搜索 | `Esc` 到顶层 / `q` |
-| Insert | 控制台 `i`/`Enter`；`:set` 值编辑 | 字符进输入缓冲，`Enter` 提交 | `Esc` |
+| Normal | 默认 | 导航、选择、页面菜单、leader、搜索 | `Esc` 到顶层 / `q` |
+| Insert | 控制台 `i`/`Enter` | 字符进输入缓冲，`Enter` 提交 | `Esc` |
 | Select | `v` | 服务器列表多选，动作作用于全部选中 | `Esc` 清空 |
-| Command | `:` | 命令行，逐段补全 | `Esc` / 执行后 |
 | Search | `/` | 过滤当前面板 | `Enter` 确认，`Esc` 取消 |
 | Leader pending | `Space` / `g` | 等待下一键，超时 1.5s 或 `Esc` 取消 | 选完执行 |
 | Overlay | `?` / 危险操作 | 模态：帮助、which-key、确认 | `Esc` / `y`·`n` |
@@ -52,7 +51,7 @@
 
 | 键 | 作用 |
 | --- | --- |
-| `:` | 命令模式 |
+| 页面菜单键 | 底栏展示当前页签的独立动作菜单，按对应键直接触发 |
 | `Space` | leader（which-key） |
 | `?` | 帮助浮层 |
 | `Esc` | 回退一级：浮层→Insert→Select→Normal；清 pending 前缀 |
@@ -103,10 +102,10 @@
 | `s` | 启动选中 | `b` | 备份（create） |
 | `x` | 停止选中 | `e` | 编辑 `server.properties` |
 | `R` | 重启选中 | `d` | 删除（输入名确认） |
-| `c` | 打开控制台 | `Space` | 命令面板（最近命令） |
-| `l` | 查看日志 | `?` | 键位帮助 |
-| `f` | 过滤/查找选择器 | `S` | 服务设置（表单） |
-| `N` | 新建服务器（表单） | `q` | 退出 |
+| `c` | 打开控制台 | `?` | 键位帮助 |
+| `l` | 查看日志 | `S` | 服务设置（表单） |
+| `f` | 过滤/查找选择器 | `q` | 退出 |
+| `N` | 新建服务器（表单） |  |  |
 
 子菜单（`Space` + 组键 → 二级键）：
 
@@ -165,19 +164,19 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 ### 使用位置
 
 - 服务设置（`Space S`）：Java 大版本、内存、自启，单步填写后经 `ServerSettingsService` 落盘。
-- 新建服务器（`Space N` / `:server create`）：与 CLI 同序 —— `Picker` 选变体（选中后弹窗
+- 新建服务器（`Space N` / 服务器页菜单 `N`）：与 CLI 同序 —— `Picker` 选变体（选中后弹窗
   原地转「加载中」）→ 版本就绪后同弹窗 `Picker` 选版本 → `Form` 输入名称 → 后台登记并下载核心。
   选中的变体若为整合包（`modrinth` / `curseforge`），改为：`Picker` 搜索整合包项目（可回车
   换关键词）→ `Picker` 选版本 → `Form` 输入名称，后台先按清单登记并装固定版本加载器，再铺文件。
-- 删除服务器（`Space d` / `:server remove`）：`Picker` 选「仅注销」或「注销并删除磁盘数据」
+- 删除服务器（`Space d` / 服务器页菜单 `d`）：`Picker` 选「仅注销」或「注销并删除磁盘数据」
   → `Confirm` 输入服务器名确认 → 同步执行；运行中的服务器由 service 拒绝删除。
-- Mod 修复（`Space m f` / `:server mod fix`）：`Picker` 选「按元数据检查」或「按启动日志归因」
+- Mod 修复（`Space m f` / Mod 页菜单 `f`）：`Picker` 选「按元数据检查」或「按启动日志归因」
   → 后台分析 → `Confirm` 展示计划摘要 → 后台执行（计划含 Java 切换时先安装并绑定 Java）。
 - 插件安装 / 更新 / 回滚（`Space P i` / `u` / `k`）：安装经 `Form` 输入来源（GitHub 链接 / URL /
   本地路径）并确认后后台安装；更新按记录里的安装来源重新拉取；回滚切到上一版本。安装 / 更新后
   若申请了需授权能力，弹 `Confirm` 列出能力并一次性授权；TUI 不执行安装配置向导、不自动启动，
   声明了配置的插件需用 `mcsup plugin setup <id>` 补全。
-- 远端连接（`Space r c` / `:remote connect`）：`Form` 填地址 `host[:port]`、名称（可留空自动命名）、
+- 远端连接（`Space r c` / 远端页菜单 `c`）：`Form` 填地址 `host[:port]`、名称（可留空自动命名）、
   配对码与是否只读 → 后台探测 → `Confirm` 展示对端信息与证书指纹 → 后台配对、保存凭证与配置并
   预热缓存（TUI 仅支持直连，SSH 目标请用 CLI）。
 - 服务器核心与信息：`server.install` 确认后按注册的变体/版本重装核心；`server.version` 提示版本与
@@ -215,95 +214,27 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 - 信息浮层（`Modal::Info`）：`j`/`k` 滚动、`PgUp`/`PgDn` 翻页、`Esc`/`q`/`Enter` 关闭。
 - EULA：启动遇 `EulaRequired` 时弹 `Confirm`「接受 Mojang EULA」，`y` 接受并重试启动。
 
-## `:` 命令模式
+## 页面菜单
 
-逐段模糊补全（命令→子命令→参数），作用于当前选中，可加范围前缀
-（`:1,3server start`、`:%server stop`，`%` = 全部选中）。命令名与 CLI 一致。
+底部栏按当前页签展示独立动作菜单，封装在 `tui/menu.rs`（数据表）与
+`widgets::menu_bar`（渲染）中；Normal 模式下未命中全局绑定的菜单按键直接触发
+对应动作。菜单项按优先级从左到右展示，宽度不足自动收起，末尾显示 `…`；所有
+菜单键均不与全局键位冲突，仍可通过 `Space` leader 访问全部命令。
 
-### 服务器 `:server …`
-
-| 命令 | 说明 |
+| 页签 | 菜单键与动作 |
 | --- | --- |
-| `:server list` | 刷新列表 |
-| `:server create [name] [--variant v] [--version ver] [--modpack id]` | 新建 |
-| `:server install [name]` | 安装/更换核心 |
-| `:server start [name]` | 启动 |
-| `:server stop [name] [--grace s] [--force]` | 停止 |
-| `:server restart [name]` | 重启 |
-| `:server status [name]` | 状态 |
-| `:server console [name]` | 打开控制台面板 |
-| `:server send <cmd>` | 注入命令 |
-| `:server logs [name] [--tail n]` | 日志 |
-| `:server props [name]` | 查看 server.properties |
-| `:server set <key> <value>` | 设置属性（java-version/ram/…） |
-| `:server remove [name] [--purge]` | 删除（危险，确认） |
-| `:server link [name] --dir <path>` | 链接外部目录 |
-| `:server version [name]` | 版本信息 |
+| 服务器 | `s` 启动 · `x` 停止 · `R` 重启 · `N` 新建 · `d` 删除 · `c` 控制台 · `b` 备份 · `S` 设置 · `e` 属性 · `L` 日志 |
+| 备份 | `c` 创建备份 · `d` 删除快照 · `r` 恢复快照 · `V` 校验快照 · `u` 清理旧快照 · `f` 刷新列表 |
+| Mod | `u` 更新 Mod · `f` 修复 Mod · `d` 停用 Mod · `r` 移除 Mod · `O` 可更新项 |
+| Java | `s` 扫描 Java · `I` 安装 Java · `u` 卸载 Java · `f` 刷新列表 |
+| 远端 | `c` 连接远端 · `P` ping 远端 · `r` 重连远端 |
+| 插件 | `I` 安装 · `u` 更新 · `K` 回滚 · `e` 启用 · `D` 停用 · `s` 启动 · `x` 停止 · `t` 状态 · `V` 校验 · `L` 日志 · `A` 授权 · `R` 撤销 · `X` 卸载 |
+| 配置 | `V` 查看配置 · `s` 设置配置 · `u` 重置配置 · `n` 初始化工作区 · `w` 切换工作区 · `d` 工作区体检 |
+| 帮助 | `?` 帮助 · `K` 键位表 · `t` 切换主题 · `s` 切换排序 |
 
-### 备份 `:server backup …`
-
-| 命令 | 说明 |
-| --- | --- |
-| `:server backup create [name] [--label s] [--scope a,b] [--no-reuse]` | 创建 |
-| `:server backup list [name]` | 列表 |
-| `:server backup restore [name] <snapshot>` | 恢复（危险） |
-| `:server backup delete [name] <snapshot>` | 删除（危险） |
-| `:server backup verify [name] <snapshot>` | 校验 |
-| `:server backup prune [name] [--keep n]` | 清理（危险） |
-
-### Mod `:server mod …`
-
-| 命令 | 说明 |
-| --- | --- |
-| `:server mod list [name]` | 列出 |
-| `:server mod add <project>` | 添加 |
-| `:server mod remove <file>` | 移除 |
-| `:server mod disable <file…>` | 停用 |
-| `:server mod update [name]` | 更新 |
-| `:server mod outdated` | 可更新项 |
-| `:server mod fix [name] [--from-log] [--yes]` | 修复 |
-
-### 其它组
-
-| 命令组 | 命令 |
-| --- | --- |
-| Java | `:java list` · `scan` · `install <major>` · `uninstall <major>` |
-| Remote | `:remote list` · `connect <host>` · `reconnect <name>` · `status [name]` · `ping <name>` · `disconnect <name>` · `revoke <name>` · `serve [--listen addr]` |
-| Workspace | `:workspace init` · `list` · `use <name>` · `remove <name> [--purge]` · `doctor` |
-| Plugin | `:plugin list` · `install <ref>` · `update <id>` · `setup <id>` · `remove <id>` · `enable/disable/start/stop/restart <id>` · `status [id]` · `ops <id>` · `call <id> <op>` · `config <id>` · `grant/revoke <id> <cap>` · `block/unblock/quarantine/release <id>` · `logs <id>` · `verify <id>` · `rollback <id>` · `revocations` · `doctor` |
-| 平台 | `:doctor` · `:config show\|set\|unset\|edit` · `:version` · `:update` · `:tui` |
-
-### TUI 本地命令
-
-| 命令 | 说明 |
-| --- | --- |
-| `:q` / `:quit` / `:qa` | 退出 |
-| `:w` / `:reload` | 刷新当前面板 / 重新扫描注册表与远端缓存 |
-| `:help [topic]` | 帮助；`:help server` 看该组 |
-| `:keymap` | 键位浏览器 |
-| `:theme <name>` | 切换主题 |
-| `:sort <key>` | 列表排序（name/status/origin/uptime） |
-| `:notice [br\|tr\|bl\|tl] [width <n>] [border on\|off]` | 调整右下角通知组件：切角落 / 最大宽度 / 是否画边框；空参数显示当前配置 |
-| `:filter <expr>` | 过滤（`status:running origin:local`） |
-| `:select <range>` | 选中范围（`1,3`、`%`、`status:crashed`） |
-| `:echo <msg>` | 状态栏提示 |
-| `:clear` | 清空控制台显示（不动日志文件） |
-| `:log-level <lvl>` | 调整日志级别 |
-| `:export <path>` | 导出当前视图为文本 |
-| `:history` | 命令历史选择器 |
-
-### 参数补全来源
-
-| 参数类型 | 候选 |
-| --- | --- |
-| 服务器名 | 注册表 + 远端缓存 |
-| snapshot | 选中服务器的备份列表 |
-| Java major | 已注册运行时 + 已发布 LTS |
-| remote 名 | 配置 `[remotes.*]` |
-| plugin id | 已安装插件 |
-| 属性 key | `java-version/ram/autostart/backup-scope` |
-| 枚举 | `variant`、`scope`、`theme`、`log-level` |
-| 文件 | 当前服务器目录下的 jar / 配置 |
+扩展方式：在 `menu.rs` 对应页签的 `MenuItem` 表里加一行（按键、双语说明、动作）；
+新增页签在 `items()` 加一个分支即可，渲染与按键分派自动生效。菜单键由
+`menu::resolve` 统一解析，`App` 入口不写页面判定。
 
 ## Insert 模式（控制台输入 / 搜索）
 
@@ -398,8 +329,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 
 ### 自定义配置（`NoticeConfig`）
 
-常用外观与节奏集中在 `NoticeConfig`，经 `:notice` 命令或 `NoticeBoard::set_config`
-调整（全局一份）。字段：
+常用外观与节奏集中在 `NoticeConfig`，经 `NoticeBoard::set_config` 调整（全局一份）。字段：
 
 | 字段 | 含义 | 默认 |
 | --- | --- | --- |
@@ -434,10 +364,10 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 模块 | 职责 |
 | --- | --- |
 | `keys.rs` | `Mode`、`Chord`（归一化按键）、`Action`（语义命令）、静态 `BINDINGS` 表、`resolve`、`continuations` |
-| `command.rs` | `:` 命令注册表（名字/说明/补全），解析成 `Action` |
+| `menu.rs` | 每页独立菜单表：`MenuItem`、`items(tab)`、`resolve`、命令说明 |
 | `notice.rs` | 右下角提示 / 状态 / 进度看板：`Notice`、`NoticeBoard`、`NoticeConfig` 与优先级仲裁 |
-| `app/` | 状态机：`mode`、pending 前缀、选区、命令缓冲；把 `Action` 变成状态变更 |
-| `widgets/` | `which_key`、`command_bar`、`confirm`、`header`/`footer`/`panel`/`badge` |
+| `app/` | 状态机：`mode`、pending 前缀、选区、控制台输入；把 `Action` 变成状态变更 |
+| `widgets/` | `menu_bar`、`which_key`、`command_bar`、`confirm`、`header`/`footer`/`panel`/`badge` |
 | `ui/` | 布局与面板，只读 `App` |
 | `run.rs` | 事件循环：`KeyEvent → Chord → resolve → Action → App` |
 
@@ -455,10 +385,11 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
   子菜单用 `MENUS` 表标注组名。帮助页也从 `BINDINGS` 生成。
 - **新增快捷键 = 往 `BINDINGS` 加一行**（+ 若需要，在 `App::apply` 处理该
   `Action`）。无需改事件循环、无需改 UI、无需手写 which-key。
-- **`:` 命令**：`command.rs` 维护 `(名字, 说明, Action)` 表；`parse` 取第一个词
-  匹配并补全。新增命令同样是一行，补全自动生效。
-- **测试**：`keys.rs` 的 `resolve`/`continuations` 与 `command.rs` 的 `parse`
-  是纯函数，单测覆盖；渲染用 `TestBackend` 快照。
+- **页面菜单**：`menu.rs` 维护每个页签的 `MenuItem` 表（按键 / 双语说明 / 动作）；
+  `menu::resolve(tab, chord)` 负责按键解析，`widgets::menu_bar` 负责底栏渲染与宽度
+  自适应。新增页面动作同样是一行。
+- **测试**：`keys.rs` 的 `resolve`/`continuations` 与 `menu.rs` 的 `resolve` /
+  冲突检查是纯函数，单测覆盖；渲染用 `TestBackend` 快照。
 
 ### 示例（新增一个「锁定服务器」动作）
 
@@ -503,8 +434,7 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   配对，保存凭证与配置，仅直连）、ping（探测 + 认证 Ping）、reconnect（校验指纹 → 认证 → 同步）；
   配置项设置 / 重置（`Config::set/unset` 原子写盘）；工作区列表、切换、初始化与体检
   （`workspaces.list` / `set_current` / `init`、`DoctorService::run`）。
-- 本地交互：主题（`:theme` / `Space v t`）、排序（`:sort` / `Space v s`）、
-  `:echo` / `:clear` / `:reload`、which-key、命令补全、多选、帮助 / 键位浏览器。
+- 本地交互：主题（`Space v t`）、排序（`Space v s`）、which-key、多选、帮助 / 键位浏览器。
 
 **异步桥**：TUI 事件循环是阻塞的；`mods.list` 等异步读在后台 tokio 任务里跑，
 完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧 `App::tick` 排空并刷新。
@@ -512,9 +442,9 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 阶段 / 进度事件由 `UiTaskObserver`（实现 `port::TaskObserver`）汇聚成 `Msg::Notice`
 送回，右下角看板统一渲染（见「右下角提示 / 状态 / 进度组件」）。
 
-**待接线**：其余 `:` 命令仍为接线中（如 `server mod add`、`workspace remove`、
-`config edit`、`plugin setup/call`、`remote disconnect/revoke`）。
-写动作继续复用同一异步桥 + 表单 / 确认 / 信息浮层逐步接入。
+**待接线**：部分服务命令仍为接线中（如 `server mod add`、`workspace remove`、
+`config edit`、`plugin setup/call`、`remote disconnect/revoke`），由 `Space` leader
+或页面菜单触达。写动作继续复用同一异步桥 + 表单 / 确认 / 信息浮层逐步接入。
 
 接法固定：读走 `tui/live.rs` 的 `tab_rows`，动作在 `app::run_id` 加分派；新增
-快捷键仍是往 `keys::BINDINGS` 加一行。
+全局快捷键往 `keys::BINDINGS` 加一行，新增页面动作往 `menu.rs` 的菜单表加一行。

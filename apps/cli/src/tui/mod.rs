@@ -15,12 +15,12 @@
 //! - [`run`]：唯一接触终端的事件循环。
 
 mod app;
-mod command;
 mod data;
 mod edit;
 mod form;
 mod keys;
 mod live;
+mod menu;
 mod model;
 mod msg;
 mod notice;

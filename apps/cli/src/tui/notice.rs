@@ -50,6 +50,7 @@ use std::time::{Duration, Instant};
 
 /// 屏幕角落
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[allow(dead_code)] // 组件对外契约：支持四角，当前默认右下
 pub(crate) enum Corner {
     /// 右下（默认，最不干扰阅读）
     #[default]
@@ -331,7 +332,8 @@ impl NoticeBoard {
         &self.config
     }
 
-    /// 替换配置（`:` 命令等运行时调整外观）
+    /// 替换配置（运行时调整外观）
+    #[allow(dead_code)] // 组件对外契约：供页面或配置入口调整外观
     pub(crate) fn set_config(&mut self, config: NoticeConfig) {
         self.config = config;
     }

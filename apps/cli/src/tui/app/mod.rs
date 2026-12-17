@@ -1,7 +1,7 @@
 //! TUI 应用状态机（纯逻辑，不碰终端）
 //!
-//! 按键由 [`super::keys`] 折算成语义 [`Action`]，`App` 只把动作变成状态变更；
-//! 渲染层只读 `App`。`:` 命令经 [`super::command`] 解析。终端隔离在事件循环里，
+//! 按键由 [`super::keys`] 折算成语义 [`Action`]，页面菜单键由 [`super::menu`]
+//! 解析；`App` 只把动作变成状态变更，渲染层只读 `App`。终端隔离在事件循环里，
 //! 因此状态迁移可单测（见文末）。
 
 use std::collections::BTreeSet;
@@ -9,11 +9,11 @@ use std::sync::mpsc::Receiver;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use super::command::{self, LocalCmd, Parsed};
 use super::data::{DataSource, StartResult};
 use super::edit::LineEdit;
 use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
 use super::keys::{self, Action, Chord, Mode, Resolve};
+use super::menu;
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
 use super::msg::{Msg, PluginVerb, StatusUpdate};
 use super::notice::{Level, Notice, NoticeBoard};
@@ -245,8 +245,6 @@ pub(crate) enum Pane {
 enum TextTarget {
     /// 控制台命令
     Console,
-    /// `:` 命令
-    Command,
     /// `/` 搜索
     Search,
 }
@@ -294,8 +292,6 @@ pub(crate) struct App {
     pending_stop: BTreeSet<String>,
     /// 控制台输入缓冲（带光标位置，可编辑中间字符）
     pub(crate) input: LineEdit,
-    /// `:` 命令缓冲
-    pub(crate) command_line: LineEdit,
     /// `/` 搜索缓冲
     pub(crate) search: LineEdit,
     /// 控制台命令历史（↑ / ↓ 回看）
@@ -386,7 +382,6 @@ impl App {
             pending_start: std::collections::BTreeMap::new(),
             pending_stop: BTreeSet::new(),
             input: LineEdit::new(),
-            command_line: LineEdit::new(),
             search: LineEdit::new(),
             input_history: Vec::new(),
             history_pos: None,
@@ -819,7 +814,6 @@ impl App {
         }
         match self.mode {
             Mode::Insert => self.text_input(chord, TextTarget::Console),
-            Mode::Command => self.text_input(chord, TextTarget::Command),
             Mode::Search => self.text_input(chord, TextTarget::Search),
             Mode::Normal | Mode::Select => self.normal_key(chord),
         }
@@ -910,6 +904,15 @@ impl App {
         if matches!(resolved, Resolve::None) && self.mode == Mode::Select {
             resolved = keys::resolve(Mode::Normal, &self.prefix, chord);
         }
+        // 页面菜单：Normal 且无前缀时，未命中全局绑定的按键交给当前页菜单
+        if matches!(resolved, Resolve::None)
+            && self.mode == Mode::Normal
+            && self.prefix.is_empty()
+            && let Some(action) = menu::resolve(self.tab, chord)
+        {
+            self.apply(action);
+            return;
+        }
         match resolved {
             Resolve::Execute(action) => {
                 self.prefix.clear();
@@ -979,7 +982,6 @@ impl App {
     fn buffer_mut(&mut self, target: TextTarget) -> &mut LineEdit {
         match target {
             TextTarget::Console => &mut self.input,
-            TextTarget::Command => &mut self.command_line,
             TextTarget::Search => &mut self.search,
         }
     }
@@ -1014,11 +1016,6 @@ impl App {
                     Err(err) => self.set_toast(err),
                 }
             }
-            TextTarget::Command => {
-                let line = self.command_line.take();
-                self.mode = Mode::Normal;
-                self.execute_parsed(command::parse(&line));
-            }
             TextTarget::Search => {
                 self.set_toast(pick(
                     self.lang,
@@ -1027,19 +1024,6 @@ impl App {
                 ));
                 self.mode = Mode::Normal;
             }
-        }
-    }
-
-    fn execute_parsed(&mut self, parsed: Parsed) {
-        match parsed {
-            Parsed::Action(action) => self.apply(action),
-            Parsed::Local(cmd) => self.execute_local(cmd),
-            Parsed::Run(id) => self.run_id(&id),
-            Parsed::Unknown(word) => self.set_toast(pick(
-                self.lang,
-                format!("未知命令：{word}"),
-                format!("unknown command: {word}"),
-            )),
         }
     }
 
@@ -1100,7 +1084,7 @@ impl App {
             }
             return;
         }
-        let desc = command::desc_of(id, self.lang).unwrap_or(id);
+        let desc = menu::desc_of(id, self.lang).unwrap_or(id);
         self.set_toast(pick(
             self.lang,
             format!("{desc}：功能接线中"),
@@ -2001,10 +1985,6 @@ impl App {
             Action::CycleTheme => self.cycle_theme(),
             Action::CycleSort => self.sort_next(),
             Action::ServerSettings => self.open_settings(),
-            Action::EnterCommand => {
-                self.mode = Mode::Command;
-                self.command_line.clear();
-            }
             Action::EnterSearch => {
                 self.mode = Mode::Search;
                 self.search.clear();
@@ -2069,7 +2049,7 @@ impl App {
             self.help_open = false;
         } else if self.keymap_open {
             self.keymap_open = false;
-        } else if matches!(self.mode, Mode::Insert | Mode::Command | Mode::Search) {
+        } else if matches!(self.mode, Mode::Insert | Mode::Search) {
             self.mode = Mode::Normal;
         } else if self.mode == Mode::Select {
             self.selection.clear();
@@ -3225,132 +3205,6 @@ impl App {
         }
     }
 
-    /// 执行 TUI 本地命令
-    fn execute_local(&mut self, cmd: LocalCmd) {
-        match cmd {
-            LocalCmd::Theme(arg) => {
-                if arg.is_empty() {
-                    self.set_toast(pick(
-                        self.lang,
-                        format!("当前主题：{}", self.theme_name),
-                        format!("current theme: {}", self.theme_name),
-                    ));
-                } else if arg == "next" {
-                    self.cycle_theme();
-                } else if self.set_theme(&arg) {
-                    self.set_toast(pick(
-                        self.lang,
-                        format!("主题：{}", self.theme_name),
-                        format!("theme: {}", self.theme_name),
-                    ));
-                } else {
-                    self.set_toast(pick(
-                        self.lang,
-                        format!("未知主题：{arg}"),
-                        format!("unknown theme: {arg}"),
-                    ));
-                }
-            }
-            LocalCmd::Echo(msg) => self.set_toast(msg),
-            LocalCmd::Clear => {
-                self.console.clear();
-                self.set_toast(pick(
-                    self.lang,
-                    "已清空控制台显示",
-                    "console display cleared",
-                ));
-            }
-            LocalCmd::Reload => {
-                self.reload_workspace();
-                self.reload_console();
-                self.refresh_tab();
-                self.set_toast(pick(self.lang, "已刷新", "refreshed"));
-            }
-            LocalCmd::Sort(arg) => {
-                if arg.is_empty() {
-                    self.sort_next();
-                } else if self.sort_by_key(&arg) {
-                    self.set_toast(pick(
-                        self.lang,
-                        format!("排序：{arg}"),
-                        format!("sort: {arg}"),
-                    ));
-                } else {
-                    self.set_toast(pick(
-                        self.lang,
-                        format!("未知排序键：{arg}"),
-                        format!("unknown sort key: {arg}"),
-                    ));
-                }
-            }
-            LocalCmd::Notice(arg) => self.configure_notice(&arg),
-        }
-    }
-
-    /// 运行时调整角落通知组件配置（`:` 命令 / 常用自定义）
-    ///
-    /// 支持：`br|tr|bl|tl` 切角落、`width <n>` 设最大宽度、`border on|off`，
-    /// 空参数显示当前配置。所有改动只影响下帧渲染，无需重连后端。
-    fn configure_notice(&mut self, arg: &str) {
-        use super::notice::Corner;
-        let arg = arg.trim();
-        let mut cfg = self.notice.config().clone();
-        if arg.is_empty() {
-            let corner = match cfg.corner {
-                Corner::BottomRight => "right-bottom",
-                Corner::TopRight => "right-top",
-                Corner::BottomLeft => "left-bottom",
-                Corner::TopLeft => "left-top",
-            };
-            self.set_toast(pick(
-                self.lang,
-                format!(
-                    "通知角落：{corner} · 宽度 {} · 边框 {}",
-                    cfg.max_width,
-                    if cfg.border { "on" } else { "off" }
-                ),
-                format!(
-                    "notice corner: {corner} · width {} · border {}",
-                    cfg.max_width,
-                    if cfg.border { "on" } else { "off" }
-                ),
-            ));
-            return;
-        }
-        let mut parts = arg.split_whitespace();
-        let head = parts.next().unwrap_or_default();
-        let rest = parts.next();
-        match (head, rest) {
-            ("br", _) => cfg.corner = Corner::BottomRight,
-            ("tr", _) => cfg.corner = Corner::TopRight,
-            ("bl", _) => cfg.corner = Corner::BottomLeft,
-            ("tl", _) => cfg.corner = Corner::TopLeft,
-            ("width", Some(n)) => match n.parse::<u16>() {
-                Ok(w) if w >= 16 => cfg.max_width = w,
-                _ => {
-                    self.set_toast(pick(
-                        self.lang,
-                        "宽度需为 ≥16 的整数",
-                        "width must be an integer ≥16",
-                    ));
-                    return;
-                }
-            },
-            ("border", Some("on")) => cfg.border = true,
-            ("border", Some("off")) => cfg.border = false,
-            _ => {
-                self.set_toast(pick(
-                    self.lang,
-                    "用法：:notice br|tr|bl|tl | width <n> | border on|off",
-                    "usage: :notice br|tr|bl|tl | width <n> | border on|off",
-                ));
-                return;
-            }
-        }
-        self.notice.set_config(cfg);
-        self.set_toast(pick(self.lang, "通知配置已更新", "notice config updated"));
-    }
-
     /// 排序键循环
     const SORT_KEYS: &'static [&'static str] = &["name", "status", "origin"];
 
@@ -3365,6 +3219,7 @@ impl App {
         ));
     }
 
+    #[cfg(test)]
     fn set_theme(&mut self, arg: &str) -> bool {
         let name: &'static str = match arg {
             "hc" | "contrast" => "high-contrast",
@@ -3498,25 +3353,25 @@ mod tests {
     }
 
     #[test]
-    fn command_mode_parses_and_quits() {
+    fn colon_no_longer_enters_command_mode() {
         let mut a = app();
         a.handle_chord(chord(KeyCode::Char(':')));
-        assert_eq!(a.mode, Mode::Command);
-        a.handle_chord(chord(KeyCode::Char('q')));
-        a.handle_chord(chord(KeyCode::Enter));
-        assert!(a.should_quit);
+        assert_eq!(a.mode, Mode::Normal);
+        assert!(!a.should_quit);
     }
 
     #[test]
-    fn command_mode_runs_service_command() {
+    fn page_menu_keys_run_current_page_actions() {
         let mut a = app();
-        a.handle_chord(chord(KeyCode::Char(':')));
-        for c in "server start".chars() {
-            a.handle_chord(chord(KeyCode::Char(c)));
-        }
-        a.handle_chord(chord(KeyCode::Enter));
-        assert_eq!(a.mode, Mode::Normal);
-        assert!(a.toast.is_some());
+        a.handle_chord(chord(KeyCode::Char('s')));
+        assert!(a.toast.is_some(), "服务器页菜单 s 应触发启动");
+        a.apply(Action::Tab(2));
+        assert_eq!(a.tab, Tab::Backups);
+        a.handle_chord(chord(KeyCode::Char('c')));
+        assert!(
+            a.toast.as_deref().is_some_and(|t| t.contains("备份")),
+            "备份页菜单 c 应触发创建备份"
+        );
     }
 
     #[test]
@@ -3582,16 +3437,16 @@ mod tests {
     #[test]
     fn set_theme_by_name_and_unknown_keeps() {
         let mut a = app();
-        a.execute_local(LocalCmd::Theme("light".into()));
+        assert!(a.set_theme("light"));
         assert_eq!(a.theme_name, "light");
-        a.execute_local(LocalCmd::Theme("nope".into()));
+        assert!(!a.set_theme("nope"));
         assert_eq!(a.theme_name, "light");
     }
 
     #[test]
     fn sort_by_status_puts_running_first() {
         let mut a = app();
-        a.execute_local(LocalCmd::Sort("status".into()));
+        assert!(a.sort_by_key("status"));
         assert_eq!(a.view.servers[0].status, StatusKind::Running);
         // 选中项按名字保留（初始选中 survival）
         assert_eq!(a.view.servers[a.view.selected].name, "survival");
@@ -3607,16 +3462,16 @@ mod tests {
     }
 
     #[test]
-    fn echo_sets_toast() {
+    fn set_toast_sets_message() {
         let mut a = app();
-        a.execute_local(LocalCmd::Echo("hi".into()));
+        a.set_toast("hi");
         assert_eq!(a.toast.as_deref(), Some("hi"));
     }
 
     #[test]
     fn toast_expires_after_ttl() {
         let mut a = app();
-        a.execute_local(LocalCmd::Echo("hi".into()));
+        a.set_toast("hi");
         // 未到期：保留
         a.expire_toast(std::time::Instant::now());
         assert_eq!(a.toast.as_deref(), Some("hi"));
@@ -3635,14 +3490,6 @@ mod tests {
         assert_eq!(a.toast.as_deref(), Some("second"));
         let second = a.toast_deadline.expect("deadline set");
         assert!(second >= first);
-    }
-
-    #[test]
-    fn clear_empties_console_display() {
-        let mut a = app();
-        assert!(!a.console.is_empty());
-        a.execute_local(LocalCmd::Clear);
-        assert!(a.console.is_empty());
     }
 
     #[test]
@@ -4962,18 +4809,6 @@ mod tests {
         assert_eq!(a.input.text(), "list");
         a.handle_chord(chord(KeyCode::Down));
         assert!(a.input.is_empty());
-    }
-
-    #[test]
-    fn command_input_supports_cursor_movement() {
-        let mut a = app();
-        a.apply(Action::EnterCommand);
-        for c in "abc".chars() {
-            a.handle_chord(chord(KeyCode::Char(c)));
-        }
-        a.handle_chord(chord(KeyCode::Left));
-        a.handle_chord(chord(KeyCode::Char('X')));
-        assert_eq!(a.command_line.text(), "abXc");
     }
 
     /// 后台状态回填：更新视图、清除在途标记，并推进「启动等待」

@@ -359,3 +359,42 @@ fn narrow_toast_has_own_background_not_stale_hint_blocks() {
         "提示文字下方不得残留快捷键高亮色块背景"
     );
 }
+
+#[test]
+fn bottom_menu_is_page_specific() {
+    use crate::tui::keys::Action;
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    let compact = |app: &App| {
+        let text = render_app(160, 30, app).join("\n");
+        text.chars().filter(|c| *c != ' ').collect::<String>()
+    };
+    let text = compact(&app);
+    assert!(text.contains("启动"), "服务器页菜单应显示启动:\n{text}");
+    assert!(text.contains("停止"), "服务器页菜单应显示停止:\n{text}");
+
+    app.apply(Action::Tab(2));
+    let text = compact(&app);
+    assert!(
+        text.contains("创建备份"),
+        "备份页菜单应显示创建备份:\n{text}"
+    );
+    assert!(
+        text.contains("删除快照"),
+        "备份页菜单应显示删除快照:\n{text}"
+    );
+
+    app.apply(Action::Tab(3));
+    let text = compact(&app);
+    assert!(
+        text.contains("修复Mod"),
+        "Mod 页菜单应显示修复 Mod:\n{text}"
+    );
+
+    app.apply(Action::Tab(4));
+    let text = compact(&app);
+    assert!(
+        text.contains("扫描Java"),
+        "Java 页菜单应显示扫描 Java:\n{text}"
+    );
+}

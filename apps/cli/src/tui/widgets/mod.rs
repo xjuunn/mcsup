@@ -11,6 +11,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wr
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::keys::{self, Binding, Chord, Mode};
+use super::menu::MenuItem;
 use super::theme::{StatusKind, Theme};
 use crate::i18n::pick;
 use crate::locale::Lang;
@@ -65,7 +66,6 @@ pub(crate) fn mode_badge(theme: Theme, mode: Mode) -> Span<'static> {
         Mode::Normal => (" NORMAL ", theme.accent),
         Mode::Insert => (" INSERT ", theme.running),
         Mode::Select => (" SELECT ", theme.accent_alt),
-        Mode::Command => (" COMMAND ", theme.starting),
         Mode::Search => (" SEARCH ", theme.stopping),
     };
     Span::styled(
@@ -111,22 +111,53 @@ pub(crate) fn header(frame: &mut Frame<'_>, area: Rect, theme: Theme, workspace:
     frame.render_widget(Paragraph::new(right).alignment(Alignment::Right), pad);
 }
 
-/// 底部状态栏：模式徽标 + 快捷键提示 + 右侧临时提示（toast）
-pub(crate) fn status_bar(
+/// 底部页面菜单栏：模式徽标 + 当前页独立菜单 + 右侧临时提示（toast）
+///
+/// 菜单项按可用宽度自适应：优先展示前面的动作，放不下的以 `…` 收尾；有提示时
+/// 在右侧预留提示区域，避免菜单按键高亮色块与提示文字重叠。
+pub(crate) fn menu_bar(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
     mode: Mode,
-    hints: &[(&str, &str)],
+    items: &[MenuItem],
+    lang: Lang,
     toast: Option<&str>,
 ) {
     let block = Block::default().style(Style::default().bg(theme.footer_bg));
     frame.render_widget(block, area);
+    let pad = Rect {
+        x: area.x + 1,
+        y: area.y,
+        width: area.width.saturating_sub(2),
+        height: area.height,
+    };
+    if pad.width == 0 || pad.height == 0 {
+        return;
+    }
+
+    let toast_text = toast.map(|msg| truncate(msg, pad.width.saturating_sub(1) as usize));
+    let toast_w = toast_text
+        .as_ref()
+        .map_or(0, |text| dw(text).saturating_add(1).min(pad.width as usize));
+    let reserve_right = if toast_text.is_some() { toast_w + 2 } else { 0 };
+    let mode_w = dw(mode.label()) + 2;
+    let menu_avail = (pad.width as usize).saturating_sub(mode_w + 1 + reserve_right);
 
     let mut spans: Vec<Span<'_>> = vec![mode_badge(theme, mode), Span::raw(" ")];
-    for (i, (key, desc)) in hints.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::styled("  ", Style::default()));
+    let mut used = 0usize;
+    let mut hidden = false;
+    for (idx, item) in items.iter().enumerate() {
+        let key = item.key.label();
+        let desc = item.desc.get(lang);
+        let item_w = dw(&key) + dw(desc) + 3;
+        let need = item_w + usize::from(idx > 0) * 2;
+        if used + need > menu_avail {
+            hidden = true;
+            break;
+        }
+        if idx > 0 {
+            spans.push(Span::raw("  "));
         }
         spans.push(Span::styled(
             format!(" {key} "),
@@ -139,22 +170,18 @@ pub(crate) fn status_bar(
             format!(" {desc}"),
             Style::default().fg(theme.dim),
         ));
+        used += need;
     }
-    let pad = Rect {
-        x: area.x + 1,
-        y: area.y,
-        width: area.width.saturating_sub(2),
-        height: area.height,
-    };
+    if hidden && used + 2 <= menu_avail {
+        spans.push(Span::styled(" …", Style::default().fg(theme.faint)));
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)), pad);
-    if let Some(msg) = toast {
-        // 提示优先、且不得残留被遮挡的快捷键色块：为提示划出独立矩形，
-        // 先 Clear 并用状态栏底色铺满，再画文字。否则右对齐文字会压在快捷键
-        // 的高亮色块上——文字是提示、背景仍是色块，像花屏。
-        let text = truncate(msg, pad.width.saturating_sub(1) as usize);
-        let tw = u16::try_from(dw(&text)).unwrap_or(pad.width).min(pad.width);
-        // 右侧留 1 列内边距；宽度不足时退化为整条 pad
-        let tw = tw.saturating_add(1).min(pad.width);
+
+    if let Some(text) = toast_text {
+        let tw = u16::try_from(dw(&text))
+            .unwrap_or(pad.width)
+            .saturating_add(1)
+            .min(pad.width);
         let rect = Rect {
             x: pad.right().saturating_sub(tw),
             y: pad.y,
@@ -417,51 +444,6 @@ pub(crate) fn keymap_overlay(
         format!("keymap · {} (Esc to close)", mode.label()),
     );
     let block = panel(theme, &title, true);
-    frame.render_widget(Paragraph::new(lines).block(block), rect);
-}
-
-/// 命令补全候选（`:` 模式）：底部弹出，最多 6 条
-pub(crate) fn completions(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    theme: Theme,
-    items: &[(&'static str, &'static str)],
-    lang: Lang,
-) {
-    if items.is_empty() {
-        return;
-    }
-    let show = items.len().min(6);
-    let name_w = max_width(items.iter().take(show).map(|(n, _)| *n));
-    let desc_w = max_width(items.iter().take(show).map(|(_, d)| *d));
-    let content_w = name_w + 3 + desc_w;
-    let width = (u16::try_from(content_w).unwrap_or(u16::MAX))
-        .saturating_add(4)
-        .min(area.width);
-    let height = u16::try_from(show)
-        .unwrap_or(6)
-        .saturating_add(2)
-        .min(area.height);
-    let y = area.bottom().saturating_sub(height);
-    let rect = Rect::new(area.x + 1, y, width, height);
-    frame.render_widget(Clear, rect);
-
-    let lines: Vec<Line<'_>> = items
-        .iter()
-        .take(show)
-        .map(|(name, desc)| {
-            Line::from(vec![
-                Span::styled(
-                    format!(" {}", pad(name, name_w)),
-                    Style::default()
-                        .fg(theme.accent_alt)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("  {desc}"), Style::default().fg(theme.dim)),
-            ])
-        })
-        .collect();
-    let block = panel(theme, crate::i18n::text(lang, "补全", "completions"), true);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
 }
 

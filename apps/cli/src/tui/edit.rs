@@ -50,13 +50,6 @@ impl LineEdit {
         self.text.clear();
         self.cursor = 0;
     }
-
-    /// 取出文本并重置为空（提交时用）
-    pub(crate) fn take(&mut self) -> String {
-        self.cursor = 0;
-        std::mem::take(&mut self.text)
-    }
-
     /// 在光标处插入一个字符
     pub(crate) fn insert_char(&mut self, ch: char) {
         let byte = self.byte_at(self.cursor);
