@@ -47,7 +47,7 @@ fn header_shows_brand_and_workspace() {
 
 #[test]
 fn server_list_renders_names_and_status() {
-    let text = screen_text(100, 30);
+    let text = screen_text(160, 30);
     assert!(text.contains("survival"), "服务器名缺失:\n{text}");
     assert!(text.contains("运"), "状态文案缺失:\n{text}");
     assert!(text.contains("控"), "控制台面板标题缺失:\n{text}");
@@ -56,24 +56,26 @@ fn server_list_renders_names_and_status() {
 #[test]
 fn wide_layout_has_side_by_side_panels() {
     // 宽屏：服务器列表与控制台并排，两面板标题应出现在同一行附近
-    let text = screen_text(120, 30);
+    let text = screen_text(160, 30);
     assert!(text.contains("服"), "列表面板缺失:\n{text}");
     assert!(text.contains("控"), "控制台面板缺失:\n{text}");
 }
 
 #[test]
 fn narrow_layout_shows_only_focused_pane() {
-    // 窄屏（< 80）只显示当前聚焦的一栏：默认只显示服务器列表
+    // 窄屏（< 120）只显示当前聚焦的一栏：默认只显示服务器列表
     let mut app = App::new(Box::new(SampleSource::new()));
-    let text = render_app(60, 30, &app).join("\n");
-    assert!(text.contains("survival"), "窄屏列表面板缺失:\n{text}");
-    assert!(
-        !text.contains("Starting minecraft"),
-        "窄屏默认不应显示控制台:\n{text}"
-    );
+    for width in [60, 90, 119] {
+        let text = render_app(width, 30, &app).join("\n");
+        assert!(text.contains("survival"), "窄屏列表面板缺失:\n{text}");
+        assert!(
+            !text.contains("Starting minecraft"),
+            "窄屏默认不应显示控制台:\n{text}"
+        );
+    }
     // 在列表项上回车：隐藏列表，只显示控制台
     app.apply(crate::tui::keys::Action::Confirm);
-    let text = render_app(60, 30, &app).join("\n");
+    let text = render_app(119, 30, &app).join("\n");
     assert!(
         text.contains("Starting minecraft"),
         "聚焦后应显示控制台:\n{text}"

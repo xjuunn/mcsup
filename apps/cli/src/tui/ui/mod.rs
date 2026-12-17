@@ -199,7 +199,7 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme) {
     } else {
         panes::PaneFocus::Primary
     };
-    let layout = panes::responsive_split(area, area.width >= 80, focus, 38, 62);
+    let layout = panes::responsive_split(area, focus, 38, 62);
 
     if let Some(list_area) = layout.primary {
         if app.view.servers.is_empty() {
