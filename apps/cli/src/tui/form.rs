@@ -59,7 +59,11 @@ impl Field {
     }
 }
 
-/// 单步表单：一次只显示一项，回车推进到下一项，最后一项回车提交
+/// 表格式表单：一次显示全部字段列表，上下（j/k）选择，回车进入行内编辑
+///
+/// 浏览态左侧为 label、右侧为当前值；回车在右侧值上直接编辑（文本就地输入、
+/// 选择项用左右切换），回车确认编辑，`Ctrl+S` 保存，`Esc` 在编辑态撤销修改、
+/// 在浏览态取消整个表单。
 pub(crate) struct Form {
     /// 标题
     pub(crate) title: String,
@@ -67,6 +71,12 @@ pub(crate) struct Form {
     pub(crate) fields: Vec<Field>,
     /// 当前字段下标
     pub(crate) selected: usize,
+    /// 正在行内编辑的字段下标（`None` = 浏览态）
+    editing: Option<usize>,
+    /// 进入编辑前的原值（Esc 撤销用）
+    edit_backup: Option<String>,
+    /// 文本编辑光标（字符下标）
+    edit_cursor: usize,
 }
 
 /// 处理一个按键后的结果
@@ -86,43 +96,134 @@ impl Form {
             title: title.into(),
             fields,
             selected: 0,
+            editing: None,
+            edit_backup: None,
+            edit_cursor: 0,
         }
     }
 
-    /// 当前字段
-    pub(crate) fn current(&self) -> Option<&Field> {
-        self.fields.get(self.selected)
+    /// 是否正在行内编辑
+    pub(crate) fn is_editing(&self) -> bool {
+        self.editing.is_some()
     }
 
-    /// 进度 `(当前, 总数)`（1 起）
-    pub(crate) fn step(&self) -> (usize, usize) {
-        (self.selected + 1, self.fields.len())
+    /// 正在编辑的字段下标
+    pub(crate) fn editing(&self) -> Option<usize> {
+        self.editing
     }
 
-    /// 是否在最后一项
-    pub(crate) fn is_last(&self) -> bool {
-        self.selected + 1 >= self.fields.len()
+    /// 文本编辑光标（字符下标）
+    pub(crate) fn edit_cursor(&self) -> usize {
+        self.edit_cursor
+    }
+
+    /// 点击选中某一行；若正在编辑则先结束编辑（保留当前值）
+    pub(crate) fn select(&mut self, index: usize) {
+        if index >= self.fields.len() {
+            return;
+        }
+        if self.editing.is_some() {
+            self.editing = None;
+            self.edit_backup = None;
+        }
+        self.selected = index;
+    }
+
+    /// 开始编辑当前选中字段
+    pub(crate) fn begin_edit(&mut self) -> bool {
+        let Some(field) = self.fields.get(self.selected) else {
+            return false;
+        };
+        self.editing = Some(self.selected);
+        self.edit_backup = Some(field.value.clone());
+        self.edit_cursor = field.value.chars().count();
+        true
     }
 
     /// 处理按键
-    ///
-    /// 文本字段自动聚焦（直接输入即改值）；选择字段用左右键切换取值；
-    /// `Tab` / `↓` 下一项，`Shift+Tab` / `↑` 上一项，`Enter` 推进 / 最后一项提交。
     pub(crate) fn handle(&mut self, chord: Chord) -> FormOutcome {
+        if self.editing.is_some() {
+            return self.handle_editing(chord);
+        }
         match chord.code {
             KeyCode::Esc => return FormOutcome::Cancel,
-            KeyCode::Tab | KeyCode::Down => self.next(),
-            KeyCode::BackTab | KeyCode::Up => self.prev(),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.prev(),
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.next(),
             KeyCode::Enter => {
-                if self.is_last() {
-                    return FormOutcome::Submit(self.collect());
-                }
-                self.next();
+                self.begin_edit();
             }
-            KeyCode::Left => self.cycle_choice(-1),
-            KeyCode::Right => self.cycle_choice(1),
-            KeyCode::Backspace => self.pop_char(),
-            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => self.push_char(c),
+            KeyCode::Char('s') if chord.mods.contains(KeyModifiers::CONTROL) => {
+                return FormOutcome::Submit(self.collect());
+            }
+            KeyCode::Char('S') => return FormOutcome::Submit(self.collect()),
+            _ => {}
+        }
+        FormOutcome::None
+    }
+
+    fn handle_editing(&mut self, chord: Chord) -> FormOutcome {
+        let Some(idx) = self.editing else {
+            return FormOutcome::None;
+        };
+        let Some(field) = self.fields.get_mut(idx) else {
+            self.editing = None;
+            return FormOutcome::None;
+        };
+        match chord.code {
+            KeyCode::Esc => {
+                if let Some(backup) = self.edit_backup.take() {
+                    field.value = backup;
+                }
+                self.editing = None;
+                self.edit_cursor = 0;
+            }
+            KeyCode::Enter => {
+                self.editing = None;
+                self.edit_backup = None;
+            }
+            KeyCode::Left if matches!(field.kind, FieldKind::Text) => {
+                self.edit_cursor = self.edit_cursor.saturating_sub(1);
+            }
+            KeyCode::Right if matches!(field.kind, FieldKind::Text) => {
+                let len = field.value.chars().count();
+                self.edit_cursor = (self.edit_cursor + 1).min(len);
+            }
+            KeyCode::Home if matches!(field.kind, FieldKind::Text) => self.edit_cursor = 0,
+            KeyCode::End if matches!(field.kind, FieldKind::Text) => {
+                self.edit_cursor = field.value.chars().count();
+            }
+            KeyCode::Left | KeyCode::Up if matches!(field.kind, FieldKind::Choice(_)) => {
+                cycle_choice(field, -1);
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char(' ')
+                if matches!(field.kind, FieldKind::Choice(_)) =>
+            {
+                cycle_choice(field, 1);
+            }
+            KeyCode::Backspace if matches!(field.kind, FieldKind::Text) => {
+                if self.edit_cursor > 0 {
+                    let start = byte_at(&field.value, self.edit_cursor - 1);
+                    let end = byte_at(&field.value, self.edit_cursor);
+                    field.value.replace_range(start..end, "");
+                    self.edit_cursor -= 1;
+                }
+            }
+            KeyCode::Delete if matches!(field.kind, FieldKind::Text) => {
+                let len = field.value.chars().count();
+                if self.edit_cursor < len {
+                    let start = byte_at(&field.value, self.edit_cursor);
+                    let end = byte_at(&field.value, self.edit_cursor + 1);
+                    field.value.replace_range(start..end, "");
+                }
+            }
+            KeyCode::Char(c)
+                if !chord.mods.contains(KeyModifiers::CONTROL)
+                    && matches!(field.kind, FieldKind::Text) =>
+            {
+                let byte = byte_at(&field.value, self.edit_cursor);
+                field.value.insert(byte, c);
+                self.edit_cursor += 1;
+            }
             _ => {}
         }
         FormOutcome::None
@@ -133,39 +234,6 @@ impl Form {
             .iter()
             .map(|f| (f.key.clone(), f.value.clone()))
             .collect()
-    }
-
-    fn push_char(&mut self, c: char) {
-        if let Some(f) = self.fields.get_mut(self.selected)
-            && matches!(&f.kind, FieldKind::Text)
-        {
-            f.value.push(c);
-        }
-    }
-
-    fn pop_char(&mut self) {
-        if let Some(f) = self.fields.get_mut(self.selected)
-            && matches!(&f.kind, FieldKind::Text)
-        {
-            f.value.pop();
-        }
-    }
-
-    fn cycle_choice(&mut self, delta: isize) {
-        let Some(f) = self.fields.get_mut(self.selected) else {
-            return;
-        };
-        let options = match &f.kind {
-            FieldKind::Choice(options) => options.clone(),
-            FieldKind::Text => return,
-        };
-        if options.is_empty() {
-            return;
-        }
-        let idx = options.iter().position(|o| *o == f.value).unwrap_or(0);
-        let n = options.len().cast_signed();
-        let next = (idx.cast_signed() + delta).rem_euclid(n).cast_unsigned();
-        f.value.clone_from(&options[next]);
     }
 
     fn next(&mut self) {
@@ -181,6 +249,28 @@ impl Form {
             self.selected = (self.selected + n - 1) % n;
         }
     }
+}
+
+/// 字符下标 → 字节下标（越界时钳到字符串末尾）
+fn byte_at(text: &str, char_index: usize) -> usize {
+    text.char_indices()
+        .nth(char_index)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// 选择字段循环切换取值
+fn cycle_choice(field: &mut Field, delta: isize) {
+    let options = match &field.kind {
+        FieldKind::Choice(options) => options.clone(),
+        FieldKind::Text => return,
+    };
+    if options.is_empty() {
+        return;
+    }
+    let idx = options.iter().position(|o| *o == field.value).unwrap_or(0);
+    let n = options.len().cast_signed();
+    let next = (idx.cast_signed() + delta).rem_euclid(n).cast_unsigned();
+    field.value.clone_from(&options[next]);
 }
 
 /// 列表选择浮层：顶部过滤输入 + 可滚动列表，可显示「加载中」
@@ -438,28 +528,59 @@ mod tests {
         )
     }
 
+    fn ctrl(code: KeyCode) -> Chord {
+        Chord {
+            code,
+            mods: KeyModifiers::CONTROL,
+        }
+    }
+
     #[test]
-    fn form_advances_on_enter_and_submits_last() {
+    fn form_lists_all_fields_and_navigates_with_jk() {
         let mut f = sample();
-        // 第一项回车 → 第二项
-        assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
+        assert_eq!(f.fields.len(), 2);
+        f.handle(chord(KeyCode::Char('j')));
         assert_eq!(f.selected, 1);
-        // 最后一项回车 → 提交
-        match f.handle(chord(KeyCode::Enter)) {
+        f.handle(chord(KeyCode::Char('k')));
+        assert_eq!(f.selected, 0);
+        f.handle(chord(KeyCode::Down));
+        assert_eq!(f.selected, 1);
+        f.handle(chord(KeyCode::Up));
+        assert_eq!(f.selected, 0);
+    }
+
+    #[test]
+    fn form_enter_edits_text_inline_and_ctrl_s_submits() {
+        let mut f = sample();
+        // 浏览态直接输入无效
+        f.handle(chord(KeyCode::Char('9')));
+        assert_eq!(f.fields[0].value, "2048");
+        // 回车进入编辑，直接改值，回车确认，Ctrl+S 提交
+        assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
+        assert!(f.is_editing());
+        f.handle(chord(KeyCode::Backspace));
+        f.handle(chord(KeyCode::Char('0')));
+        assert_eq!(f.fields[0].value, "2040");
+        f.handle(chord(KeyCode::Enter));
+        assert!(!f.is_editing());
+        match f.handle(ctrl(KeyCode::Char('s'))) {
             FormOutcome::Submit(pairs) => {
-                assert_eq!(pairs[0], ("ram".to_owned(), "2048".to_owned()));
+                assert_eq!(pairs[0], ("ram".to_owned(), "2040".to_owned()));
             }
             _ => panic!("expected submit"),
         }
     }
 
     #[test]
-    fn form_text_autofocus_edits() {
+    fn form_edit_escape_reverts_value_and_list_escape_cancels() {
         let mut f = sample();
-        // 无需进入编辑：直接输入即改当前文本字段
+        f.handle(chord(KeyCode::Enter));
         f.handle(chord(KeyCode::Backspace));
-        f.handle(chord(KeyCode::Char('0')));
-        assert_eq!(f.fields[0].value, "2040");
+        assert_eq!(f.fields[0].value, "204");
+        assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::None));
+        assert_eq!(f.fields[0].value, "2048");
+        assert!(!f.is_editing());
+        assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::Cancel));
     }
 
     #[test]
@@ -472,19 +593,18 @@ mod tests {
     }
 
     #[test]
-    fn form_choice_cycles_with_arrows() {
+    fn form_choice_edits_with_arrows_after_enter() {
         let mut f = sample();
         f.selected = 1;
+        // 浏览态左右不修改值
+        f.handle(chord(KeyCode::Right));
+        assert_eq!(f.fields[1].value, "true");
+        f.handle(chord(KeyCode::Enter));
         f.handle(chord(KeyCode::Right));
         assert_eq!(f.fields[1].value, "false");
         f.handle(chord(KeyCode::Left));
         assert_eq!(f.fields[1].value, "true");
-    }
-
-    #[test]
-    fn form_esc_cancels() {
-        let mut f = sample();
-        assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::Cancel));
+        f.handle(chord(KeyCode::Enter));
     }
 
     #[test]

@@ -47,6 +47,11 @@ impl App {
                 }
             }
             ClickTarget::PickerChoose(index) => self.picker_choose(index),
+            ClickTarget::FormRow(index) => {
+                if let Some(Modal::Form { form, .. }) = self.modal.as_mut() {
+                    form.select(index);
+                }
+            }
             ClickTarget::Enter => self.handle_chord(Chord {
                 code: KeyCode::Enter,
                 mods: KeyModifiers::NONE,
@@ -72,6 +77,12 @@ impl App {
                 self.handle_click(target);
                 if self.view.selected == index {
                     self.on_confirm();
+                }
+            }
+            ClickTarget::FormRow(index) => {
+                if let Some(Modal::Form { form, .. }) = self.modal.as_mut() {
+                    form.select(index);
+                    form.begin_edit();
                 }
             }
             _ => self.handle_click(target),

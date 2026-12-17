@@ -14,6 +14,13 @@ fn chord(code: KeyCode) -> Chord {
     }
 }
 
+fn ctrl_s() -> Chord {
+    Chord {
+        code: KeyCode::Char('s'),
+        mods: KeyModifiers::CONTROL,
+    }
+}
+
 #[test]
 fn starts_normal_on_list() {
     let a = app();
@@ -152,6 +159,90 @@ fn server_settings_without_source_toasts() {
 }
 
 #[test]
+fn settings_form_lists_fields_and_inline_edits() {
+    use crate::tui::form::Field;
+    use std::sync::{Arc, Mutex};
+
+    struct SettingsSource {
+        saved: Arc<Mutex<Vec<(String, String)>>>,
+    }
+    impl DataSource for SettingsSource {
+        fn workspace(&self) -> WorkspaceView {
+            WorkspaceView::sample()
+        }
+        fn console(&self, _s: &str) -> Vec<ConsoleLine> {
+            Vec::new()
+        }
+        fn tab_rows(&self, _t: Tab, _s: Option<&str>) -> Vec<RowItem> {
+            Vec::new()
+        }
+        fn settings_form(&self, _name: &str) -> Result<Vec<Field>, String> {
+            Ok(vec![
+                Field::text("ram", "内存", "2048"),
+                Field::choice(
+                    "autostart",
+                    "自启",
+                    "true",
+                    vec!["true".to_owned(), "false".to_owned()],
+                ),
+            ])
+        }
+        fn apply_settings(
+            &self,
+            _name: &str,
+            pairs: &[(String, String)],
+        ) -> Result<String, String> {
+            *self.saved.lock().unwrap() = pairs.to_vec();
+            Ok("已保存".to_owned())
+        }
+    }
+
+    let saved = Arc::new(Mutex::new(Vec::new()));
+    let mut a = App::new(Box::new(SettingsSource {
+        saved: Arc::clone(&saved),
+    }));
+    a.apply(Action::Run(ActionId::ServerSet));
+    match &a.modal {
+        Some(Modal::Form {
+            form,
+            purpose: FormPurpose::Settings,
+        }) => {
+            assert_eq!(form.fields.len(), 2);
+            assert_eq!(form.selected, 0);
+            assert!(!form.is_editing());
+        }
+        _ => panic!("expected settings form"),
+    }
+    // j/k 上下切换
+    a.handle_chord(chord(KeyCode::Char('j')));
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => assert_eq!(form.selected, 1),
+        _ => panic!("expected form"),
+    }
+    a.handle_chord(chord(KeyCode::Char('k')));
+    // 回车编辑文本，回车确认
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(chord(KeyCode::Backspace));
+    a.handle_chord(chord(KeyCode::Char('0')));
+    a.handle_chord(chord(KeyCode::Enter));
+    // 下移编辑选择项，左右切换
+    a.handle_chord(chord(KeyCode::Down));
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(chord(KeyCode::Right));
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
+    assert!(a.modal.is_none());
+    let pairs = saved.lock().unwrap().clone();
+    assert_eq!(
+        pairs,
+        vec![
+            ("ram".to_owned(), "2040".to_owned()),
+            ("autostart".to_owned(), "false".to_owned())
+        ]
+    );
+}
+
+#[test]
 fn set_toast_sets_message() {
     let mut a = app();
     a.set_toast("hi");
@@ -257,9 +348,8 @@ fn java_install_opens_form_and_submits() {
             ..
         })
     ));
-    // 单步表单：第 1 项回车 → 第 2 项，第 2 项（最后）回车 → 提交
-    a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(chord(KeyCode::Enter));
+    // 表单列表默认值直接保存
+    a.handle_chord(ctrl_s());
     assert!(a.modal.is_none());
     // SampleSource 的 java_install 是空实现，但提示已设置
     assert!(a.toast.is_some());
@@ -323,8 +413,8 @@ fn server_create_requires_name() {
     a.handle_chord(chord(KeyCode::Enter)); // 选变体
     a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
     a.handle_chord(chord(KeyCode::Enter)); // 选版本 → 命名表单
-    // 名称默认空，直接回车提交
-    a.handle_chord(chord(KeyCode::Enter));
+    // 名称默认空，直接保存提交
+    a.handle_chord(ctrl_s());
     assert_eq!(a.toast.as_deref(), Some("服务器名不能为空"));
     // 仍停在命名表单
     assert!(matches!(
@@ -343,11 +433,13 @@ fn server_create_submits_with_name() {
     a.handle_chord(chord(KeyCode::Enter)); // 选变体
     a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
     a.handle_chord(chord(KeyCode::Enter)); // 选版本 → 命名表单
-    // 文本自动聚焦，直接输入名称
+    // 回车进入行内编辑，输入名称，回车确认，Ctrl+S 保存
+    a.handle_chord(chord(KeyCode::Enter));
     for c in "myserver".chars() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
-    a.handle_chord(chord(KeyCode::Enter)); // 最后一项 → 提交
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
     assert!(a.modal.is_none());
     assert!(a.toast.as_deref().unwrap_or_default().contains("正在创建"));
 }
@@ -448,10 +540,12 @@ fn server_create_modpack_walks_project_and_version() {
             ..
         })
     ));
+    a.handle_chord(chord(KeyCode::Enter));
     for c in "pack1".chars() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
     assert!(a.modal.is_none());
     let toast = a.toast.as_deref().unwrap_or_default();
     assert!(toast.contains("正在创建"));
@@ -900,7 +994,7 @@ fn config_set_and_unset_flow() {
             ..
         })
     ));
-    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
     assert!(
         a.toast
             .as_deref()

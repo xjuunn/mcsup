@@ -10,7 +10,7 @@ use super::super::hit::{ClickTarget, span_rect};
 use super::super::keys::{self, Binding, Chord, Mode};
 use super::super::render::RenderCtx;
 use super::super::theme::Theme;
-use super::{dw, max_width, pad, panel};
+use super::{dw, max_width, pad, panel, truncate};
 use crate::i18n::pick;
 use crate::locale::Lang;
 
@@ -377,111 +377,202 @@ pub(crate) fn info_modal(
     );
 }
 
-/// 单步表单模态：一次显示一项（自动聚焦文本 / 左右切选项）+ 可点击按钮，居中弹出
+/// 表格式表单模态：显示全部字段列表，上下/jk 选择，回车进入行内编辑
+#[allow(clippy::too_many_lines)] // 列表、行内编辑与按钮布局集中展示更直观
 pub(crate) fn form_modal(
     frame: &mut Frame<'_>,
     area: Rect,
     ctx: &mut RenderCtx<'_>,
     form: &crate::tui::form::Form,
 ) {
-    let width = area.width.min(60);
-    let height = 6u16.min(area.height);
+    let theme = ctx.theme;
+    let lang = ctx.lang;
+    let width = area.width.min(72);
+    let max_visible = usize::from(area.height.saturating_sub(4).max(1));
+    let total = form.fields.len();
+    let visible_rows = total.clamp(1, max_visible);
+    let height = u16::try_from(visible_rows)
+        .unwrap_or(u16::MAX)
+        .saturating_add(3)
+        .min(area.height);
     let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
     let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
     let popup = vertical.split(area)[0];
     let popup = horizontal.split(popup)[0];
     frame.render_widget(Clear, popup);
 
-    let (cur, total) = form.step();
-    let title = format!("{}（{cur}/{total}）", form.title);
-    let block = panel(ctx.theme, &title, true);
+    let title = if form.is_editing() {
+        pick(
+            lang,
+            format!("{} · 编辑", form.title),
+            format!("{} · editing", form.title),
+        )
+    } else {
+        form.title.clone()
+    };
+    let block = panel(theme, &title, true);
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
     if inner.height == 0 {
         return;
     }
     let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
-    if rows[0].height > 0 {
-        if let Some(f) = form.current() {
-            let label = Span::styled(format!("{} ", f.label), ctx.theme.accent_style());
-            let value = match &f.kind {
-                crate::tui::form::FieldKind::Text => Span::styled(
-                    format!("{}▏", f.value),
-                    Style::default()
-                        .fg(ctx.theme.fg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                crate::tui::form::FieldKind::Choice(_) => Span::styled(
-                    format!("◀ {} ▶", f.value),
-                    Style::default()
-                        .fg(ctx.theme.fg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-            };
-            frame.render_widget(Paragraph::new(Line::from(vec![label, value])), rows[0]);
-        }
-        ctx.hits.add(rows[0], ClickTarget::Enter);
-    }
+    let content = rows[0];
+    let footer = rows[1];
 
-    let step_label = if form.is_last() {
-        pick(ctx.lang, "完成", "finish")
+    let offset = if form.selected >= visible_rows {
+        form.selected + 1 - visible_rows
     } else {
-        pick(ctx.lang, "下一步", "next")
+        0
     };
-    let cancel_label = pick(ctx.lang, "取消", "cancel");
-    let confirm_chip = " Enter ";
-    let cancel_chip = " Esc ";
-    let confirm_w = dw(confirm_chip) + 1 + dw(&step_label);
-    let cancel_w = dw(cancel_chip) + 1 + dw(&cancel_label);
-    let bx = rows[1].x;
-    ctx.hits.add(
-        Rect::new(
-            bx,
-            rows[1].y,
-            u16::try_from(confirm_w)
-                .unwrap_or(u16::MAX)
-                .min(rows[1].width),
-            1,
-        ),
-        ClickTarget::Enter,
-    );
-    let cancel_x = bx.saturating_add(u16::try_from(confirm_w + 3).unwrap_or(u16::MAX));
-    ctx.hits.add(
-        Rect::new(
-            cancel_x,
-            rows[1].y,
-            u16::try_from(cancel_w)
-                .unwrap_or(u16::MAX)
-                .min(rows[1].width),
-            1,
-        ),
-        ClickTarget::Escape,
-    );
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                confirm_chip,
-                Style::default()
-                    .fg(ctx.theme.bg)
-                    .bg(ctx.theme.accent)
-                    .add_modifier(Modifier::BOLD),
+    let label_w = max_width(form.fields.iter().map(|f| f.label.as_str()));
+    let inner_w = content.width as usize;
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(visible_rows);
+    for i in offset..(offset + visible_rows).min(total) {
+        let Some(field) = form.fields.get(i) else {
+            break;
+        };
+        let selected = i == form.selected;
+        let editing = form.editing() == Some(i);
+        let marker = if selected { "▸" } else { " " };
+        let label = pad(&field.label, label_w);
+        let value_text = if editing {
+            match &field.kind {
+                crate::tui::form::FieldKind::Text => {
+                    text_with_cursor(&field.value, form.edit_cursor())
+                }
+                crate::tui::form::FieldKind::Choice(_) => format!("◀ {} ▶", field.value),
+            }
+        } else {
+            field.value.clone()
+        };
+        let left_w = 3 + label_w;
+        let gap_min = 2;
+        let max_value_w = inner_w.saturating_sub(left_w + gap_min).max(1);
+        let value_text = truncate(&value_text, max_value_w);
+        let value_w = dw(&value_text);
+        let gap = inner_w.saturating_sub(left_w + value_w).max(gap_min);
+        let row_style = if editing {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent_alt)
+                .add_modifier(Modifier::BOLD)
+        } else if selected {
+            theme.selected()
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        let value_style = if editing || selected {
+            row_style
+        } else {
+            Style::default().fg(theme.dim)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {marker} {label}"), row_style),
+            Span::styled(" ".repeat(gap), row_style),
+            Span::styled(value_text, value_style),
+        ]));
+        let y = content
+            .y
+            .saturating_add(u16::try_from(i - offset).unwrap_or(u16::MAX));
+        if y < content.bottom() {
+            ctx.hits.add(
+                Rect::new(content.x, y, content.width, 1),
+                ClickTarget::FormRow(i),
+            );
+        }
+    }
+    if total == 0 {
+        lines.push(Line::from(Span::styled(
+            pick(lang, "（无可设置项）", "(no settings)"),
+            Style::default().fg(theme.dim),
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), content);
+
+    let buttons: Vec<(&str, &str, ClickTarget)> = if form.is_editing() {
+        vec![
+            (
+                "Enter",
+                crate::i18n::text(lang, "确认", "confirm"),
+                ClickTarget::Enter,
             ),
-            Span::styled(format!(" {step_label}"), Style::default().fg(ctx.theme.dim)),
-            Span::raw("   "),
-            Span::styled(
-                cancel_chip,
-                Style::default()
-                    .fg(ctx.theme.bg)
-                    .bg(ctx.theme.crashed)
-                    .add_modifier(Modifier::BOLD),
+            (
+                "Esc",
+                crate::i18n::text(lang, "取消修改", "revert"),
+                ClickTarget::Escape,
             ),
-            Span::styled(
-                format!(" {cancel_label}"),
-                Style::default().fg(ctx.theme.dim),
+        ]
+    } else {
+        vec![
+            (
+                "Enter",
+                crate::i18n::text(lang, "编辑", "edit"),
+                ClickTarget::Enter,
             ),
-        ])),
-        rows[1],
-    );
+            (
+                "Ctrl+S",
+                crate::i18n::text(lang, "保存", "save"),
+                ClickTarget::Key(keys::ctrl('s')),
+            ),
+            (
+                "Esc",
+                crate::i18n::text(lang, "取消", "cancel"),
+                ClickTarget::Escape,
+            ),
+        ]
+    };
+    let mut spans: Vec<Span<'_>> = Vec::new();
+    let mut bx = footer.x;
+    for (i, (key, label, target)) in buttons.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("   "));
+            bx = bx.saturating_add(3);
+        }
+        let chip = format!(" {key} ");
+        let button_w = dw(&chip) + 1 + dw(label);
+        let rect_w = u16::try_from(button_w)
+            .unwrap_or(u16::MAX)
+            .min(footer.right().saturating_sub(bx));
+        if rect_w > 0 {
+            ctx.hits.add(Rect::new(bx, footer.y, rect_w, 1), *target);
+        }
+        let chip_bg = if matches!(target, ClickTarget::Escape) {
+            theme.crashed
+        } else {
+            theme.accent
+        };
+        spans.push(Span::styled(
+            chip,
+            Style::default()
+                .fg(theme.bg)
+                .bg(chip_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            format!(" {label}"),
+            Style::default().fg(theme.dim),
+        ));
+        bx = bx.saturating_add(u16::try_from(button_w).unwrap_or(u16::MAX));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), footer);
+}
+
+/// 在文本值中插入光标标记（`▏`）
+fn text_with_cursor(text: &str, cursor: usize) -> String {
+    let mut out = String::new();
+    let mut placed = false;
+    for (idx, ch) in text.chars().enumerate() {
+        if idx == cursor {
+            out.push('▏');
+            placed = true;
+        }
+        out.push(ch);
+    }
+    if !placed {
+        out.push('▏');
+    }
+    out
 }
 
 pub(crate) fn picker_modal(

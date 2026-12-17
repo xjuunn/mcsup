@@ -23,6 +23,8 @@ pub(crate) enum ClickTarget {
     SelectRow(usize),
     /// 选择器弹窗中点击某一项（下标为过滤后的列表下标）
     PickerChoose(usize),
+    /// 表单弹窗中点击某一字段行
+    FormRow(usize),
     /// 等价于按 Enter（弹窗确认 / 表单下一步）
     Enter,
     /// 等价于按 Esc（取消 / 关闭）
