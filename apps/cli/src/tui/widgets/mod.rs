@@ -8,7 +8,7 @@ use ratatui::layout::{Alignment, Constraint, Flex, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::keys::{self, Binding, Chord, Mode};
 use super::theme::{StatusKind, Theme};
@@ -1066,15 +1066,18 @@ fn progress_bar_cells(width: usize, ratio: Option<f64>, phase: u64) -> (String, 
 }
 
 /// 按显示宽度截断字符串，超出时以 `…` 收尾（CJK 按 2 列计）
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     if dw(s) <= max {
         return s.to_owned();
+    }
+    if max == 0 {
+        return String::new();
     }
     let budget = max.saturating_sub(1);
     let mut out = String::new();
     let mut used = 0;
     for ch in s.chars() {
-        let w = dw(&ch.to_string());
+        let w = UnicodeWidthChar::width(ch).unwrap_or(0);
         if used + w > budget {
             break;
         }
