@@ -16,6 +16,7 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use super::super::model::WorkspaceView;
 use super::super::theme::Theme;
 use crate::locale::Lang;
+use crate::tui::hit::{ClickTarget, HitMap};
 use crate::tui::notice::NoticeBoard;
 use crate::tui::widgets::{self, dw, loading_badge, status_badge, status_label, truncate};
 
@@ -399,6 +400,7 @@ pub(crate) fn render(
     focused: bool,
     notice: &NoticeBoard,
     lang: Lang,
+    hits: &mut HitMap,
 ) {
     let block = widgets::panel(theme, crate::i18n::text(lang, "服务器", "servers"), focused);
     let inner = block.inner(area);
@@ -450,6 +452,20 @@ pub(crate) fn render(
         .collect();
     let table = Table::new(rows, widths).header(header).column_spacing(1);
     frame.render_widget(table, inner);
+    // 行命中区：表头占第一行，之后每行一项；只登记可见行
+    for i in 0..view.servers.len() {
+        let y = inner
+            .y
+            .saturating_add(1)
+            .saturating_add(u16::try_from(i).unwrap_or(u16::MAX));
+        if y >= inner.bottom() {
+            break;
+        }
+        hits.add(
+            Rect::new(inner.x, y, inner.width, 1),
+            ClickTarget::SelectServer(i),
+        );
+    }
 }
 
 /// 空列表时的占位

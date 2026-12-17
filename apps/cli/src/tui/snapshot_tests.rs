@@ -20,7 +20,10 @@ fn render(width: u16, height: u16) -> Vec<String> {
 fn render_app(width: u16, height: u16, app: &App) -> Vec<String> {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("terminal");
-    terminal.draw(|frame| ui::draw(frame, app)).expect("draw");
+    let mut hits = crate::tui::hit::HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, app, &mut hits))
+        .expect("draw");
     let buffer = terminal.backend().buffer().clone();
     let area = Rect::new(0, 0, buffer.area.width, buffer.area.height);
     let mut lines = Vec::new();
@@ -135,7 +138,10 @@ fn help_overlay_renders_when_open() {
     let mut terminal = Terminal::new(backend).expect("terminal");
     let mut app = App::new(Box::new(SampleSource::new()));
     app.apply(crate::tui::keys::Action::ToggleHelp);
-    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
+    let mut hits = crate::tui::hit::HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
     let buffer = terminal.backend().buffer().clone();
     let mut text = String::new();
     for y in 0..buffer.area.height {
@@ -161,7 +167,10 @@ fn which_key_popup_renders_when_prefix_active() {
         code: KeyCode::Char('m'),
         mods: KeyModifiers::NONE,
     });
-    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
+    let mut hits = crate::tui::hit::HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
     let buffer = terminal.backend().buffer().clone();
     let mut text = String::new();
     for y in 0..buffer.area.height {
@@ -180,7 +189,10 @@ fn keymap_overlay_renders_bindings() {
     let mut terminal = Terminal::new(backend).expect("terminal");
     let mut app = App::new(Box::new(SampleSource::new()));
     app.apply(crate::tui::keys::Action::ToggleKeymap);
-    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
+    let mut hits = crate::tui::hit::HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
     let buffer = terminal.backend().buffer().clone();
     let mut text = String::new();
     for y in 0..buffer.area.height {
@@ -330,7 +342,10 @@ fn narrow_toast_has_own_background_not_stale_hint_blocks() {
 
     let backend = TestBackend::new(60, 20);
     let mut terminal = Terminal::new(backend).expect("terminal");
-    terminal.draw(|frame| ui::draw(frame, &app)).expect("draw");
+    let mut hits = crate::tui::hit::HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
     let buffer = terminal.backend().buffer().clone();
     let area = Rect::new(0, 0, buffer.area.width, buffer.area.height);
 
@@ -422,4 +437,59 @@ fn bottom_menu_is_page_specific() {
         text.contains("扫描Java"),
         "Java 页菜单应显示扫描 Java:\n{text}"
     );
+}
+
+#[test]
+fn mouse_click_hit_map_covers_tabs_menu_and_rows() {
+    use crate::tui::hit::HitMap;
+    use crate::tui::tab::Tab;
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    let backend = TestBackend::new(160, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut hits = HitMap::new();
+
+    // 点击第 2 个页签（页签栏 y=1，第 2 个页签从 x=12 开始）
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let tab_hit = hits.hit(12, 1).expect("页签应可点击");
+    app.handle_click(tab_hit);
+    assert_eq!(app.tab, Tab::Backups);
+
+    // 底栏默认 Space 菜单提示可点击，点击后打开菜单
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let menu_hit = hits.hit(1, 29).expect("Space 菜单提示应可点击");
+    app.handle_click(menu_hit);
+    assert!(app.space_menu_open());
+
+    // 打开后的菜单项可点击，点击触发对应动作
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let item_hit = hits.hit(1, 29).expect("菜单项应可点击");
+    app.handle_click(item_hit);
+    assert!(
+        app.toast.as_deref().is_some_and(|t| t.contains("备份")),
+        "点击备份页第一个菜单项应触发创建备份"
+    );
+
+    // 切回服务器页，点击第二行服务器应选中它
+    app.apply(crate::tui::keys::Action::Tab(1));
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let row_hit = hits.hit(5, 5).expect("服务器行应可点击");
+    app.handle_click(row_hit);
+    assert_eq!(app.view.selected, 1);
+
+    // 点击右侧控制台日志区应聚焦控制台面板
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let console_hit = hits.hit(150, 5).expect("控制台面板应可点击");
+    app.handle_click(console_hit);
+    assert_eq!(app.pane, crate::tui::app::Pane::Console);
 }

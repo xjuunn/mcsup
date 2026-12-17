@@ -12,6 +12,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use super::data::{DataSource, StartResult};
 use super::edit::LineEdit;
 use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
+use super::hit::ClickTarget;
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::menu;
 use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
@@ -826,6 +827,70 @@ impl App {
             Mode::Search => self.text_input(chord, TextTarget::Search),
             Mode::Normal | Mode::Select => self.normal_key(chord),
         }
+    }
+
+    /// 处理一次命中后的点击目标（坐标 → 语义动作由 UI 层 `HitMap` 解析）
+    pub(crate) fn handle_click(&mut self, target: ClickTarget) {
+        // 在输入 / 搜索态点击其他区域时先回到 Normal，避免焦点与输入态错位
+        if matches!(self.mode, Mode::Insert | Mode::Search)
+            && !matches!(target, ClickTarget::Enter | ClickTarget::Escape)
+            && !matches!(target, ClickTarget::Action(Action::FocusInput))
+        {
+            self.mode = Mode::Normal;
+        }
+        match target {
+            ClickTarget::Action(action) => self.apply(action),
+            ClickTarget::OpenMenu => {
+                if matches!(self.mode, Mode::Normal | Mode::Select) && self.prefix.is_empty() {
+                    self.prefix.push(keys::SPACE);
+                }
+            }
+            ClickTarget::SelectServer(index) => {
+                if index < self.view.servers.len() {
+                    let before = self.view.selected;
+                    self.view.selected = index;
+                    self.pane = Pane::List;
+                    if before != index {
+                        self.reload_console();
+                        if self.mode == Mode::Select {
+                            self.selection.insert(index);
+                        }
+                    }
+                }
+            }
+            ClickTarget::SelectRow(index) => {
+                if index < self.tab_rows.len() {
+                    self.row_selected = index;
+                }
+            }
+            ClickTarget::PickerChoose(index) => self.picker_choose(index),
+            ClickTarget::Enter => self.handle_chord(Chord {
+                code: KeyCode::Enter,
+                mods: KeyModifiers::NONE,
+            }),
+            ClickTarget::Escape => self.handle_chord(Chord {
+                code: KeyCode::Esc,
+                mods: KeyModifiers::NONE,
+            }),
+        }
+    }
+
+    /// 选择器弹窗点击某一项：选中并直接应用该项（即使开启回车检索）
+    fn picker_choose(&mut self, index: usize) {
+        let Some(Modal::Picker {
+            mut picker,
+            purpose,
+        }) = self.modal.take()
+        else {
+            return;
+        };
+        let chosen = picker.filtered().get(index).map(|item| (*item).clone());
+        let Some(choice) = chosen else {
+            self.modal = Some(Modal::Picker { picker, purpose });
+            return;
+        };
+        picker.selected = index;
+        self.on_pick(picker, purpose, choice);
     }
 
     /// 处理鼠标事件：仅消费滚轮用于 TUI 内部滚动
@@ -4676,6 +4741,48 @@ mod tests {
         // 原 app 也能直接登记
         a.notice.upsert(Notice::progress("server:x", "x", "步骤"));
         assert!(a.notice.is_busy());
+    }
+
+    #[test]
+    fn click_targets_drive_selection_tabs_and_menu() {
+        let mut a = app();
+        a.handle_click(ClickTarget::OpenMenu);
+        assert!(a.space_menu_open());
+        a.handle_click(ClickTarget::Escape);
+        assert!(!a.space_menu_open());
+        a.handle_click(ClickTarget::Action(Action::Tab(2)));
+        assert_eq!(a.tab, Tab::Backups);
+        a.handle_click(ClickTarget::SelectRow(0));
+        assert_eq!(a.row_selected, 0);
+        a.handle_click(ClickTarget::Action(Action::Tab(1)));
+        assert_eq!(a.tab, Tab::Servers);
+        a.handle_click(ClickTarget::SelectServer(1));
+        assert_eq!(a.view.selected, 1);
+        assert_eq!(a.pane, Pane::List);
+    }
+
+    #[test]
+    fn click_modal_enter_and_escape_use_existing_modal_flow() {
+        let mut a = app();
+        a.apply(Action::Run("server.remove"));
+        assert!(matches!(a.modal, Some(Modal::Picker { .. })));
+        a.handle_click(ClickTarget::Escape);
+        assert!(a.modal.is_none());
+        a.apply(Action::Run("server.create"));
+        assert!(matches!(a.modal, Some(Modal::Picker { .. })));
+        a.handle_click(ClickTarget::PickerChoose(0));
+        // 选择变体后进入版本加载 / 下一阶段，不应仍停在原选择器
+        assert!(a.toast.is_some());
+    }
+
+    #[test]
+    fn click_leaves_insert_mode_when_focusing_other_area() {
+        let mut a = app();
+        a.apply(Action::FocusInput);
+        assert_eq!(a.mode, Mode::Insert);
+        a.handle_click(ClickTarget::Action(Action::Tab(2)));
+        assert_eq!(a.mode, Mode::Normal);
+        assert_eq!(a.tab, Tab::Backups);
     }
 
     fn mouse(kind: crossterm::event::MouseEventKind) -> crossterm::event::MouseEvent {

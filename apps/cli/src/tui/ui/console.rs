@@ -13,6 +13,7 @@ use super::super::edit::LineEdit;
 use super::super::model::{ConsoleLine, LogLevel};
 use super::super::theme::Theme;
 use crate::locale::Lang;
+use crate::tui::hit::{ClickTarget, HitMap};
 
 /// 渲染控制台；`input_active` 决定输入框是否聚焦
 #[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包成结构体反而更绕
@@ -27,6 +28,7 @@ pub(crate) fn render(
     input_active: bool,
     focused: bool,
     lang: Lang,
+    hits: &mut HitMap,
 ) {
     let block = crate::tui::widgets::panel(theme, title, focused);
     let inner = block.inner(area);
@@ -44,6 +46,10 @@ pub(crate) fn render(
 
     render_logs(frame, log_area, theme, lines, scroll);
     render_input(frame, input_area, theme, input, input_active, lang);
+    hits.add(
+        input_area,
+        ClickTarget::Action(crate::tui::keys::Action::FocusInput),
+    );
 }
 
 fn render_logs(

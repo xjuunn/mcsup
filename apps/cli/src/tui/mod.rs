@@ -18,6 +18,7 @@ mod app;
 mod data;
 mod edit;
 mod form;
+mod hit;
 mod keys;
 mod live;
 mod menu;

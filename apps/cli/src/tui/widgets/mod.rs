@@ -10,7 +10,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::keys::{self, Binding, Chord, Mode};
+use super::hit::{ClickTarget, HitMap};
+use super::keys::{self, Action, Binding, Chord, Mode};
 use super::menu::MenuItem;
 use super::theme::{StatusKind, Theme};
 use crate::i18n::pick;
@@ -99,7 +100,7 @@ pub(crate) fn header(frame: &mut Frame<'_>, area: Rect, theme: Theme, workspace:
 /// 未打开 Space 菜单时只显示 `Space 菜单` 提示；按 Space 后展示当前页的二级
 /// 快捷键。菜单项按可用宽度自适应，放不下的以 `…` 收尾；有提示时在右侧预留
 /// 提示区域，避免按键高亮色块与提示文字重叠。
-#[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包结构体反而更绕
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // 渲染所需的独立参数多，打包结构体反而更绕
 pub(crate) fn menu_bar(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -109,6 +110,7 @@ pub(crate) fn menu_bar(
     open: bool,
     lang: Lang,
     toast: Option<&str>,
+    hits: &mut HitMap,
 ) {
     let block = Block::default().style(Style::default().bg(theme.footer_bg));
     frame.render_widget(block, area);
@@ -122,26 +124,35 @@ pub(crate) fn menu_bar(
         return;
     }
 
-    let chips: Vec<(String, String)> = if mode == Mode::Insert {
+    let chips: Vec<(String, String, ClickTarget)> = if mode == Mode::Insert {
         vec![
             (
                 "Enter".to_owned(),
                 crate::i18n::text(lang, "发送", "send").to_owned(),
+                ClickTarget::Enter,
             ),
             (
                 "Esc".to_owned(),
                 crate::i18n::text(lang, "返回", "back").to_owned(),
+                ClickTarget::Escape,
             ),
         ]
     } else if open {
         items
             .iter()
-            .map(|item| (item.key.label(), item.desc.get(lang).to_owned()))
+            .map(|item| {
+                (
+                    item.key.label(),
+                    item.desc.get(lang).to_owned(),
+                    ClickTarget::Action(item.action),
+                )
+            })
             .collect()
     } else {
         vec![(
             "Space".to_owned(),
             crate::i18n::text(lang, "菜单", "menu").to_owned(),
+            ClickTarget::OpenMenu,
         )]
     };
 
@@ -155,7 +166,7 @@ pub(crate) fn menu_bar(
     let mut spans: Vec<Span<'_>> = Vec::new();
     let mut used = 0usize;
     let mut hidden = false;
-    for (idx, (key, desc)) in chips.iter().enumerate() {
+    for (idx, (key, desc, target)) in chips.iter().enumerate() {
         let item_w = dw(key) + dw(desc) + 3;
         let need = item_w + usize::from(idx > 0) * 2;
         if used + need > menu_avail {
@@ -165,6 +176,11 @@ pub(crate) fn menu_bar(
         if idx > 0 {
             spans.push(Span::raw("  "));
         }
+        let chip_x = pad
+            .x
+            .saturating_add(u16::try_from(used).unwrap_or(u16::MAX));
+        let chip_w = u16::try_from(item_w).unwrap_or(u16::MAX);
+        hits.add(Rect::new(chip_x, pad.y, chip_w, 1), *target);
         spans.push(Span::styled(
             format!(" {key} "),
             Style::default()
@@ -454,7 +470,14 @@ pub(crate) fn keymap_overlay(
 }
 
 /// 顶部页签栏：数字 + 标题，当前页签高亮；各页签等宽对齐
-pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: Tab, lang: Lang) {
+pub(crate) fn tab_bar(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    theme: Theme,
+    active: Tab,
+    lang: Lang,
+    hits: &mut HitMap,
+) {
     let block = Block::default().style(Style::default().bg(theme.header_bg));
     frame.render_widget(block, area);
     let label_w = max_width(Tab::ALL.iter().map(|t| t.label(lang)));
@@ -473,11 +496,17 @@ pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: T
     let (start, end) = visible_tab_range(&widths, active_idx, pad_area.width as usize);
 
     let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut x = pad_area.x;
     if start > 0 {
         spans.push(Span::styled(
             "‹",
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
         ));
+        hits.add(
+            Rect::new(x, pad_area.y, 1, 1),
+            ClickTarget::Action(Action::PrevTab),
+        );
+        x = x.saturating_add(1);
     }
     for (index, item) in items.iter().enumerate().take(end).skip(start) {
         let selected = index == active_idx;
@@ -489,9 +518,16 @@ pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: T
         } else {
             Style::default().fg(theme.dim)
         };
+        let width = u16::try_from(widths[index]).unwrap_or(u16::MAX);
+        hits.add(
+            Rect::new(x, pad_area.y, width, 1),
+            ClickTarget::Action(Action::Tab(Tab::ALL[index].number())),
+        );
+        x = x.saturating_add(width);
         spans.push(Span::styled(item.clone(), style));
         if index + 1 < end {
             spans.push(Span::raw(" "));
+            x = x.saturating_add(1);
         }
     }
     if end < items.len() {
@@ -499,6 +535,10 @@ pub(crate) fn tab_bar(frame: &mut Frame<'_>, area: Rect, theme: Theme, active: T
             "›",
             Style::default().fg(theme.dim).add_modifier(Modifier::BOLD),
         ));
+        hits.add(
+            Rect::new(x, pad_area.y, 1, 1),
+            ClickTarget::Action(Action::NextTab),
+        );
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), pad_area);
 }
@@ -552,15 +592,17 @@ fn center_distance(active: usize, start: usize, end: usize) -> usize {
     active.abs_diff(mid)
 }
 
-/// 危险操作确认浮层：标题 + 说明 +（可选）输入确认文本，居中弹出
+/// 危险操作确认浮层：标题 + 说明 +（可选）输入确认文本 + 可点击按钮
 pub(crate) fn confirm_modal(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
     dialog: &crate::tui::form::Confirm,
     lang: Lang,
+    hits: &mut HitMap,
 ) {
     let width = area.width.min(56);
+    let typed = dialog.expect.is_some();
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(4);
     for seg in dialog.message.split('\n') {
         lines.push(Line::from(Span::styled(
@@ -583,51 +625,81 @@ pub(crate) fn confirm_modal(
             ),
             Span::styled(format!("{}▏", dialog.input), Style::default().fg(theme.fg)),
         ]));
-    } else {
-        lines.push(Line::from(vec![
-            Span::styled(
-                " y ",
-                Style::default()
-                    .fg(theme.bg)
-                    .bg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                pick(lang, " 确认   ", " confirm   "),
-                Style::default().fg(theme.dim),
-            ),
-            Span::styled(
-                " n ",
-                Style::default()
-                    .fg(theme.bg)
-                    .bg(theme.crashed)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                pick(lang, " 取消", " cancel"),
-                Style::default().fg(theme.dim),
-            ),
-        ]));
     }
-    let height = u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(4)
+    let content_rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let height = content_rows
+        .saturating_add(1)
+        .saturating_add(2)
         .min(area.height);
     let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
     let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
     let popup = vertical.split(area)[0];
     let popup = horizontal.split(popup)[0];
     frame.render_widget(Clear, popup);
+
     let block = panel(theme, &dialog.title, true).border_style(Style::default().fg(theme.crashed));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height == 0 {
+        return;
+    }
+    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[0]);
+
+    let confirm_key = if typed { "Enter" } else { "y" };
+    let cancel_key = if typed { "Esc" } else { "n" };
+    let confirm_label = pick(lang, "确认", "confirm");
+    let cancel_label = pick(lang, "取消", "cancel");
+    let confirm_chip = format!(" {confirm_key} ");
+    let cancel_chip = format!(" {cancel_key} ");
+    let confirm_w = dw(&confirm_chip) + 1 + dw(&confirm_label);
+    let cancel_w = dw(&cancel_chip) + 1 + dw(&cancel_label);
+    let bx = rows[1].x;
+    let confirm_rect = Rect::new(
+        bx,
+        rows[1].y,
+        u16::try_from(confirm_w)
+            .unwrap_or(u16::MAX)
+            .min(rows[1].width),
+        1,
+    );
+    let cancel_x = bx.saturating_add(u16::try_from(confirm_w + 3).unwrap_or(u16::MAX));
+    let cancel_rect = Rect::new(
+        cancel_x,
+        rows[1].y,
+        u16::try_from(cancel_w)
+            .unwrap_or(u16::MAX)
+            .min(rows[1].width),
+        1,
+    );
+    hits.add(confirm_rect, ClickTarget::Enter);
+    hits.add(cancel_rect, ClickTarget::Escape);
     frame.render_widget(
-        Paragraph::new(lines)
-            .block(block)
-            .wrap(Wrap { trim: false }),
-        popup,
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                confirm_chip,
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" {confirm_label}"), Style::default().fg(theme.dim)),
+            Span::raw("   "),
+            Span::styled(
+                cancel_chip,
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.crashed)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" {cancel_label}"), Style::default().fg(theme.dim)),
+        ])),
+        rows[1],
     );
 }
 
 /// 只读文本信息浮层：标题 + 可滚动正文，居中弹出
+#[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包结构体反而更绕
 pub(crate) fn info_modal(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -636,6 +708,7 @@ pub(crate) fn info_modal(
     body: &str,
     scroll: u16,
     lang: Lang,
+    hits: &mut HitMap,
 ) {
     let width = area.width.saturating_sub(4).min(76);
     let height = area.height.saturating_sub(4).min(22);
@@ -653,6 +726,7 @@ pub(crate) fn info_modal(
             .scroll((scroll, 0)),
         rows[0],
     );
+    hits.add(rows[1], ClickTarget::Escape);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             pick(
@@ -666,13 +740,14 @@ pub(crate) fn info_modal(
     );
 }
 
-/// 单步表单模态：一次显示一项（自动聚焦文本 / 左右切选项）+ 操作提示，居中弹出
+/// 单步表单模态：一次显示一项（自动聚焦文本 / 左右切选项）+ 可点击按钮，居中弹出
 pub(crate) fn form_modal(
     frame: &mut Frame<'_>,
     area: Rect,
     theme: Theme,
     form: &crate::tui::form::Form,
     lang: Lang,
+    hits: &mut HitMap,
 ) {
     let width = area.width.min(60);
     let height = 6u16.min(area.height);
@@ -683,41 +758,88 @@ pub(crate) fn form_modal(
     frame.render_widget(Clear, popup);
 
     let (cur, total) = form.step();
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(2);
-    if let Some(f) = form.current() {
-        let label = Span::styled(format!("{} ", f.label), theme.accent_style());
-        let value = match &f.kind {
-            crate::tui::form::FieldKind::Text => Span::styled(
-                format!("{}▏", f.value),
-                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-            ),
-            crate::tui::form::FieldKind::Choice(_) => Span::styled(
-                format!("◀ {} ▶", f.value),
-                Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
-            ),
-        };
-        lines.push(Line::from(vec![label, value]));
-    }
-    let hint = if form.is_last() {
-        crate::i18n::text(
-            lang,
-            "Enter 完成 · Tab 切换 · Esc 取消",
-            "Enter finish · Tab switch · Esc cancel",
-        )
-    } else {
-        crate::i18n::text(
-            lang,
-            "Enter 下一步 · Tab 切换 · Esc 取消",
-            "Enter next · Tab switch · Esc cancel",
-        )
-    };
-    lines.push(Line::from(Span::styled(
-        hint,
-        Style::default().fg(theme.dim),
-    )));
     let title = format!("{}（{cur}/{total}）", form.title);
     let block = panel(theme, &title, true);
-    frame.render_widget(Paragraph::new(lines).block(block), popup);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height == 0 {
+        return;
+    }
+    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
+    if rows[0].height > 0 {
+        if let Some(f) = form.current() {
+            let label = Span::styled(format!("{} ", f.label), theme.accent_style());
+            let value = match &f.kind {
+                crate::tui::form::FieldKind::Text => Span::styled(
+                    format!("{}▏", f.value),
+                    Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+                ),
+                crate::tui::form::FieldKind::Choice(_) => Span::styled(
+                    format!("◀ {} ▶", f.value),
+                    Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+                ),
+            };
+            frame.render_widget(Paragraph::new(Line::from(vec![label, value])), rows[0]);
+        }
+        hits.add(rows[0], ClickTarget::Enter);
+    }
+
+    let step_label = if form.is_last() {
+        pick(lang, "完成", "finish")
+    } else {
+        pick(lang, "下一步", "next")
+    };
+    let cancel_label = pick(lang, "取消", "cancel");
+    let confirm_chip = " Enter ";
+    let cancel_chip = " Esc ";
+    let confirm_w = dw(confirm_chip) + 1 + dw(&step_label);
+    let cancel_w = dw(cancel_chip) + 1 + dw(&cancel_label);
+    let bx = rows[1].x;
+    hits.add(
+        Rect::new(
+            bx,
+            rows[1].y,
+            u16::try_from(confirm_w)
+                .unwrap_or(u16::MAX)
+                .min(rows[1].width),
+            1,
+        ),
+        ClickTarget::Enter,
+    );
+    let cancel_x = bx.saturating_add(u16::try_from(confirm_w + 3).unwrap_or(u16::MAX));
+    hits.add(
+        Rect::new(
+            cancel_x,
+            rows[1].y,
+            u16::try_from(cancel_w)
+                .unwrap_or(u16::MAX)
+                .min(rows[1].width),
+            1,
+        ),
+        ClickTarget::Escape,
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                confirm_chip,
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" {step_label}"), Style::default().fg(theme.dim)),
+            Span::raw("   "),
+            Span::styled(
+                cancel_chip,
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.crashed)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" {cancel_label}"), Style::default().fg(theme.dim)),
+        ])),
+        rows[1],
+    );
 }
 
 pub(crate) fn picker_modal(
@@ -726,6 +848,7 @@ pub(crate) fn picker_modal(
     theme: Theme,
     picker: &crate::tui::form::Picker,
     lang: Lang,
+    hits: &mut HitMap,
 ) {
     let width = area.width.min(60);
     let max_list = 10usize;
@@ -745,6 +868,8 @@ pub(crate) fn picker_modal(
     let popup = vertical.split(area)[0];
     let popup = horizontal.split(popup)[0];
     frame.render_widget(Clear, popup);
+    let block = panel(theme, &picker.title, true);
+    let inner = block.inner(popup);
 
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(1 + content_rows);
     if picker.loading {
@@ -776,6 +901,16 @@ pub(crate) fn picker_modal(
                 0
             };
             for (i, item) in filtered.iter().enumerate().skip(offset).take(visible) {
+                let line_index = 1 + (i - offset);
+                let y = inner
+                    .y
+                    .saturating_add(u16::try_from(line_index).unwrap_or(u16::MAX));
+                if y < inner.bottom() {
+                    hits.add(
+                        Rect::new(inner.x, y, inner.width, 1),
+                        ClickTarget::PickerChoose(i),
+                    );
+                }
                 let selected = i == picker.selected;
                 let (marker, style) = if selected {
                     (
@@ -792,7 +927,6 @@ pub(crate) fn picker_modal(
             }
         }
     }
-    let block = panel(theme, &picker.title, true);
     frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 

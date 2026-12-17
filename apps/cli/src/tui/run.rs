@@ -8,7 +8,9 @@ use std::io::{self, Stdout};
 use std::sync::mpsc::Receiver;
 
 use ratatui::backend::CrosstermBackend;
-use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, MouseButton, MouseEventKind,
+};
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -17,6 +19,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::app::App;
 use super::data::DataSource;
+use super::hit::HitMap;
 use super::keys::Chord;
 use super::msg::Msg;
 use super::ui;
@@ -100,7 +103,8 @@ fn event_loop(
     lang: Lang,
 ) -> anyhow::Result<()> {
     let mut app = App::with_channel(source, rx, lang);
-    terminal.draw(|frame| ui::draw(frame, &app))?;
+    let mut hits = HitMap::new();
+    terminal.draw(|frame| ui::draw(frame, &app, &mut hits))?;
 
     loop {
         if app.should_quit {
@@ -117,9 +121,15 @@ fn event_loop(
                     Event::Key(key) if key.kind != event::KeyEventKind::Release => {
                         app.handle_chord(Chord::from_event(key));
                     }
-                    // 鼠标（滚轮等）交给 App：滚轮滚动只影响 TUI 内部滚动区，
-                    // 不会让终端滚动缓冲区（见 setup 的鼠标捕获）。
-                    Event::Mouse(mouse) => app.handle_mouse(mouse),
+                    // 鼠标：左键点击先查命中区转成语义目标，滚轮等仍交给 App。
+                    Event::Mouse(mouse) => match mouse.kind {
+                        MouseEventKind::Down(MouseButton::Left) => {
+                            if let Some(target) = hits.hit(mouse.column, mouse.row) {
+                                app.handle_click(target);
+                            }
+                        }
+                        _ => app.handle_mouse(mouse),
+                    },
                     // Resize / 其他事件忽略，下一帧自动重排
                     _ => {}
                 }
@@ -130,7 +140,7 @@ fn event_loop(
             }
         }
         app.tick();
-        terminal.draw(|frame| ui::draw(frame, &app))?;
+        terminal.draw(|frame| ui::draw(frame, &app, &mut hits))?;
     }
     Ok(())
 }

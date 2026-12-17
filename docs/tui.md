@@ -237,6 +237,27 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 新增页签在 `items()` 加一个分支即可，渲染与按键分派自动生效。菜单键由
 `menu::resolve` 统一解析，`App` 入口不写页面判定。
 
+## 鼠标交互
+
+鼠标捕获在进入 TUI 时开启（`run::setup`），滚轮沿用 `App::handle_mouse` 处理
+滚动；左键点击走统一的命中区机制，封装在 `tui/hit.rs`：
+
+- `HitMap`：每帧绘制前清空，组件在绘制时用**实际 `Rect`** 登记可点击区域
+  （`hits.add(rect, ClickTarget)`），事件层按坐标查表，后登记的优先命中。
+- `ClickTarget`：只描述「点到了什么」——`Action`（页签 / 菜单项 / 面板聚焦）、
+  `OpenMenu`、`SelectServer`、`SelectRow`、`PickerChoose`、`Enter` / `Escape`；
+  业务判定与状态迁移仍由 `App::handle_click` 转成既有 `Action` / 模态流程。
+- `run` 持有 `HitMap`，每帧 `ui::draw(frame, &app, &mut hits)` 重建；左键点击
+  `Down(Left)` 命中后交给 `App::handle_click`。
+- 可点击元素：顶部页签（含左右滚动箭头）、底部 `Space 菜单` 提示与展开后的
+  二级菜单项、服务器列表行、非 Servers 页行项、左右面板（点击聚焦列表 / 控制台）、
+  控制台输入区（聚焦并进入 Insert）、表单 / 确认 / 选择器 / 信息浮层按钮与选项。
+  模态或帮助 / 键位浮层打开时清空底层命中区，避免误触被遮挡元素。
+
+扩展方式：新组件在绘制函数里接收 `&mut HitMap` 并登记 `Rect + ClickTarget`；
+新语义目标在 `ClickTarget` 加变体并在 `App::handle_click` 处理。不要在 `App`
+里硬编码行列坐标，布局与命中区必须同源。
+
 ## Insert 模式（控制台输入 / 搜索）
 
 | 键 | 作用 |
@@ -366,6 +387,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | --- | --- |
 | `keys.rs` | `Mode`、`Chord`（归一化按键）、`Action`（语义命令）、静态 `BINDINGS` 表、`resolve`、`continuations` |
 | `menu.rs` | 每页独立菜单表：`MenuItem`、`items(tab)`、`resolve`、命令说明 |
+| `hit.rs` | 鼠标点击命中区：`HitMap`、`ClickTarget`，绘制时登记、事件层查表 |
 | `notice.rs` | 右下角提示 / 状态 / 进度看板：`Notice`、`NoticeBoard`、`NoticeConfig` 与优先级仲裁 |
 | `app/` | 状态机：`mode`、pending 前缀、选区、控制台输入；把 `Action` 变成状态变更 |
 | `widgets/` | `menu_bar`、`which_key`、`command_bar`、`confirm`、`header`/`footer`/`panel`/`badge` |
@@ -435,7 +457,8 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   配对，保存凭证与配置，仅直连）、ping（探测 + 认证 Ping）、reconnect（校验指纹 → 认证 → 同步）；
   配置项设置 / 重置（`Config::set/unset` 原子写盘）；工作区列表、切换、初始化与体检
   （`workspaces.list` / `set_current` / `init`、`DoctorService::run`）。
-- 本地交互：主题（`Space v t`）、排序（`Space v s`）、which-key、多选、帮助 / 键位浏览器。
+- 本地交互：主题（`Space v t`）、排序（`Space v s`）、which-key、多选、帮助 / 键位浏览器、
+  鼠标左键点击（页签 / 列表项 / 菜单 / 面板聚焦 / 模态按钮，统一 `HitMap` 命中区）。
 
 **异步桥**：TUI 事件循环是阻塞的；`mods.list` 等异步读在后台 tokio 任务里跑，
 完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧 `App::tick` 排空并刷新。
