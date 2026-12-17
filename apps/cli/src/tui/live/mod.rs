@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mcsup::bootstrap::Mcsup;
-use mcsup::domain::backup::{Page, RestoreTarget, RetentionInput, SnapshotStatus};
+use mcsup::domain::backup::{Page, RestoreTarget, RetentionInput, SnapshotStatus, SnapshotSummary};
 use mcsup::domain::java::{JavaMajor, JavaPackageType};
 use mcsup::domain::plugin::PluginId;
 use mcsup::domain::plugin::capability::Capability;
@@ -2037,14 +2037,57 @@ impl DataSource for LiveSource {
         });
     }
 
-    fn backup_create(&self, server: &str) {
+    fn backup_snapshots(&self, server: &str) -> Result<Vec<SnapshotSummary>, String> {
+        self.mc
+            .backup
+            .list(server, Page::new(1, 500))
+            .map(|page| page.items)
+            .map_err(|err| {
+                self.pick(
+                    format!("读取备份失败：{err}"),
+                    format!("failed to read backups: {err}"),
+                )
+            })
+    }
+
+    fn request_backups(&self, server: &str) -> bool {
+        let svc = self.mc.backup.clone();
+        let server = server.to_owned();
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        self.handle.spawn_blocking(move || {
+            let result = svc
+                .list(&server, Page::new(1, 500))
+                .map(|page| page.items)
+                .map_err(|err| {
+                    pick(
+                        lang,
+                        format!("读取备份失败：{err}"),
+                        format!("failed to read backups: {err}"),
+                    )
+                });
+            let (snapshots, error) = match result {
+                Ok(items) => (items, None),
+                Err(err) => (Vec::new(), Some(err)),
+            };
+            let _ = tx.send(Msg::Backups {
+                server,
+                snapshots,
+                error,
+            });
+        });
+        true
+    }
+
+    fn backup_create(&self, server: &str, label: Option<&str>) {
         let svc = self.mc.backup.clone();
         let lang = self.lang;
         let server = server.to_owned();
+        let label = label.map(str::to_owned);
         let tx = self.tx.clone();
         self.handle.spawn_blocking(move || {
             let options = CreateOptions {
-                label: None,
+                label,
                 scope: None,
                 no_reuse: false,
                 flush_wait_ms: None,
@@ -2070,6 +2113,43 @@ impl DataSource for LiveSource {
             };
             let _ = tx.send(Msg::Toast(msg));
         });
+    }
+
+    fn backup_update_label(
+        &self,
+        server: &str,
+        snapshot: &str,
+        label: Option<&str>,
+    ) -> Result<String, String> {
+        let svc = self.mc.backup.clone();
+        let lang = self.lang;
+        let server = server.to_owned();
+        let snapshot = snapshot.to_owned();
+        let label = label.map(str::to_owned);
+        let tx = self.tx.clone();
+        self.handle.spawn_blocking(move || {
+            let msg = match svc.update_label(&server, &snapshot, label.as_deref()) {
+                Ok(updated) => match updated.label {
+                    Some(label) => pick(
+                        lang,
+                        format!("已更新 {} 备注：{label}", updated.id),
+                        format!("updated label for {}: {label}", updated.id),
+                    ),
+                    None => pick(
+                        lang,
+                        format!("已清除 {} 备注", updated.id),
+                        format!("cleared label for {}", updated.id),
+                    ),
+                },
+                Err(err) => pick(
+                    lang,
+                    format!("修改备注失败：{err}"),
+                    format!("failed to update label: {err}"),
+                ),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+        Ok(pick(self.lang, "正在保存备注…", "saving label…"))
     }
 
     fn backup_delete(&self, server: &str, snapshot: &str) {
@@ -2123,13 +2203,13 @@ impl DataSource for LiveSource {
         });
     }
 
-    fn backup_prune(&self, server: &str) {
+    fn backup_prune(&self, server: &str, retention: RetentionInput) {
         let svc = self.mc.backup.clone();
         let lang = self.lang;
         let server = server.to_owned();
         let tx = self.tx.clone();
         self.handle.spawn_blocking(move || {
-            let msg = match svc.prune(&server, RetentionInput::default(), false) {
+            let msg = match svc.prune(&server, retention, false) {
                 Ok(out) => pick(
                     lang,
                     format!(
@@ -2153,7 +2233,45 @@ impl DataSource for LiveSource {
         });
     }
 
-    fn backup_restore(&self, server: &str, snapshot: &str) {
+    fn backup_prune_preview(
+        &self,
+        server: &str,
+        retention: RetentionInput,
+    ) -> Result<mcsup::service::PruneOutcome, String> {
+        self.mc
+            .backup
+            .prune(server, retention, true)
+            .map_err(|err| {
+                self.pick(
+                    format!("生成清理预览失败：{err}"),
+                    format!("failed to preview prune: {err}"),
+                )
+            })
+    }
+
+    fn request_backup_prune_preview(&self, server: &str, retention: RetentionInput) -> bool {
+        let svc = self.mc.backup.clone();
+        let server = server.to_owned();
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        self.handle.spawn_blocking(move || {
+            let result = svc.prune(&server, retention, true).map_err(|err| {
+                pick(
+                    lang,
+                    format!("生成清理预览失败：{err}"),
+                    format!("failed to preview prune: {err}"),
+                )
+            });
+            let _ = tx.send(Msg::BackupPrunePreview {
+                server,
+                retention,
+                result,
+            });
+        });
+        true
+    }
+
+    fn backup_restore(&self, server: &str, snapshot: &str, target: RestoreTarget) {
         let svc = self.mc.backup.clone();
         let lang = self.lang;
         let server = server.to_owned();
@@ -2161,7 +2279,7 @@ impl DataSource for LiveSource {
         let tx = self.tx.clone();
         self.handle.spawn_blocking(move || {
             let cancel = CancellationToken::new();
-            let msg = match svc.restore(&server, &snapshot, &RestoreTarget::InPlace, &cancel) {
+            let msg = match svc.restore(&server, &snapshot, &target, &cancel) {
                 Ok(out) => pick(
                     lang,
                     format!("已恢复 {} 文件到 {}", out.files, out.destination.display()),

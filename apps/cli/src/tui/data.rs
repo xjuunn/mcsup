@@ -8,6 +8,8 @@ use super::model::{ChoiceItem, ConsoleLine, RowItem, WorkspaceView};
 use super::tab::Tab;
 use crate::i18n::pick;
 use crate::locale::Lang;
+use mcsup::domain::backup::{RestoreTarget, RetentionInput, SnapshotSummary};
+use mcsup::service::PruneOutcome;
 
 /// 启动结果：区分「需要同意 EULA」以便界面弹窗确认
 pub(crate) enum StartResult {
@@ -290,16 +292,60 @@ pub(crate) trait DataSource {
     /// 工作区体检（异步：结果经信息浮层回填）
     fn workspace_doctor(&self) {}
 
+    /// 读取某服务器的快照列表（最新在前）
+    fn backup_snapshots(&self, _server: &str) -> Result<Vec<SnapshotSummary>, String> {
+        Ok(Vec::new())
+    }
+    /// 异步读取快照列表（结果经 [`Msg::Backups`] 回填）
+    ///
+    /// 返回 `false` 表示不支持异步，调用方回退到同步的
+    /// [`Self::backup_snapshots`]。
+    ///
+    /// [`Msg::Backups`]: super::msg::Msg::Backups
+    fn request_backups(&self, _server: &str) -> bool {
+        false
+    }
     /// 创建备份（异步：后台执行，结果经消息回填）
-    fn backup_create(&self, _server: &str) {}
+    fn backup_create(&self, _server: &str, _label: Option<&str>) {}
+    /// 修改快照备注（`None` = 清除）；异步实现立即返回提示
+    fn backup_update_label(
+        &self,
+        _server: &str,
+        _snapshot: &str,
+        _label: Option<&str>,
+    ) -> Result<String, String> {
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持修改备注",
+            "this data source does not support editing labels",
+        ))
+    }
     /// 删除快照（异步）
     fn backup_delete(&self, _server: &str, _snapshot: &str) {}
     /// 校验快照（异步）
     fn backup_verify(&self, _server: &str, _snapshot: &str) {}
     /// 清理旧快照 / 回收对象（异步）
-    fn backup_prune(&self, _server: &str) {}
-    /// 原地恢复快照（异步、危险）
-    fn backup_restore(&self, _server: &str, _snapshot: &str) {}
+    fn backup_prune(&self, _server: &str, _retention: RetentionInput) {}
+    /// 同步生成清理预览（dry-run）
+    fn backup_prune_preview(
+        &self,
+        _server: &str,
+        _retention: RetentionInput,
+    ) -> Result<PruneOutcome, String> {
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持清理预览",
+            "this data source does not support prune preview",
+        ))
+    }
+    /// 异步生成清理预览（结果经 [`Msg::BackupPrunePreview`] 回填）
+    ///
+    /// [`Msg::BackupPrunePreview`]: super::msg::Msg::BackupPrunePreview
+    fn request_backup_prune_preview(&self, _server: &str, _retention: RetentionInput) -> bool {
+        false
+    }
+    /// 恢复快照（异步、危险）
+    fn backup_restore(&self, _server: &str, _snapshot: &str, _target: RestoreTarget) {}
 
     /// 扫描本机 Java（异步）
     fn java_scan(&self) {}
@@ -595,5 +641,38 @@ impl DataSource for SampleSource {
 
     fn send_command(&self, _server: &str, command: &str) -> Result<String, String> {
         Ok(format!("已发送：{command}"))
+    }
+
+    fn backup_snapshots(&self, server: &str) -> Result<Vec<SnapshotSummary>, String> {
+        Ok(super::model::sample_backups(server))
+    }
+
+    fn backup_update_label(
+        &self,
+        _server: &str,
+        snapshot: &str,
+        label: Option<&str>,
+    ) -> Result<String, String> {
+        Ok(match label {
+            Some(label) => format!("已更新 {snapshot} 备注：{label}"),
+            None => format!("已清除 {snapshot} 备注"),
+        })
+    }
+
+    fn backup_prune_preview(
+        &self,
+        server: &str,
+        _retention: RetentionInput,
+    ) -> Result<PruneOutcome, String> {
+        let removed = super::model::sample_backups(server)
+            .into_iter()
+            .filter(|snap| snap.label.as_deref() == Some("失败"))
+            .collect();
+        Ok(PruneOutcome {
+            removed,
+            objects_reclaimed: 2,
+            bytes_reclaimed: 24_000,
+            dry_run: true,
+        })
     }
 }

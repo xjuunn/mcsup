@@ -182,6 +182,16 @@ impl RemoteBackupPort for RoutingBackups {
         self.resolve(server_id)?.delete(server_id, snapshot_id)
     }
 
+    fn update_label(
+        &self,
+        server_id: &domain::server::meta::ServerId,
+        snapshot_id: &str,
+        label: Option<&str>,
+    ) -> Result<domain::backup::SnapshotSummary, RemoteBackupError> {
+        self.resolve(server_id)?
+            .update_label(server_id, snapshot_id, label)
+    }
+
     fn verify(
         &self,
         server_id: &domain::server::meta::ServerId,
@@ -345,6 +355,25 @@ impl RemoteBackupPort for RemoteBackups {
             }),
             other => Err(RemoteBackupError::Protocol(format!(
                 "backup.delete returned an unexpected frame: {other:?}"
+            ))),
+        }
+    }
+
+    fn update_label(
+        &self,
+        server_id: &domain::server::meta::ServerId,
+        snapshot_id: &str,
+        label: Option<&str>,
+    ) -> Result<domain::backup::SnapshotSummary, RemoteBackupError> {
+        let response = self.call(&Request::BackupLabel {
+            server_id: server_id.as_str().to_owned(),
+            snapshot: snapshot_id.to_owned(),
+            label: label.map(str::to_owned),
+        })?;
+        match response {
+            Response::SnapshotUpdated { snapshot } => Self::decode_summary(snapshot),
+            other => Err(RemoteBackupError::Protocol(format!(
+                "backup.label returned an unexpected frame: {other:?}"
             ))),
         }
     }

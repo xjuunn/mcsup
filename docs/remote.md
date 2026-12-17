@@ -304,7 +304,7 @@ error: “web” 存在于多个位置
 | `server start` / `stop` / `restart` / `status` / `send` | 生命周期帧，经 `RoutingSupervisor` 按来源分派；远端条目的核心 / Java / EULA 预检在**对端**执行，客户端不得用本地路径判定（见下「预检在哪里跑」） |
 | `server remove` | `ServerRemove`（可选 `--purge` 删盘），判定与删盘在对端；未给 `--origin` 时先解析来源——远端条目不会被当成本地条目（本地有同名则仍本地优先） |
 | `server version` | 组合注册表 `get`（不新增帧） |
-| `server backup ...` | 备份帧族（快照元数据 + 清单规模跨线，内容清单与 CAS 在对端） |
+| `server backup ...` | 备份帧族（含 `BackupLabel` 备注更新；快照元数据 + 清单规模跨线，内容清单与 CAS 在对端） |
 | `java scan` / `install` / `uninstall` | `JavaScan` / `JavaInstall` / `JavaUninstall`，下载与登记在对端 |
 | `java list` / `server list` / `workspace list` | 读本地缓存（零网络），过期时后台刷新 |
 | `server link --origin` | `ServerLink`：符号链接、marker 与入库全在对端 |
@@ -543,7 +543,7 @@ service ──TaskObserver──▶ 本地：apps/cli/src/progress.rs
    CAS、恢复写盘都在对端），跨线只走元数据帧（`WireSnapshotSummary`：
    元数据 + 清单规模，不含 `entries` / `stamps`），CAS 对象与内容清单都留在
    对端——完整清单随文件数线性增长，一页几十份会超出单帧上限；agent 侧复用
-   与本地 CLI 同一份 `BackupService`。
+   与本地 CLI 同一份 `BackupService`；快照备注更新经 `BackupLabel` 帧在对端落索引。
 9. CLI：`remote serve/connect/reconnect/list/status/ping/disconnect/revoke`，
    `--origin` 过滤与 `ORIGIN` 列，创建 / 删除 / 扫描的远端路由，退出码 6。
 10. 流式日志 follow 与备份进度（未做）；此时再评估 `transport` 是否切换为

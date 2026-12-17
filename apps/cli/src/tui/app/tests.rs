@@ -114,8 +114,8 @@ fn page_menu_requires_space_prefix() {
     a.handle_chord(chord(KeyCode::Char(' ')));
     a.handle_chord(chord(KeyCode::Char('c')));
     assert!(
-        a.toast.as_deref().is_some_and(|t| t.contains("备份")),
-        "Space c 在备份页应触发创建备份"
+        matches!(a.modal, Some(Modal::Form { .. })),
+        "Space c 在备份页应打开创建备份表单"
     );
 }
 
@@ -508,7 +508,7 @@ fn backup_delete_opens_typed_confirm() {
     a.apply(Action::Run(ActionId::ServerBackupDelete));
     match &a.modal {
         Some(Modal::Confirm { dialog, .. }) => {
-            assert_eq!(dialog.expect.as_deref(), Some("备份"));
+            assert_eq!(dialog.expect.as_deref(), Some("20260102t093000-a1b2c3"));
         }
         _ => panic!("expected confirm modal"),
     }
@@ -528,8 +528,9 @@ fn backup_delete_confirm_requires_id_then_executes() {
     assert!(a.modal.is_some(), "确认文本不符时不应关闭");
     // 改正为正确 id
     a.handle_chord(chord(KeyCode::Backspace));
-    a.handle_chord(chord(KeyCode::Char('备')));
-    a.handle_chord(chord(KeyCode::Char('份')));
+    for c in "20260102t093000-a1b2c3".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
     a.handle_chord(chord(KeyCode::Enter));
     assert!(a.modal.is_none());
     assert!(a.toast.as_deref().unwrap_or_default().contains("删除快照"));
@@ -2716,4 +2717,213 @@ fn jump_history_backs_and_forwards_across_servers_and_tabs() {
     assert_eq!(a.view.selected, 2);
     a.apply(Action::JumpForward);
     assert_eq!(a.tab, Tab::Backups);
+}
+
+type BackupCalls = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+struct BackupSource {
+    calls: BackupCalls,
+}
+
+impl BackupSource {
+    fn new() -> (Self, BackupCalls) {
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        (
+            Self {
+                calls: std::sync::Arc::clone(&calls),
+            },
+            calls,
+        )
+    }
+}
+
+impl DataSource for BackupSource {
+    fn workspace(&self) -> WorkspaceView {
+        WorkspaceView::sample()
+    }
+    fn console(&self, _server: &str) -> Vec<ConsoleLine> {
+        Vec::new()
+    }
+    fn tab_rows(&self, _tab: Tab, _server: Option<&str>) -> Vec<RowItem> {
+        Vec::new()
+    }
+    fn backup_snapshots(&self, server: &str) -> Result<Vec<SnapshotSummary>, String> {
+        Ok(crate::tui::model::sample_backups(server))
+    }
+    fn backup_create(&self, server: &str, label: Option<&str>) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("create:{server}:{}", label.unwrap_or("")));
+    }
+    fn backup_update_label(
+        &self,
+        server: &str,
+        snapshot: &str,
+        label: Option<&str>,
+    ) -> Result<String, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("label:{server}:{snapshot}:{}", label.unwrap_or("")));
+        Ok("已保存".to_owned())
+    }
+    fn backup_delete(&self, server: &str, snapshot: &str) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("delete:{server}:{snapshot}"));
+    }
+    fn backup_verify(&self, server: &str, snapshot: &str) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("verify:{server}:{snapshot}"));
+    }
+    fn backup_prune(&self, server: &str, retention: RetentionInput) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("prune:{server}:{:?}", retention.keep));
+    }
+    fn backup_prune_preview(
+        &self,
+        server: &str,
+        _retention: RetentionInput,
+    ) -> Result<mcsup::service::PruneOutcome, String> {
+        self.calls.lock().unwrap().push(format!("preview:{server}"));
+        let removed = crate::tui::model::sample_backups(server)
+            .into_iter()
+            .filter(|snap| snap.label.as_deref() == Some("失败"))
+            .collect();
+        Ok(mcsup::service::PruneOutcome {
+            removed,
+            objects_reclaimed: 1,
+            bytes_reclaimed: 12_000,
+            dry_run: true,
+        })
+    }
+    fn backup_restore(&self, server: &str, snapshot: &str, target: RestoreTarget) {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("restore:{server}:{snapshot}:{target:?}"));
+    }
+}
+
+fn backup_app() -> (App, BackupCalls) {
+    let (source, calls) = BackupSource::new();
+    (App::new(Box::new(source)), calls)
+}
+
+#[test]
+fn backup_page_loads_selected_server_and_copies_snapshot_id() {
+    let (mut a, _calls) = backup_app();
+    a.apply(Action::Tab(2));
+    assert_eq!(a.tab, Tab::Backups);
+    assert_eq!(a.backup_server.as_deref(), Some("survival"));
+    assert_eq!(a.backup_rows.len(), 3);
+    assert_eq!(a.backup_selected, 0);
+    a.apply(Action::Run(ActionId::ServerBackupCopyId));
+    assert_eq!(a.register, "20260102t093000-a1b2c3");
+    assert!(a.toast.as_deref().unwrap_or_default().contains("快照 ID"));
+}
+
+#[test]
+fn backup_filter_branches_by_focused_pane() {
+    let (mut a, _calls) = backup_app();
+    a.apply(Action::Tab(2));
+    a.filter = "creative".to_owned();
+    assert_eq!(a.visible_backup_server_indices(), vec![1]);
+    assert_eq!(a.visible_backup_indices(), vec![0, 1, 2]);
+    a.backup_pane = BackupPane::Snapshots;
+    assert_eq!(a.visible_backup_server_indices(), vec![0, 1, 2, 3, 4, 5]);
+    a.filter = "失败".to_owned();
+    assert_eq!(a.visible_backup_indices(), vec![2]);
+}
+
+#[test]
+fn backup_restore_rejects_incomplete_and_confirms_in_place() {
+    let (mut a, calls) = backup_app();
+    a.apply(Action::Tab(2));
+    a.backup_selected = 2;
+    a.apply(Action::Run(ActionId::ServerBackupRestore));
+    assert!(a.modal.is_none());
+    assert!(a.toast.as_deref().unwrap_or_default().contains("不能恢复"));
+    a.backup_selected = 0;
+    a.apply(Action::Run(ActionId::ServerBackupRestore));
+    assert!(matches!(a.modal, Some(Modal::Picker { .. })));
+    a.handle_chord(chord(KeyCode::Enter));
+    assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+    for c in "20260102t093000-a1b2c3".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    assert!(a.modal.is_none());
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with("restore:survival:20260102t093000-a1b2c3:InPlace")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn backup_prune_validates_retention_and_previews_before_confirm() {
+    let (mut a, calls) = backup_app();
+    a.apply(Action::Tab(2));
+    a.apply(Action::Run(ActionId::ServerBackupPrune));
+    assert!(matches!(a.modal, Some(Modal::Form { .. })));
+    a.modal = None;
+    a.submit_backup_prune(
+        "survival",
+        &[
+            ("keep".to_owned(), "2".to_owned()),
+            ("older_than".to_owned(), "7d".to_owned()),
+        ],
+    );
+    assert!(a.toast.as_deref().unwrap_or_default().contains("二选一"));
+    assert!(calls.lock().unwrap().is_empty());
+    a.submit_backup_prune("survival", &[("keep".to_owned(), "2".to_owned())]);
+    assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+    assert_eq!(calls.lock().unwrap().as_slice(), ["preview:survival"]);
+    // 预览确认后才真正清理
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == "prune:survival:Some(2)")
+    );
+}
+
+#[test]
+fn backup_label_create_and_verify_wire_to_source() {
+    let (mut a, calls) = backup_app();
+    a.apply(Action::Tab(2));
+    a.apply(Action::Run(ActionId::ServerBackupLabel));
+    assert!(matches!(a.modal, Some(Modal::Form { .. })));
+    a.modal = None;
+    a.submit_backup_label(
+        "survival",
+        "20260102t093000-a1b2c3",
+        &[("label".to_owned(), "发布前".to_owned())],
+    );
+    a.submit_backup_create("survival", &[("label".to_owned(), "手动".to_owned())]);
+    a.apply(Action::Run(ActionId::ServerBackupVerify));
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.contains(&"label:survival:20260102t093000-a1b2c3:发布前".to_owned()),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&"create:survival:手动".to_owned()),
+        "{calls:?}"
+    );
+    assert!(
+        calls.contains(&"verify:survival:20260102t093000-a1b2c3".to_owned()),
+        "{calls:?}"
+    );
 }

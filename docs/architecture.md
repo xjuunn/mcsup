@@ -570,6 +570,9 @@ Object`），相同内容只存一次；Snapshot 记录各文件到哈希的映�
 扫描口径：不跟随符号链接；跳过运行期产物（顶层 `run/`、`console.log`）；按
 `BackupScope` 过滤，缺省为整个服务器目录。`mcsup.json` 恒在服务器目录并被备份。
 
+快照备注只改索引元数据（`BackupService::update_label`，规范化首尾空白、留空清除），
+不触碰 CAS 与内容清单；远端条目经 `BackupLabel` 帧在对端修改后回传摘要。
+
 增量 = 与父快照比较：复用提示必须用父快照记录时的 `(size, mtime)`
 （`SnapshotContent::stamps()`）与当前磁盘比对，而不是用当前文件的 mtime 反推。
 快照记录删除墓碑（`deleted`），否则恢复后已删文件会复活；原地恢复另外清除

@@ -373,6 +373,12 @@ catalog! {
         risk: ReadOnly,
         retry_safe: true,
     },
+    /// 修改快照备注
+    BACKUP_LABEL: "backup.label" {
+        permission: Some(Permission::Backup),
+        risk: Reversible,
+        retry_safe: false,
+    },
     /// 恢复快照（原地恢复会覆盖服务器目录）
     BACKUP_RESTORE: "backup.restore" {
         permission: Some(Permission::Backup),
@@ -595,6 +601,7 @@ mod tests {
             "authenticate",
             "backup.create",
             "backup.delete",
+            "backup.label",
             "backup.list",
             "backup.prune",
             "backup.restore",

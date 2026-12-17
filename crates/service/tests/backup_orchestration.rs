@@ -729,3 +729,51 @@ fn list_dirs(root: &Path) -> Vec<String> {
     dirs.sort();
     dirs
 }
+
+/// 修改快照备注：规范化首尾空白、可清除，且不影响快照内容
+#[test]
+fn update_label_persists_and_clears_without_touching_content() {
+    let fixture = ServiceFixture::with_server("alpha");
+    fixture.server("alpha").write("world/level.dat", b"v1");
+    let log = CommandLog::stopped();
+    let service = service(&fixture, &log);
+    let created = create_now(&service).expect("create");
+    let id = created.snapshot.id.as_str();
+
+    let updated = service
+        .update_label("alpha", id, Some("  发布前  "))
+        .expect("update");
+    assert_eq!(updated.label.as_deref(), Some("发布前"));
+    assert_eq!(updated.files, created.snapshot.files);
+    let listed = service.list("alpha", Page::new(1, 10)).expect("list");
+    assert_eq!(listed.items[0].label.as_deref(), Some("发布前"));
+
+    let cleared = service
+        .update_label("alpha", id, Some("   "))
+        .expect("clear");
+    assert_eq!(cleared.label, None);
+    let listed = service.list("alpha", Page::new(1, 10)).expect("list");
+    assert_eq!(listed.items[0].label, None);
+
+    let err = service
+        .update_label("alpha", id, Some("bad\nlabel"))
+        .expect_err("control char");
+    assert!(matches!(err, BackupError::InvalidLabel { .. }), "{err}");
+}
+
+/// 备注不允许写到别的服务器名下的快照
+#[test]
+fn update_label_rejects_other_servers_snapshot() {
+    let fixture = ServiceFixture::with_server("alpha");
+    fixture.server("alpha").write("world/level.dat", b"v1");
+    let log = CommandLog::stopped();
+    let service = service(&fixture, &log);
+    let created = create_now(&service).expect("create");
+    let id = created.snapshot.id.as_str();
+
+    let err = service
+        .update_label("ghost", id, Some("x"))
+        .expect_err("unknown server");
+    assert!(err.to_string().contains("ghost") || err.to_string().contains("not found"));
+    assert!(matches!(err, BackupError::Registry(_)), "{err}");
+}

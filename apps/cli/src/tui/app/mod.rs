@@ -27,6 +27,7 @@ use super::tab::Tab;
 use super::theme::{StatusKind, Theme};
 use crate::i18n::pick;
 use crate::locale::Lang;
+use mcsup::domain::backup::{RestoreTarget, RetentionInput, SnapshotSummary};
 
 /// 修复来源选择项「按启动日志归因」的展示文本（跨语言比对用）
 const MOD_FIX_BY_LOG: crate::i18n::BiText = crate::i18n::bi("按启动日志归因", "by startup log");
@@ -126,6 +127,13 @@ pub(crate) enum PickerPurpose {
         /// 表单字段下标
         field: usize,
     },
+    /// 备份：选择恢复目标（原地 / 新服务器）
+    BackupRestoreTarget {
+        /// 来源服务器名
+        server: String,
+        /// 快照 id
+        snapshot: String,
+    },
 }
 
 /// 表单提交后的用途
@@ -165,6 +173,30 @@ pub(crate) enum FormPurpose {
     },
     /// 撤销 serve 端客户端记录（client）
     RemoteRevoke,
+    /// 备份：输入备注后创建
+    BackupCreate {
+        /// 目标服务器名
+        server: String,
+    },
+    /// 备份：编辑快照备注
+    BackupLabel {
+        /// 目标服务器名
+        server: String,
+        /// 快照 id
+        snapshot: String,
+    },
+    /// 备份：恢复到新服务器（输入新名字）
+    BackupRestoreNew {
+        /// 来源服务器名
+        server: String,
+        /// 快照 id
+        snapshot: String,
+    },
+    /// 备份：输入保留策略后生成清理预览
+    BackupPrune {
+        /// 目标服务器名
+        server: String,
+    },
 }
 
 /// 打开字段选择列表时暂存的表单（选择 / 取消后恢复原设置面板）
@@ -178,11 +210,28 @@ pub(crate) struct SuspendedForm {
 /// 确认后要执行的动作（携带确认时已选定的目标）
 pub(crate) enum Pending {
     /// 删除快照
-    Delete(String),
-    /// 原地恢复快照
-    Restore(String),
+    Delete {
+        /// 目标服务器名
+        server: String,
+        /// 快照 id
+        snapshot: String,
+    },
+    /// 恢复快照（原地或恢复为新服务器）
+    Restore {
+        /// 来源服务器名
+        server: String,
+        /// 快照 id
+        snapshot: String,
+        /// 恢复目标
+        target: RestoreTarget,
+    },
     /// 清理旧快照 / 回收对象
-    Prune,
+    Prune {
+        /// 目标服务器名
+        server: String,
+        /// 保留策略
+        retention: RetentionInput,
+    },
     /// 卸载 Java（路径）
     JavaUninstall(String),
     /// 接受 EULA 后重新启动
@@ -299,6 +348,15 @@ pub(crate) enum Pane {
     Console,
 }
 
+/// 备份页内部聚焦的栏位
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackupPane {
+    /// 左侧服务器列表
+    Servers,
+    /// 右侧快照列表 / 详情
+    Snapshots,
+}
+
 /// 文本输入的目标（决定缓冲与提交语义）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextTarget {
@@ -404,6 +462,18 @@ pub(crate) struct App {
     /// 跳转历史后退 / 前进栈
     jump_back: Vec<JumpTarget>,
     jump_forward: Vec<JumpTarget>,
+    /// 备份页聚焦栏位
+    pub(crate) backup_pane: BackupPane,
+    /// 备份页当前选中的服务器名
+    pub(crate) backup_server: Option<String>,
+    /// 备份页当前服务器的快照列表（最新在前）
+    pub(crate) backup_rows: Vec<SnapshotSummary>,
+    /// 备份页选中的快照下标
+    pub(crate) backup_selected: usize,
+    /// 备份页快照列表是否在异步加载
+    pub(crate) backup_loading: bool,
+    /// 备份页快照读取错误
+    pub(crate) backup_error: Option<String>,
     /// 建服向导已选变体（等待版本列表 / 进入名称输入）
     create_variant: Option<String>,
     /// 建服向导已选版本
@@ -489,6 +559,12 @@ impl App {
             sidebar_hidden: false,
             jump_back: Vec::new(),
             jump_forward: Vec::new(),
+            backup_pane: BackupPane::Servers,
+            backup_server: None,
+            backup_rows: Vec::new(),
+            backup_selected: 0,
+            backup_loading: false,
+            backup_error: None,
             create_variant: None,
             create_version: None,
             create_source: None,
@@ -748,6 +824,30 @@ impl App {
                     self.clamp_row_selected();
                 }
             }
+            Msg::Backups {
+                server,
+                snapshots,
+                error,
+            } => {
+                if self.backup_server.as_deref() == Some(server.as_str()) {
+                    self.backup_loading = false;
+                    self.backup_error = error;
+                    if self.backup_error.is_none() {
+                        self.set_backup_rows(snapshots);
+                    } else {
+                        self.backup_rows.clear();
+                        self.backup_selected = 0;
+                    }
+                }
+            }
+            Msg::BackupPrunePreview {
+                server,
+                retention,
+                result,
+            } => match result {
+                Ok(outcome) => self.open_backup_prune_preview(&server, retention, &outcome),
+                Err(err) => self.set_toast(err),
+            },
             Msg::Console { server, lines } => self.on_console(&server, lines),
             Msg::ConsoleAppend { server, lines } => self.on_console_append(&server, lines),
             Msg::Statuses(updates) => self.apply_statuses(updates),
@@ -899,6 +999,18 @@ impl App {
                         FormPurpose::ModAdd => self.submit_mod_add(&pairs),
                         FormPurpose::PluginCall { id } => self.submit_plugin_call(&id, &pairs),
                         FormPurpose::RemoteRevoke => self.submit_remote_revoke(&pairs),
+                        FormPurpose::BackupCreate { server } => {
+                            self.submit_backup_create(&server, &pairs);
+                        }
+                        FormPurpose::BackupLabel { server, snapshot } => {
+                            self.submit_backup_label(&server, &snapshot, &pairs);
+                        }
+                        FormPurpose::BackupRestoreNew { server, snapshot } => {
+                            self.submit_backup_restore_new(&server, &snapshot, &pairs);
+                        }
+                        FormPurpose::BackupPrune { server } => {
+                            self.submit_backup_prune(&server, &pairs);
+                        }
                     },
                 },
                 Modal::Confirm {
@@ -1168,7 +1280,13 @@ impl App {
                 }
             }
             Action::Pane(n) => {
-                if n == 0 {
+                if self.tab == Tab::Backups {
+                    self.backup_pane = if n == 0 {
+                        BackupPane::Servers
+                    } else {
+                        BackupPane::Snapshots
+                    };
+                } else if n == 0 {
                     self.pane = Pane::List;
                 } else {
                     self.focus_console();
@@ -1194,7 +1312,20 @@ impl App {
                 self.selection.insert(self.view.selected);
             }
             Action::YankName => {
-                if let Some(s) = self.view.current() {
+                if self.tab == Tab::Backups {
+                    if let Some(id) = self
+                        .selected_snapshot_summary()
+                        .map(|snap| snap.id.to_string())
+                    {
+                        self.copy_snapshot_id(&id);
+                    } else {
+                        self.set_toast(pick(
+                            self.lang,
+                            "请先在「备份」页选择快照",
+                            "select a snapshot on the Backups tab first",
+                        ));
+                    }
+                } else if let Some(s) = self.view.current() {
                     self.register = s.name.clone();
                     let name = s.name.clone();
                     self.set_toast(pick(
@@ -1319,6 +1450,8 @@ impl App {
         } else if !self.filter.is_empty() {
             self.filter.clear();
             self.set_toast(pick(self.lang, "已清除筛选", "filter cleared"));
+        } else if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
+            self.backup_pane = BackupPane::Servers;
         } else if self.pane == Pane::Console {
             self.pane = Pane::List;
         }
@@ -1332,11 +1465,25 @@ impl App {
         if query.is_empty() {
             return match self.tab {
                 Tab::Servers => self.view.servers.len(),
+                Tab::Backups => {
+                    if self.backup_pane == BackupPane::Servers {
+                        self.view.servers.len()
+                    } else {
+                        self.backup_rows.len()
+                    }
+                }
                 Tab::Help => 0,
                 _ => self.tab_rows.len(),
             };
         }
         match self.tab {
+            Tab::Backups => {
+                if self.backup_pane == BackupPane::Servers {
+                    self.visible_server_indices().len()
+                } else {
+                    self.visible_backup_indices().len()
+                }
+            }
             Tab::Servers => self
                 .view
                 .servers
@@ -1384,6 +1531,9 @@ impl App {
 
     /// 当前过滤词下可见的非 Servers 页行下标
     pub(crate) fn visible_row_indices(&self) -> Vec<usize> {
+        if self.tab == Tab::Backups {
+            return self.visible_backup_indices();
+        }
         self.tab_rows
             .iter()
             .enumerate()
@@ -1407,6 +1557,15 @@ impl App {
                 }
             }
             Tab::Help => {}
+            Tab::Backups => {
+                if self.backup_pane == BackupPane::Servers {
+                    if let Some(index) = self.visible_server_indices().into_iter().next() {
+                        self.select_backup_server(index);
+                    }
+                } else if let Some(index) = self.visible_backup_indices().into_iter().next() {
+                    self.backup_selected = index;
+                }
+            }
             _ => {
                 if let Some(index) = self.visible_row_indices().into_iter().next() {
                     self.row_selected = index;
@@ -1441,6 +1600,45 @@ impl App {
             let target = indices[next];
             self.record_jump();
             self.set_selected_server(target);
+        } else if self.tab == Tab::Backups {
+            if self.backup_pane == BackupPane::Servers {
+                let indices = self.visible_backup_server_indices();
+                if indices.len() < 2 {
+                    return;
+                }
+                let pos = self
+                    .backup_server
+                    .as_deref()
+                    .and_then(|name| {
+                        indices
+                            .iter()
+                            .position(|&i| self.view.servers[i].name == name)
+                    })
+                    .unwrap_or(0);
+                let next = if forward {
+                    (pos + 1) % indices.len()
+                } else {
+                    (pos + indices.len() - 1) % indices.len()
+                };
+                self.record_jump();
+                self.select_backup_server(indices[next]);
+            } else {
+                let indices = self.visible_backup_indices();
+                if indices.len() < 2 {
+                    return;
+                }
+                let pos = indices
+                    .iter()
+                    .position(|&i| i == self.backup_selected)
+                    .unwrap_or(0);
+                let next = if forward {
+                    (pos + 1) % indices.len()
+                } else {
+                    (pos + indices.len() - 1) % indices.len()
+                };
+                self.record_jump();
+                self.backup_selected = indices[next];
+            }
         } else if self.tab != Tab::Help {
             let indices = self.visible_row_indices();
             if indices.len() < 2 {
@@ -1652,6 +1850,10 @@ impl App {
     }
 
     fn on_move(&mut self, delta: isize, to_top: bool) {
+        if self.tab == Tab::Backups {
+            self.on_move_backups(delta, to_top);
+            return;
+        }
         // 非 Servers 页：在过滤后的可见行中移动选中
         if self.tab != Tab::Servers {
             let indices = self.visible_row_indices();
@@ -1724,7 +1926,70 @@ impl App {
         }
     }
 
+    /// 备份页移动选中：服务器栏切换服务器，快照栏移动快照选中
+    fn on_move_backups(&mut self, delta: isize, to_top: bool) {
+        match self.backup_pane {
+            BackupPane::Servers => {
+                let indices = self.visible_backup_server_indices();
+                let n = indices.len();
+                if n == 0 {
+                    return;
+                }
+                let pos = self
+                    .backup_server
+                    .as_deref()
+                    .and_then(|name| {
+                        indices
+                            .iter()
+                            .position(|&i| self.view.servers[i].name == name)
+                    })
+                    .unwrap_or(0);
+                let next = if to_top {
+                    0
+                } else if delta == 0 {
+                    n - 1
+                } else if delta < 0 {
+                    pos.saturating_sub(u(-delta))
+                } else {
+                    (pos + u(delta)).min(n - 1)
+                };
+                self.select_backup_server(indices[next]);
+            }
+            BackupPane::Snapshots => {
+                let indices = self.visible_backup_indices();
+                let n = indices.len();
+                if n == 0 {
+                    return;
+                }
+                let pos = indices
+                    .iter()
+                    .position(|&i| i == self.backup_selected)
+                    .unwrap_or(0);
+                let next = if to_top {
+                    0
+                } else if delta == 0 {
+                    n - 1
+                } else if delta < 0 {
+                    pos.saturating_sub(u(-delta))
+                } else {
+                    (pos + u(delta)).min(n - 1)
+                };
+                let target = indices[next];
+                if target != self.backup_selected {
+                    self.record_jump();
+                    self.backup_selected = target;
+                }
+            }
+        }
+    }
+
     fn on_confirm(&mut self) {
+        if self.tab == Tab::Backups {
+            if self.backup_pane == BackupPane::Servers {
+                self.backup_pane = BackupPane::Snapshots;
+            }
+            return;
+        }
         match self.pane {
             Pane::List => {
                 self.focus_console();
@@ -1732,6 +1997,16 @@ impl App {
             }
             Pane::Console => self.mode = Mode::Insert,
         }
+    }
+
+    /// 复制快照 ID 到内部寄存器并提示
+    pub(super) fn copy_snapshot_id(&mut self, id: &str) {
+        id.clone_into(&mut self.register);
+        self.set_toast(pick(
+            self.lang,
+            format!("已复制快照 ID：{id}"),
+            format!("copied snapshot ID: {id}"),
+        ));
     }
 
     fn toggle_selection(&mut self) {
@@ -1748,6 +2023,14 @@ impl App {
             self.prefix.clear();
             self.filter.clear();
             self.row_selected = 0;
+            if tab == Tab::Backups {
+                self.backup_pane = BackupPane::Servers;
+                self.backup_server = None;
+                self.backup_rows.clear();
+                self.backup_selected = 0;
+                self.backup_loading = false;
+                self.backup_error = None;
+            }
             self.refresh_tab();
             if tab == Tab::Mods {
                 let server = self.view.current().map(|s| s.name.clone());
@@ -1756,18 +2039,188 @@ impl App {
         }
     }
 
+    /// 当前服务器名（备份页取备份栏选中，其余页取服务器列表选中）
+    pub(super) fn action_server_name(&self) -> Option<String> {
+        if self.tab == Tab::Backups {
+            self.backup_server.clone()
+        } else {
+            self.view.current().map(|s| s.name.clone())
+        }
+    }
+
+    /// 确保备份页有一台有效的选中服务器
+    fn ensure_backup_server(&mut self) {
+        let valid = self
+            .backup_server
+            .as_deref()
+            .is_some_and(|name| self.view.servers.iter().any(|s| s.name == name));
+        if valid {
+            return;
+        }
+        let visible = self.visible_backup_server_indices();
+        self.backup_server = visible
+            .first()
+            .and_then(|&i| self.view.servers.get(i))
+            .or_else(|| self.view.servers.first())
+            .map(|s| s.name.clone());
+        self.backup_selected = 0;
+        self.backup_rows.clear();
+        self.backup_error = None;
+        self.backup_loading = false;
+    }
+
+    /// 读取当前备份服务器的快照（异步优先，数据源不支持时同步回退）
+    fn load_backups(&mut self) {
+        self.ensure_backup_server();
+        let Some(server) = self.backup_server.clone() else {
+            self.backup_rows.clear();
+            self.backup_loading = false;
+            self.backup_error = None;
+            return;
+        };
+        if self.backup_loading {
+            return;
+        }
+        if self.source.request_backups(&server) {
+            self.backup_loading = true;
+            self.backup_error = None;
+            return;
+        }
+        match self.source.backup_snapshots(&server) {
+            Ok(rows) => {
+                self.backup_error = None;
+                self.set_backup_rows(rows);
+            }
+            Err(err) => {
+                self.backup_rows.clear();
+                self.backup_selected = 0;
+                self.backup_error = Some(err);
+            }
+        }
+    }
+
+    /// 替换快照列表并尽量保持原来选中的快照
+    fn set_backup_rows(&mut self, rows: Vec<SnapshotSummary>) {
+        let previous = self
+            .backup_rows
+            .get(self.backup_selected)
+            .map(|snap| snap.id.as_str().to_owned());
+        self.backup_rows = rows;
+        if let Some(id) = previous
+            && let Some(index) = self
+                .backup_rows
+                .iter()
+                .position(|snap| snap.id.as_str() == id)
+        {
+            self.backup_selected = index;
+        }
+        self.clamp_backup_selected();
+    }
+
+    /// 把快照选中限制在过滤后的可见项上
+    fn clamp_backup_selected(&mut self) {
+        let indices = self.visible_backup_indices();
+        if indices.is_empty() {
+            self.backup_selected = self
+                .backup_selected
+                .min(self.backup_rows.len().saturating_sub(1));
+            return;
+        }
+        if !indices.contains(&self.backup_selected) {
+            self.backup_selected = indices[0];
+        }
+    }
+
+    /// 选中备份页某台服务器（切换后立即读取其快照）
+    pub(crate) fn select_backup_server(&mut self, index: usize) {
+        let Some(name) = self.view.servers.get(index).map(|s| s.name.clone()) else {
+            return;
+        };
+        if self.backup_server.as_deref() == Some(name.as_str()) {
+            return;
+        }
+        self.backup_server = Some(name);
+        self.backup_rows.clear();
+        self.backup_selected = 0;
+        self.backup_error = None;
+        self.backup_loading = false;
+        self.load_backups();
+    }
+
+    /// 当前过滤词下可见的快照下标
+    ///
+    /// 过滤只作用于当前聚焦的栏位：焦点在服务器栏时快照列表不过滤，
+    /// 反之服务器列表保持全量。
+    pub(crate) fn visible_backup_indices(&self) -> Vec<usize> {
+        let query = if self.tab == Tab::Backups && self.backup_pane == BackupPane::Servers {
+            ""
+        } else {
+            self.filter.as_str()
+        };
+        self.backup_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, snap)| self.matches_backup_filter(query, snap))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// 备份页当前可见的服务器下标（焦点在快照栏时不过滤服务器）
+    pub(crate) fn visible_backup_server_indices(&self) -> Vec<usize> {
+        if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
+            (0..self.view.servers.len()).collect()
+        } else {
+            self.visible_server_indices()
+        }
+    }
+
+    fn matches_backup_filter(&self, query: &str, snap: &SnapshotSummary) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        Self::matches_filter(query, snap.id.as_str())
+            || snap
+                .label
+                .as_deref()
+                .is_some_and(|label| Self::matches_filter(query, label))
+            || Self::matches_filter(
+                query,
+                super::model::backup_status_label(snap.status, self.lang),
+            )
+    }
+
+    /// 当前备份页选中的快照摘要
+    pub(crate) fn selected_snapshot_summary(&self) -> Option<&SnapshotSummary> {
+        if self.tab != Tab::Backups {
+            return None;
+        }
+        self.backup_rows.get(self.backup_selected)
+    }
+
     /// 刷新当前页签的行数据
     pub(crate) fn refresh_tab(&mut self) {
         let server = self.view.current().map(|s| s.name.clone());
-        self.tab_rows = self.source.tab_rows(self.tab, server.as_deref());
+        if self.tab == Tab::Backups {
+            self.tab_rows.clear();
+            self.load_backups();
+        } else {
+            self.tab_rows = self.source.tab_rows(self.tab, server.as_deref());
+        }
         if !self.filter.is_empty() && self.filter_match_count(&self.filter) == 0 {
             self.filter.clear();
         }
         self.clamp_row_selected();
+        if self.tab == Tab::Backups {
+            self.clamp_backup_selected();
+        }
     }
 
     /// 把行选中限制在有效范围内（过滤时也保持在可见项上）
     fn clamp_row_selected(&mut self) {
+        if self.tab == Tab::Backups {
+            self.clamp_backup_selected();
+            return;
+        }
         if self.tab == Tab::Servers || self.tab == Tab::Help {
             if self.row_selected >= self.tab_rows.len() {
                 self.row_selected = self.tab_rows.len().saturating_sub(1);

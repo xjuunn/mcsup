@@ -170,7 +170,6 @@ impl App {
         if self.server_tools_action(id) {
             return true;
         }
-        let name = self.view.current().map(|s| s.name.clone());
         match id {
             ActionId::ServerCreate => self.open_server_create(),
             ActionId::ServerRemove => self.open_remove_selected(),
@@ -186,23 +185,47 @@ impl App {
                 self.source.workspace_doctor();
             }
             ActionId::ServerBackupCreate => {
-                let Some(n) = name else {
+                let Some(server) = self.action_server_name() else {
                     self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 };
-                self.set_toast(pick(
-                    self.lang,
-                    format!("备份 {n}…"),
-                    format!("backing up {n}…"),
-                ));
-                self.source.backup_create(&n);
+                self.open_backup_create_form(&server);
+            }
+            ActionId::ServerBackupLabel => {
+                let Some(server) = self.action_server_name() else {
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+                    return true;
+                };
+                let Some(snap) = self.selected_snapshot_summary() else {
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「备份」页选择快照",
+                        "select a snapshot on the Backups tab first",
+                    ));
+                    return true;
+                };
+                let snapshot = snap.id.to_string();
+                let label = snap.label.clone().unwrap_or_default();
+                self.open_backup_label_form(&server, &snapshot, &label);
+            }
+            ActionId::ServerBackupCopyId => {
+                let Some(snap) = self.selected_snapshot_summary() else {
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「备份」页选择快照",
+                        "select a snapshot on the Backups tab first",
+                    ));
+                    return true;
+                };
+                let id = snap.id.to_string();
+                self.copy_snapshot_id(&id);
             }
             ActionId::ServerBackupVerify => {
-                let Some(n) = name else {
+                let Some(server) = self.action_server_name() else {
                     self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
                 };
-                let Some(snap) = self.selected_snapshot() else {
+                let Some(snap) = self.selected_snapshot_summary() else {
                     self.set_toast(pick(
                         self.lang,
                         "请先在「备份」页选择快照",
@@ -210,19 +233,20 @@ impl App {
                     ));
                     return true;
                 };
+                let snapshot = snap.id.to_string();
                 self.set_toast(pick(
                     self.lang,
-                    format!("校验 {snap}…"),
-                    format!("verifying {snap}…"),
+                    format!("校验 {snapshot}…"),
+                    format!("verifying {snapshot}…"),
                 ));
-                self.source.backup_verify(&n, &snap);
+                self.source.backup_verify(&server, &snapshot);
             }
-            ActionId::ServerBackupDelete | ActionId::ServerBackupRestore => {
-                if name.is_none() {
+            ActionId::ServerBackupDelete => {
+                let Some(server) = self.action_server_name() else {
                     self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
                     return true;
-                }
-                let Some(snap) = self.selected_snapshot() else {
+                };
+                let Some(snap) = self.selected_snapshot_summary() else {
                     self.set_toast(pick(
                         self.lang,
                         "请先在「备份」页选择快照",
@@ -230,63 +254,62 @@ impl App {
                     ));
                     return true;
                 };
-                let delete = matches!(id, ActionId::ServerBackupDelete);
-                let (dialog, pending) = if delete {
-                    (
-                        Confirm::typed(
-                            pick(
-                                self.lang,
-                                format!("删除快照 {snap}"),
-                                format!("Delete snapshot {snap}"),
-                            ),
-                            pick(
-                                self.lang,
-                                "删除不可恢复；输入快照 id 确认",
-                                "this cannot be undone; type the snapshot id to confirm",
-                            ),
-                            snap.clone(),
-                        ),
-                        Pending::Delete(snap),
-                    )
-                } else {
-                    (
-                        Confirm::typed(
-                            pick(
-                                self.lang,
-                                format!("恢复快照 {snap}"),
-                                format!("Restore snapshot {snap}"),
-                            ),
-                            pick(
-                                self.lang,
-                                "将覆盖当前服务器文件；输入快照 id 确认",
-                                "this overwrites the current server files; type the snapshot id to confirm",
-                            ),
-                            snap.clone(),
-                        ),
-                        Pending::Restore(snap),
-                    )
-                };
-                self.open_confirm(dialog, pending);
-            }
-            ActionId::ServerBackupPrune => {
-                if name.is_none() {
-                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
-                    return true;
-                }
+                let snapshot = snap.id.to_string();
                 self.open_confirm(
-                    Confirm::new(
-                        pick(self.lang, "清理备份", "Prune backups"),
+                    Confirm::typed(
                         pick(
                             self.lang,
-                            "回收无引用的对象并清理旧快照？",
-                            "reclaim unreferenced objects and prune old snapshots?",
+                            format!("删除快照 {snapshot}"),
+                            format!("Delete snapshot {snapshot}"),
                         ),
+                        pick(
+                            self.lang,
+                            "删除不可恢复；输入快照 id 确认",
+                            "this cannot be undone; type the snapshot id to confirm",
+                        ),
+                        snapshot.clone(),
                     ),
-                    Pending::Prune,
+                    Pending::Delete { server, snapshot },
                 );
             }
+            ActionId::ServerBackupRestore => {
+                let Some(server) = self.action_server_name() else {
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+                    return true;
+                };
+                let Some(snap) = self.selected_snapshot_summary() else {
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「备份」页选择快照",
+                        "select a snapshot on the Backups tab first",
+                    ));
+                    return true;
+                };
+                if !snap.status.is_restorable() {
+                    self.set_toast(pick(
+                        self.lang,
+                        "该快照未完成，不能恢复",
+                        "this snapshot is not complete and cannot be restored",
+                    ));
+                    return true;
+                }
+                let snapshot = snap.id.to_string();
+                self.open_backup_restore_picker(&server, &snapshot);
+            }
+            ActionId::ServerBackupPrune => {
+                let Some(server) = self.action_server_name() else {
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+                    return true;
+                };
+                self.open_backup_prune_form(&server);
+            }
             ActionId::ServerBackupList => {
-                self.refresh_tab();
+                if self.tab == Tab::Backups {
+                    self.backup_loading = false;
+                    self.load_backups();
+                } else {
+                    self.refresh_tab();
+                }
                 self.set_toast(pick(self.lang, "已刷新备份", "backups refreshed"));
             }
             ActionId::ServerModList => {

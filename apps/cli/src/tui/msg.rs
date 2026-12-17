@@ -8,6 +8,8 @@ use super::model::{ChoiceItem, ConsoleLine, RowItem};
 use super::notice::{Level, Notice};
 use super::tab::Tab;
 use super::theme::StatusKind;
+use mcsup::domain::backup::{RetentionInput, SnapshotSummary};
+use mcsup::service::PruneOutcome;
 
 /// 插件安装 / 更新的动作（界面按语言渲染）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,24 @@ pub(crate) enum Msg {
         tab: Tab,
         /// 行数据
         rows: Vec<RowItem>,
+    },
+    /// 某台服务器的备份快照加载完成（`error` 非空表示读取失败）
+    Backups {
+        /// 服务器名
+        server: String,
+        /// 快照列表（最新在前）
+        snapshots: Vec<SnapshotSummary>,
+        /// 失败原因
+        error: Option<String>,
+    },
+    /// 清理预览（dry-run）完成
+    BackupPrunePreview {
+        /// 服务器名
+        server: String,
+        /// 请求时使用的保留策略
+        retention: RetentionInput,
+        /// 预览结果或失败原因
+        result: Result<PruneOutcome, String>,
     },
     /// 后台动作完成（备份 / 校验等），回填一条提示并刷新当前页
     Toast(String),

@@ -3,6 +3,7 @@
 //! 只读 [`App`]。Servers 页是列表 + 控制台；其它页渲染各自的行数据。布局按宽度
 //! 自适应，组件统一取自 [`super::widgets`]。
 
+mod backup;
 mod console;
 mod list;
 mod panes;
@@ -157,6 +158,7 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx
     let lang = app.lang();
     match app.tab {
         Tab::Servers => render_servers(frame, area, app, ctx),
+        Tab::Backups => backup::render(frame, area, app, ctx),
         Tab::Help => render_pairs(
             frame,
             area,

@@ -1,6 +1,7 @@
 //! 点击与鼠标事件处理
 
 use super::{Action, App, Chord, ClickTarget, KeyCode, KeyModifiers, Modal, Mode, Pane, keys, u};
+use crate::tui::tab::Tab;
 
 impl App {
     /// 处理一次命中后的点击目标（坐标 → 语义动作由 UI 层 `HitMap` 解析）
@@ -29,7 +30,10 @@ impl App {
                 }
             }
             ClickTarget::SelectServer(index) => {
-                if index < self.view.servers.len() {
+                if self.tab == Tab::Backups {
+                    self.backup_pane = super::BackupPane::Servers;
+                    self.select_backup_server(index);
+                } else if index < self.view.servers.len() {
                     if self.view.selected != index {
                         self.record_jump();
                         self.set_selected_server(index);
@@ -38,7 +42,15 @@ impl App {
                 }
             }
             ClickTarget::SelectRow(index) => {
-                if index < self.tab_rows.len() && self.row_selected != index {
+                if self.tab == Tab::Backups {
+                    if index < self.backup_rows.len() {
+                        if self.backup_selected != index {
+                            self.record_jump();
+                            self.backup_selected = index;
+                        }
+                        self.backup_pane = super::BackupPane::Snapshots;
+                    }
+                } else if index < self.tab_rows.len() && self.row_selected != index {
                     self.record_jump();
                     self.row_selected = index;
                 }

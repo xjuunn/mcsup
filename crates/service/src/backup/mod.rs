@@ -853,6 +853,43 @@ impl BackupService {
         })
     }
 
+    /// 修改快照备注（`label` 为空 / 全空白表示清除备注）
+    ///
+    /// 只改元数据，不触碰 CAS 与内容清单；远端条目转发给对端修改。
+    ///
+    /// # Errors
+    ///
+    /// 标签非法、服务器或快照不存在、快照不属于该服务器或索引写入失败时返回
+    /// [`BackupError`]
+    pub fn update_label(
+        &self,
+        name: &str,
+        snapshot_id: &str,
+        label: Option<&str>,
+    ) -> Result<SnapshotSummary, BackupError> {
+        let label = normalize_label(label)?;
+        if let Some((server_id, remote)) = self.route_remote(name)? {
+            return remote
+                .update_label(&server_id, snapshot_id, label.as_deref())
+                .map_err(|err| Self::remote_failure(name, &err));
+        }
+        let layout = self.resolve(name)?;
+        let id = SnapshotId::parse(snapshot_id)
+            .map_err(|_| BackupError::SnapshotNotFound(snapshot_id.to_owned()))?;
+        let mut snapshot = layout.index.get(&id).map_err(|err| match err {
+            SnapshotStoreError::NotFound(_) => {
+                BackupError::SnapshotNotFound(snapshot_id.to_owned())
+            }
+            other => other.into(),
+        })?;
+        if snapshot.server != name {
+            return Err(BackupError::SnapshotNotFound(snapshot_id.to_owned()));
+        }
+        snapshot.label = label;
+        layout.index.save(&snapshot)?;
+        Ok(snapshot.summary())
+    }
+
     // ---- verify ----
 
     /// 校验一份快照引用的所有对象：存在且哈希一致
