@@ -91,15 +91,19 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
 
     match app.mode {
         Mode::Search => widgets::command_bar(frame, rows[3], theme, '/', &app.search),
-        _ => widgets::menu_bar(
+        _ => widgets::menu_bar(frame, rows[3], &mut ctx, app.mode, app.toast.as_deref()),
+    }
+
+    if app.space_menu_open() {
+        ctx.hits.begin_layer(HitLayer::Overlay);
+        ctx.hits.add(area, ClickTarget::Escape);
+        widgets::menu_panel(
             frame,
-            rows[3],
+            rows[2],
             &mut ctx,
-            app.mode,
+            app.tab.label(lang),
             menu::items(app.tab),
-            app.space_menu_open(),
-            app.toast.as_deref(),
-        ),
+        );
     }
 
     let wk = app.which_key();

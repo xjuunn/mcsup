@@ -8,7 +8,6 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph};
 
 use super::super::hit::ClickTarget;
 use super::super::keys::{Action, Mode};
-use super::super::menu::MenuItem;
 use super::super::render::RenderCtx;
 use super::super::theme::{StatusKind, Theme};
 use super::{dw, max_width, pad, truncate};
@@ -70,19 +69,16 @@ pub(crate) fn header(frame: &mut Frame<'_>, area: Rect, theme: Theme, workspace:
     frame.render_widget(Paragraph::new(right).alignment(Alignment::Right), pad);
 }
 
-/// 底部菜单栏：Space 菜单提示 / 当前页二级动作 / Insert 提示 + 右侧 toast
+/// 底部栏：`Space 菜单` 提示 / Insert 提示 + 右侧 toast
 ///
-/// 未打开 Space 菜单时只显示 `Space 菜单` 提示；按 Space 后展示当前页的二级
-/// 快捷键。菜单项按可用宽度自适应，放不下的以 `…` 收尾；有提示时在右侧预留
-/// 提示区域，避免按键高亮色块与提示文字重叠。
+/// Space 菜单打开后的动作列表在屏幕面板（`menu_panel`）中展示，底栏不再挤压
+/// 菜单项；有提示时在右侧预留提示区域，避免按键高亮色块与提示文字重叠。
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // 渲染所需的独立参数多，打包结构体反而更绕
 pub(crate) fn menu_bar(
     frame: &mut Frame<'_>,
     area: Rect,
     ctx: &mut RenderCtx<'_>,
     mode: Mode,
-    items: &[MenuItem],
-    open: bool,
     toast: Option<&str>,
 ) {
     let block = Block::default().style(Style::default().bg(ctx.theme.footer_bg));
@@ -110,17 +106,6 @@ pub(crate) fn menu_bar(
                 ClickTarget::Escape,
             ),
         ]
-    } else if open {
-        items
-            .iter()
-            .map(|item| {
-                (
-                    item.key.label(),
-                    item.desc.get(ctx.lang).to_owned(),
-                    ClickTarget::MenuAction(item.action),
-                )
-            })
-            .collect()
     } else {
         vec![(
             "Space".to_owned(),

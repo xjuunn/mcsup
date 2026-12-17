@@ -390,58 +390,64 @@ fn bottom_menu_is_page_specific() {
         let line = render_app(160, 30, app).pop().expect("bottom line");
         line.chars().filter(|c| *c != ' ').collect::<String>()
     };
+    let screen = |app: &App| {
+        render_app(160, 30, app)
+            .join("\n")
+            .chars()
+            .filter(|c| *c != ' ')
+            .collect::<String>()
+    };
     // 未打开 Space 菜单：只显示 Space 菜单提示，不显示模式徽标与二级动作
     let text = bottom(&app);
     assert!(text.contains("Space菜单"), "底栏应提示 Space 菜单:\n{text}");
     assert!(!text.contains("NORMAL"), "底栏不应显示模式徽标:\n{text}");
-    assert!(
-        !text.contains("启动"),
-        "未按 Space 不应展开二级动作:\n{text}"
-    );
 
-    // 按 Space 后展开当前页二级动作
+    // 按 Space 后在屏幕面板中展开当前页二级动作，底栏仍只保留提示
     app.handle_chord(space);
-    let text = bottom(&app);
-    assert!(text.contains("启动"), "服务器页菜单应显示启动:\n{text}");
-    assert!(text.contains("停止"), "服务器页菜单应显示停止:\n{text}");
+    let text = screen(&app);
+    assert!(text.contains("启动"), "服务器页菜单面板应显示启动:\n{text}");
+    assert!(text.contains("停止"), "服务器页菜单面板应显示停止:\n{text}");
+    assert!(
+        bottom(&app).contains("Space菜单"),
+        "菜单打开时底栏仍保持 Space 提示"
+    );
 
     app.apply(Action::Tab(2));
-    let text = bottom(&app);
     assert!(
-        text.contains("Space菜单"),
-        "切页后应回到 Space 菜单提示:\n{text}"
+        bottom(&app).contains("Space菜单"),
+        "切页后应回到 Space 菜单提示"
     );
     app.handle_chord(space);
-    let text = bottom(&app);
+    let text = screen(&app);
     assert!(
         text.contains("创建备份"),
-        "备份页菜单应显示创建备份:\n{text}"
+        "备份页菜单面板应显示创建备份:\n{text}"
     );
     assert!(
         text.contains("删除快照"),
-        "备份页菜单应显示删除快照:\n{text}"
+        "备份页菜单面板应显示删除快照:\n{text}"
     );
 
     app.apply(Action::Tab(3));
     app.handle_chord(space);
-    let text = bottom(&app);
+    let text = screen(&app);
     assert!(
         text.contains("修复Mod"),
-        "Mod 页菜单应显示修复 Mod:\n{text}"
+        "Mod 页菜单面板应显示修复 Mod:\n{text}"
     );
 
     app.apply(Action::Tab(4));
     app.handle_chord(space);
-    let text = bottom(&app);
+    let text = screen(&app);
     assert!(
         text.contains("扫描Java"),
-        "Java 页菜单应显示扫描 Java:\n{text}"
+        "Java 页菜单面板应显示扫描 Java:\n{text}"
     );
 }
 
 #[test]
 fn mouse_click_hit_map_covers_tabs_menu_and_rows() {
-    use crate::tui::hit::HitMap;
+    use crate::tui::hit::{ClickTarget, HitMap};
     use crate::tui::tab::Tab;
 
     let mut app = App::new(Box::new(SampleSource::new()));
@@ -465,11 +471,14 @@ fn mouse_click_hit_map_covers_tabs_menu_and_rows() {
     app.handle_click(menu_hit);
     assert!(app.space_menu_open());
 
-    // 打开后的菜单项可点击，点击触发对应动作
+    // 打开后的菜单项在屏幕面板中可点击，点击触发对应动作
     terminal
         .draw(|frame| ui::draw(frame, &app, &mut hits))
         .expect("draw");
-    let item_hit = hits.hit(1, 29).expect("菜单项应可点击");
+    let (x, y) = hits
+        .first_hit_matching(|target| matches!(target, ClickTarget::MenuAction(_)))
+        .expect("菜单面板项应可点击");
+    let item_hit = hits.hit(x, y).expect("菜单项命中");
     app.handle_click(item_hit);
     assert!(
         app.toast.as_deref().is_some_and(|t| t.contains("备份")),

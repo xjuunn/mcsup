@@ -118,6 +118,17 @@ impl HitMap {
             .find(|r| r.layer == HitLayer::Base && contains(r))
             .map(|r| r.target)
     }
+
+    #[cfg(test)]
+    pub(crate) fn first_hit_matching(
+        &self,
+        predicate: impl Fn(ClickTarget) -> bool,
+    ) -> Option<(u16, u16)> {
+        self.regions
+            .iter()
+            .rev()
+            .find_map(|region| predicate(region.target).then_some((region.rect.x, region.rect.y)))
+    }
 }
 
 /// 由 x/y 与显示宽度构造一行命中矩形

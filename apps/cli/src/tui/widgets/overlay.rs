@@ -8,6 +8,7 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::super::hit::{ClickTarget, span_rect};
 use super::super::keys::{self, Binding, Chord, Mode};
+use super::super::menu::MenuItem;
 use super::super::render::RenderCtx;
 use super::super::theme::Theme;
 use super::{dw, max_width, pad, panel, truncate};
@@ -103,6 +104,101 @@ pub(crate) fn which_key(
         }
     }
     frame.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// 页面菜单面板：Space 菜单打开时在屏幕中央展示当前页全部动作
+#[allow(clippy::too_many_lines)] // 网格布局与命中区登记集中展示更直观
+pub(crate) fn menu_panel(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &mut RenderCtx<'_>,
+    title: &str,
+    items: &[MenuItem],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let theme = ctx.theme;
+    let lang = ctx.lang;
+    let labels: Vec<String> = items.iter().map(|item| item.key.label()).collect();
+    let key_w = max_width(labels.iter().map(String::as_str));
+    let desc_w = max_width(items.iter().map(|item| item.desc.get(lang)));
+    let gutter = 3usize;
+    let cell_w = key_w + 3 + desc_w;
+    let avail = area.width.saturating_sub(4) as usize;
+    let cols = ((avail + gutter) / (cell_w + gutter))
+        .clamp(1, 4)
+        .min(items.len())
+        .max(1);
+    let rows = items.len().div_ceil(cols);
+    let content_w = cols * cell_w + cols.saturating_sub(1) * gutter;
+    let width = (u16::try_from(content_w).unwrap_or(u16::MAX))
+        .saturating_add(4)
+        .min(area.width);
+    let height = u16::try_from(rows)
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
+    let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
+    let popup = vertical.split(area)[0];
+    let popup = horizontal.split(popup)[0];
+    frame.render_widget(Clear, popup);
+
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let mut spans: Vec<Span<'_>> = Vec::new();
+        for c in 0..cols {
+            if c > 0 {
+                spans.push(Span::styled(" ".repeat(gutter), Style::default()));
+            }
+            let idx = c * rows + r;
+            if let Some(item) = items.get(idx) {
+                let key = pad(&item.key.label(), key_w);
+                spans.push(Span::styled(
+                    format!(" {key} "),
+                    Style::default()
+                        .fg(theme.bg)
+                        .bg(theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                ));
+                spans.push(Span::styled(
+                    format!(" {}", pad(item.desc.get(lang), desc_w)),
+                    Style::default().fg(theme.fg),
+                ));
+            } else {
+                spans.push(Span::styled(" ".repeat(cell_w), Style::default()));
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    let title = pick(lang, format!("菜单 · {title}"), format!("Menu · {title}"));
+    let block = panel(theme, &title, true);
+    let inner = block.inner(popup);
+    for r in 0..rows {
+        for c in 0..cols {
+            let idx = c * rows + r;
+            let Some(item) = items.get(idx) else {
+                continue;
+            };
+            let x = inner
+                .x
+                .saturating_add(u16::try_from(c * (cell_w + gutter)).unwrap_or(u16::MAX));
+            let y = inner.y.saturating_add(u16::try_from(r).unwrap_or(u16::MAX));
+            if y < inner.bottom() {
+                ctx.hits.add(
+                    Rect::new(
+                        x,
+                        y,
+                        u16::try_from(cell_w).unwrap_or(u16::MAX).min(inner.width),
+                        1,
+                    ),
+                    ClickTarget::MenuAction(item.action),
+                );
+            }
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 /// 居中的帮助浮层：列出全局快捷键
