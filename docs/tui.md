@@ -477,7 +477,8 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 
 - 页签栏（顶部，`1-8` / `Tab` 切换）。
 - 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
-  （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`）、
+  （`lifecycle.log_watch_tail`）、启动 / 停止 / 重启（`lifecycle.start/stop`，异步且按
+  服务器串行，启动中收到停止会排在启动之后执行，不阻塞界面）、
   新建（`registry.create` + `lifecycle.install_jar_checked`，变体/版本选择器 + 名称表单，异步；
   整合包走「项目搜索 + 版本」选择器，按清单固定加载器版本后再布置文件）、
   删除（`lifecycle.remove_server`，注销 / 连磁盘数据一起删，需输入服务器名确认）、

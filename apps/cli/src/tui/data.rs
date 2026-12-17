@@ -82,6 +82,28 @@ pub(crate) trait DataSource {
         ))
     }
 
+    /// 异步启动（后台执行，结果经 [`Msg::StartDone`] 回填）
+    ///
+    /// 返回 `true` 表示已发起后台任务；默认 `false` 表示数据源不支持异步，
+    /// 调用方回退到同步的 [`Self::start_server`]。
+    ///
+    /// [`Msg::StartDone`]: super::msg::Msg::StartDone
+    fn request_start(&self, _name: &str, _accept_eula: bool) -> bool {
+        false
+    }
+    /// 异步停止（后台执行，结果经 [`Msg::StopDone`] 回填）
+    ///
+    /// [`Msg::StopDone`]: super::msg::Msg::StopDone
+    fn request_stop(&self, _name: &str) -> bool {
+        false
+    }
+    /// 异步重启（后台执行，结果经 [`Msg::StartDone`] 回填）
+    ///
+    /// [`Msg::StartDone`]: super::msg::Msg::StartDone
+    fn request_restart(&self, _name: &str) -> bool {
+        false
+    }
+
     /// 新建服务器可选变体（用于建服表单）
     fn variant_choices(&self) -> Vec<String> {
         Vec::new()
