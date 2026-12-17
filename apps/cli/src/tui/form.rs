@@ -45,12 +45,31 @@ pub(crate) enum FieldIssue {
     },
 }
 
+/// 选择项：内部值 + 展示标签
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChoiceOption {
+    /// 提交时使用的内部值
+    pub(crate) value: String,
+    /// 界面展示的本地化标签
+    pub(crate) label: String,
+}
+
+impl ChoiceOption {
+    /// 构造选择项
+    pub(crate) fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+        }
+    }
+}
+
 /// 字段类型
 pub(crate) enum FieldKind {
     /// 自由文本（带输入校验规则）
     Text(TextRule),
     /// 给定选项（少量选项内联切换，过多则回车打开列表）
-    Choice(Vec<String>),
+    Choice(Vec<ChoiceOption>),
     /// 动态选项：回车时向数据源获取候选列表并打开选择面板
     Dynamic,
 }
@@ -111,7 +130,7 @@ impl Field {
         key: &str,
         label: impl Into<String>,
         value: impl Into<String>,
-        options: Vec<String>,
+        options: Vec<ChoiceOption>,
     ) -> Self {
         Self {
             key: key.to_owned(),
@@ -119,6 +138,28 @@ impl Field {
             value: value.into(),
             kind: FieldKind::Choice(options),
             optional: false,
+        }
+    }
+
+    /// 当前值的展示文案（选择字段用本地化标签，其余原样）
+    pub(crate) fn display_value(&self) -> &str {
+        match &self.kind {
+            FieldKind::Choice(options) => options
+                .iter()
+                .find(|option| option.value == self.value)
+                .map_or(self.value.as_str(), |option| option.label.as_str()),
+            FieldKind::Text(_) | FieldKind::Dynamic => &self.value,
+        }
+    }
+
+    /// 按选择列表的展示标签反查内部值（仅静态选择字段）
+    pub(crate) fn choice_value(&self, label: &str) -> Option<&str> {
+        match &self.kind {
+            FieldKind::Choice(options) => options
+                .iter()
+                .find(|option| option.label == label)
+                .map(|option| option.value.as_str()),
+            FieldKind::Text(_) | FieldKind::Dynamic => None,
         }
     }
 
@@ -488,10 +529,13 @@ fn cycle_choice(field: &mut Field, delta: isize) {
     if options.is_empty() {
         return;
     }
-    let idx = options.iter().position(|o| *o == field.value).unwrap_or(0);
+    let idx = options
+        .iter()
+        .position(|option| option.value == field.value)
+        .unwrap_or(0);
     let n = options.len().cast_signed();
     let next = (idx.cast_signed() + delta).rem_euclid(n).cast_unsigned();
-    field.value.clone_from(&options[next]);
+    field.value.clone_from(&options[next].value);
 }
 
 /// 列表选择浮层：顶部过滤输入 + 可滚动列表，可显示「加载中」
@@ -743,7 +787,10 @@ mod tests {
                     "autostart",
                     "自启",
                     "true",
-                    vec!["true".into(), "false".into()],
+                    vec![
+                        ChoiceOption::new("true", "true"),
+                        ChoiceOption::new("false", "false"),
+                    ],
                 ),
             ],
         )
@@ -901,13 +948,35 @@ mod tests {
     }
 
     #[test]
+    fn choice_cycles_internal_values_while_displaying_localized_labels() {
+        let mut field = Field::choice(
+            "kind",
+            "备份类型",
+            "incremental",
+            vec![
+                ChoiceOption::new("full", "全量"),
+                ChoiceOption::new("incremental", "增量"),
+            ],
+        );
+        assert_eq!(field.display_value(), "增量");
+        assert_eq!(field.choice_value("全量"), Some("full"));
+        cycle_choice(&mut field, 1);
+        assert_eq!(field.value, "full");
+        assert_eq!(field.display_value(), "全量");
+        cycle_choice(&mut field, 1);
+        assert_eq!(field.value, "incremental");
+    }
+
+    #[test]
     fn form_dynamic_or_large_choice_requests_list() {
         let mut dynamic = Form::new("t", vec![Field::dynamic("java-version", "Java", "")]);
         assert!(matches!(
             dynamic.handle(chord(KeyCode::Enter)),
             FormOutcome::OpenList { field: 0 }
         ));
-        let options: Vec<String> = (8..=12).map(|n| n.to_string()).collect();
+        let options: Vec<ChoiceOption> = (8..=12)
+            .map(|n| ChoiceOption::new(n.to_string(), n.to_string()))
+            .collect();
         let mut large = Form::new("t", vec![Field::choice("major", "Java", "8", options)]);
         assert!(matches!(
             large.handle(chord(KeyCode::Enter)),

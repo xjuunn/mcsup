@@ -625,12 +625,8 @@ fn parse_kind(lang: crate::locale::Lang, raw: &str) -> Result<BackupKind> {
 /// 交互式选择备份类型，默认项由是否存在可恢复备份决定
 fn prompt_kind(lang: crate::locale::Lang, default: BackupKind) -> Result<BackupKind> {
     let choices = vec![
-        crate::i18n::pick(lang, "全量（完整备份）", "full (complete backup)"),
-        crate::i18n::pick(
-            lang,
-            "增量（复用父快照未改动文件）",
-            "incremental (reuse unchanged files from parent)",
-        ),
+        crate::i18n::pick(lang, "全量", "full"),
+        crate::i18n::pick(lang, "增量", "incremental"),
     ];
     let default_choice = match default {
         BackupKind::Incremental => choices[1].as_str(),
@@ -641,11 +637,7 @@ fn prompt_kind(lang: crate::locale::Lang, default: BackupKind) -> Result<BackupK
         &crate::i18n::pick(lang, "备份类型", "backup kind"),
         &choices,
         Some(default_choice),
-        &crate::i18n::pick(
-            lang,
-            "增量需要一份完整备份作为基线",
-            "incremental requires a complete backup as its base",
-        ),
+        "",
     )?;
     if picked == choices[1] {
         Ok(BackupKind::Incremental)

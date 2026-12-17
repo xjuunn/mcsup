@@ -548,15 +548,7 @@ impl App {
         use crate::tui::form::Field;
         let fields = vec![
             Field::required("path", pick(self.lang, "目录路径", "directory path"), ""),
-            Field::text(
-                "name",
-                pick(
-                    self.lang,
-                    "服务器名（留空自动取名）",
-                    "server name (auto if empty)",
-                ),
-                "",
-            ),
+            Field::text("name", pick(self.lang, "服务器名", "server name"), ""),
         ];
         self.modal = Some(Modal::Form {
             form: Form::new(
@@ -708,24 +700,8 @@ impl App {
     pub(super) fn open_workspace_init(&mut self) {
         use crate::tui::form::Field;
         let fields = vec![
-            Field::text(
-                "name",
-                pick(
-                    self.lang,
-                    "工作区名称（目录留空时必填）",
-                    "workspace name (required if dir empty)",
-                ),
-                "",
-            ),
-            Field::text(
-                "dir",
-                pick(
-                    self.lang,
-                    "目录路径（留空用数据目录）",
-                    "directory path (empty = data directory)",
-                ),
-                "",
-            ),
+            Field::text("name", pick(self.lang, "工作区名称", "workspace name"), ""),
+            Field::text("dir", pick(self.lang, "目录路径", "directory path"), ""),
         ];
         self.modal = Some(Modal::Form {
             form: Form::new(pick(self.lang, "初始化工作区", "Init workspace"), fields),
@@ -945,21 +921,8 @@ impl App {
             return;
         };
         let fields = vec![
-            Field::required(
-                "project",
-                pick(
-                    self.lang,
-                    "Mod 项目（ID / slug / 链接）",
-                    "mod project (id / slug / URL)",
-                ),
-                "",
-            ),
-            Field::text(
-                "version",
-                pick(self.lang, "版本（留空自动选择）", "version (empty = auto)"),
-                "",
-            )
-            .optional(),
+            Field::required("project", pick(self.lang, "Mod 项目", "mod project"), ""),
+            Field::text("version", pick(self.lang, "版本", "version"), "").optional(),
         ];
         self.modal = Some(Modal::Form {
             form: Form::new(
@@ -1104,11 +1067,7 @@ impl App {
         use crate::tui::form::Field;
         let fields = vec![Field::required(
             "source",
-            pick(
-                self.lang,
-                "来源（GitHub 链接 / URL / 本地路径）",
-                "source (GitHub link / URL / local path)",
-            ),
+            pick(self.lang, "来源", "source"),
             "",
         )];
         self.modal = Some(Modal::Form {
@@ -1119,36 +1078,19 @@ impl App {
 
     /// 打开远端连接表单
     pub(super) fn open_remote_connect(&mut self) {
-        use crate::tui::form::Field;
+        use crate::tui::form::{ChoiceOption, Field};
         let fields = vec![
-            Field::required(
-                "target",
-                pick(
-                    self.lang,
-                    "远端地址 host[:port]",
-                    "remote address host[:port]",
-                ),
-                "",
-            ),
-            Field::text(
-                "name",
-                pick(self.lang, "名称（留空自动命名）", "name (auto if empty)"),
-                "",
-            ),
-            Field::required(
-                "code",
-                pick(
-                    self.lang,
-                    "配对码（对端 serve 屏幕显示）",
-                    "pairing code (shown on the peer serve screen)",
-                ),
-                "",
-            ),
+            Field::required("target", pick(self.lang, "远端地址", "remote address"), ""),
+            Field::text("name", pick(self.lang, "名称", "name"), ""),
+            Field::required("code", pick(self.lang, "配对码", "pairing code"), ""),
             Field::choice(
                 "read_only",
                 pick(self.lang, "只读", "read-only"),
                 "false",
-                vec!["false".to_owned(), "true".to_owned()],
+                vec![
+                    ChoiceOption::new("false", pick(self.lang, "否", "no")),
+                    ChoiceOption::new("true", pick(self.lang, "是", "yes")),
+                ],
             ),
         ];
         self.modal = Some(Modal::Form {

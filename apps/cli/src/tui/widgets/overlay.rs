@@ -1,5 +1,6 @@
 //! 浮层组件：which-key、帮助、键位浏览器、确认 / 信息 / 表单 / 选择器模态
 
+use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -545,13 +546,15 @@ pub(crate) fn form_modal(
                 crate::tui::form::FieldKind::Text(_) => {
                     text_with_cursor(&field.value, form.edit_cursor())
                 }
-                crate::tui::form::FieldKind::Choice(_) => format!("◀ {} ▶", field.value),
+                crate::tui::form::FieldKind::Choice(_) => {
+                    format!("◀ {} ▶", field.display_value())
+                }
                 crate::tui::form::FieldKind::Dynamic => field.value.clone(),
             }
         } else if field.value.is_empty() && field.is_optional() {
             pick(lang, "（默认）", "(default)")
         } else {
-            field.value.clone()
+            field.display_value().to_owned()
         };
         let left_w = 3 + label_w;
         let gap_min = 2;
@@ -574,6 +577,10 @@ pub(crate) fn form_modal(
         } else {
             Style::default().fg(theme.dim)
         };
+        let left_arrow = value_text.starts_with('◀');
+        let right_arrow_x = value_text
+            .strip_suffix('▶')
+            .and_then(|prefix| u16::try_from(dw(prefix)).ok());
         lines.push(Line::from(vec![
             Span::styled(format!(" {marker} {label}"), row_style),
             Span::styled(" ".repeat(gap), row_style),
@@ -587,6 +594,32 @@ pub(crate) fn form_modal(
                 Rect::new(content.x, y, content.width, 1),
                 ClickTarget::FormRow(i),
             );
+            if editing && matches!(field.kind, crate::tui::form::FieldKind::Choice(_)) {
+                let value_x = content
+                    .x
+                    .saturating_add(u16::try_from(left_w + gap).unwrap_or(u16::MAX));
+                if left_arrow && value_x < content.right() {
+                    ctx.hits.add(
+                        span_rect(value_x, y, 1),
+                        ClickTarget::Key(Chord {
+                            code: KeyCode::Left,
+                            mods: KeyModifiers::NONE,
+                        }),
+                    );
+                }
+                if let Some(offset) = right_arrow_x {
+                    let x = value_x.saturating_add(offset);
+                    if x < content.right() {
+                        ctx.hits.add(
+                            span_rect(x, y, 1),
+                            ClickTarget::Key(Chord {
+                                code: KeyCode::Right,
+                                mods: KeyModifiers::NONE,
+                            }),
+                        );
+                    }
+                }
+            }
         }
     }
     if total == 0 {

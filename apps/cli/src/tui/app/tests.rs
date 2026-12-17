@@ -206,6 +206,27 @@ fn server_settings_without_source_toasts() {
     assert!(a.toast.is_some());
 }
 
+fn form_arrow_target(app: &App, code: KeyCode) -> ClickTarget {
+    let backend = ratatui::backend::TestBackend::new(100, 30);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    let mut hits = crate::tui::hit::HitMap::new();
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, app, &mut hits))
+        .expect("draw");
+    let (x, y) = hits
+        .first_hit_matching(|t| {
+            matches!(
+                t,
+                ClickTarget::Key(Chord {
+                    code: hit_code,
+                    ..
+                }) if hit_code == code
+            )
+        })
+        .expect("choice arrow should be clickable");
+    hits.hit(x, y).expect("click choice arrow")
+}
+
 #[test]
 fn settings_form_lists_fields_and_inline_edits() {
     use crate::tui::form::Field;
@@ -231,7 +252,10 @@ fn settings_form_lists_fields_and_inline_edits() {
                     "autostart",
                     "自启",
                     "true",
-                    vec!["true".to_owned(), "false".to_owned()],
+                    vec![
+                        crate::tui::form::ChoiceOption::new("true", "true"),
+                        crate::tui::form::ChoiceOption::new("false", "false"),
+                    ],
                 ),
             ])
         }
@@ -276,7 +300,23 @@ fn settings_form_lists_fields_and_inline_edits() {
     // 下移编辑选择项，左右切换
     a.handle_chord(chord(KeyCode::Down));
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(chord(KeyCode::Right));
+    // 点击值两侧的箭头等同于按左右键
+    a.handle_click(form_arrow_target(&a, KeyCode::Left));
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => assert_eq!(form.fields[1].value, "false"),
+        _ => panic!("expected form"),
+    }
+    let right = form_arrow_target(&a, KeyCode::Right);
+    a.handle_click(right);
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => assert_eq!(form.fields[1].value, "true"),
+        _ => panic!("expected form"),
+    }
+    a.handle_click(right);
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => assert_eq!(form.fields[1].value, "false"),
+        _ => panic!("expected form"),
+    }
     a.handle_chord(chord(KeyCode::Enter));
     a.handle_chord(ctrl_s());
     assert!(a.modal.is_none());
@@ -316,7 +356,10 @@ fn settings_form_dynamic_field_opens_picker_and_returns() {
                     "autostart",
                     "自启",
                     "true",
-                    vec!["true".to_owned(), "false".to_owned()],
+                    vec![
+                        crate::tui::form::ChoiceOption::new("true", "true"),
+                        crate::tui::form::ChoiceOption::new("false", "false"),
+                    ],
                 ),
             ])
         }
@@ -412,7 +455,7 @@ fn settings_optional_field_can_choose_unset() {
     a.handle_chord(chord(KeyCode::Enter));
     match &a.modal {
         Some(Modal::Picker { picker, .. }) => {
-            assert_eq!(picker.items[0], "不设置（使用默认）");
+            assert_eq!(picker.items[0], "不设置");
             assert_eq!(picker.selected, 1, "默认应定位到当前值 21");
         }
         _ => panic!("expected picker"),

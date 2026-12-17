@@ -325,15 +325,11 @@ impl RemoveChoice {
     /// 选择器展示文本
     fn label(self, lang: Lang) -> &'static str {
         match self {
-            Self::Unregister => crate::i18n::text(
-                lang,
-                "仅注销（保留磁盘数据）",
-                "unregister only (keep disk data)",
-            ),
+            Self::Unregister => crate::i18n::text(lang, "仅注销", "unregister only"),
             Self::Purge => crate::i18n::text(
                 lang,
-                "注销并删除磁盘数据（危险）",
-                "unregister and delete disk data (dangerous)",
+                "注销并删除磁盘数据",
+                "unregister and delete disk data",
             ),
         }
     }

@@ -491,7 +491,7 @@ impl DataSource for LiveSource {
             .optional(),
             Field::number(
                 "ram",
-                self.pick("内存上限(MiB)", "memory limit (MiB)"),
+                self.pick("内存上限 MiB", "memory limit MiB"),
                 s.ram_mib.map_or_else(String::new, |n| n.to_string()),
                 128,
                 1_048_576,
@@ -501,7 +501,10 @@ impl DataSource for LiveSource {
                 "autostart",
                 self.pick("开机自启", "autostart"),
                 s.autostart.to_string(),
-                vec!["true".to_owned(), "false".to_owned()],
+                vec![
+                    crate::tui::form::ChoiceOption::new("true", self.pick("开启", "on")),
+                    crate::tui::form::ChoiceOption::new("false", self.pick("关闭", "off")),
+                ],
             ),
         ])
     }

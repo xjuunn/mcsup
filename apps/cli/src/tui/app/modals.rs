@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 /// 可选字段在选择列表中提供的「不设置」文案
 fn unset_label(lang: Lang) -> String {
-    pick(lang, "不设置（使用默认）", "unset (use default)")
+    pick(lang, "不设置", "unset")
 }
 
 impl App {
@@ -45,10 +45,12 @@ impl App {
         };
         let key = spec.key.clone();
         let label = spec.label.clone();
-        let current = spec.value.clone();
+        let current = spec.display_value().to_owned();
         let optional = spec.is_optional();
         let mut options = match &spec.kind {
-            crate::tui::form::FieldKind::Choice(options) => options.clone(),
+            crate::tui::form::FieldKind::Choice(options) => {
+                options.iter().map(|option| option.label.clone()).collect()
+            }
             crate::tui::form::FieldKind::Dynamic => match self.source.field_choices(&key) {
                 Ok(options) => options,
                 Err(err) => {
@@ -106,7 +108,7 @@ impl App {
 
     /// 打开 Java 安装表单
     pub(super) fn open_java_install(&mut self) {
-        use crate::tui::form::Field;
+        use crate::tui::form::{ChoiceOption, Field};
         let fields = vec![
             Field::dynamic(
                 "major",
@@ -117,7 +119,10 @@ impl App {
                 "package",
                 pick(self.lang, "包类型", "package type"),
                 "jdk",
-                vec!["jdk".to_owned(), "jre".to_owned()],
+                vec![
+                    ChoiceOption::new("jdk", "JDK"),
+                    ChoiceOption::new("jre", "JRE"),
+                ],
             ),
         ];
         self.modal = Some(Modal::Form {
@@ -361,11 +366,7 @@ impl App {
                 );
             }
             PickerPurpose::BackupRestoreTarget { server, snapshot } => {
-                let in_place = pick(
-                    self.lang,
-                    "原地恢复（覆盖当前服务器）",
-                    "restore in place (overwrite current server)",
-                );
+                let in_place = pick(self.lang, "原地恢复", "restore in place");
                 if choice == in_place {
                     self.open_confirm(
                         Confirm::typed(
@@ -401,7 +402,11 @@ impl App {
                     {
                         String::new()
                     } else {
-                        choice
+                        suspended
+                            .form
+                            .field(field)
+                            .and_then(|spec| spec.choice_value(&choice))
+                            .map_or(choice, str::to_owned)
                     };
                     suspended.form.set_value(field, value);
                     suspended.form.select(field);
@@ -1474,7 +1479,7 @@ impl App {
 
     /// 打开创建备份表单（选择类型并可填写备注）
     pub(super) fn open_backup_create_form(&mut self, server: &str) {
-        use crate::tui::form::Field;
+        use crate::tui::form::{ChoiceOption, Field};
         use mcsup::domain::backup::BackupKind;
         let default_kind = if self.tab == Tab::Backups
             && self.backup_server.as_deref() == Some(server)
@@ -1492,23 +1497,17 @@ impl App {
         let fields = vec![
             Field::choice(
                 "kind",
-                pick(
-                    self.lang,
-                    "备份类型（full 全量 / incremental 增量）",
-                    "backup kind (full / incremental)",
-                ),
+                pick(self.lang, "备份类型", "backup kind"),
                 default_kind.as_str(),
                 vec![
-                    BackupKind::Full.as_str().to_owned(),
-                    BackupKind::Incremental.as_str().to_owned(),
+                    ChoiceOption::new(BackupKind::Full.as_str(), pick(self.lang, "全量", "full")),
+                    ChoiceOption::new(
+                        BackupKind::Incremental.as_str(),
+                        pick(self.lang, "增量", "incremental"),
+                    ),
                 ],
             ),
-            Field::text(
-                "label",
-                pick(self.lang, "备注（可选）", "label (optional)"),
-                "",
-            )
-            .optional(),
+            Field::text("label", pick(self.lang, "备注", "label"), "").optional(),
         ];
         self.modal = Some(Modal::Form {
             form: Form::new(
@@ -1528,14 +1527,7 @@ impl App {
     /// 打开修改快照备注表单
     pub(super) fn open_backup_label_form(&mut self, server: &str, snapshot: &str, label: &str) {
         use crate::tui::form::Field;
-        let fields = vec![
-            Field::text(
-                "label",
-                pick(self.lang, "备注（留空清除）", "label (empty to clear)"),
-                label,
-            )
-            .optional(),
-        ];
+        let fields = vec![Field::text("label", pick(self.lang, "备注", "label"), label).optional()];
         self.modal = Some(Modal::Form {
             form: Form::new(
                 pick(
@@ -1562,11 +1554,7 @@ impl App {
                     format!("Restore snapshot · {snapshot}"),
                 ),
                 vec![
-                    pick(
-                        self.lang,
-                        "原地恢复（覆盖当前服务器）",
-                        "restore in place (overwrite current server)",
-                    ),
+                    pick(self.lang, "原地恢复", "restore in place"),
                     pick(self.lang, "恢复到新服务器", "restore to a new server"),
                 ],
             ),
@@ -1607,11 +1595,7 @@ impl App {
         let fields = vec![
             Field::number(
                 "keep",
-                pick(
-                    self.lang,
-                    "保留最近 N 份（留空不限）",
-                    "keep latest N (optional)",
-                ),
+                pick(self.lang, "保留最近 N 份", "keep latest N"),
                 "",
                 0,
                 1_000_000,
@@ -1619,11 +1603,7 @@ impl App {
             .optional(),
             Field::text(
                 "older_than",
-                pick(
-                    self.lang,
-                    "删除早于时长（如 7d / 12h，留空不限）",
-                    "older than (e.g. 7d / 12h, optional)",
-                ),
+                pick(self.lang, "删除早于时长", "older than"),
                 "",
             )
             .optional(),
