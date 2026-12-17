@@ -95,17 +95,13 @@
 ## `Space` leader 菜单（which-key）
 
 顶层 `Space` 先打开当前页菜单（见「页面菜单」）；未命中页菜单时继续走全局
-leader 动作与子菜单：
+leader 动作与子菜单。页面动作只保留在 `menu.rs` 一份表里（`keys.rs` 不再重复
+定义 `Space s/x/R/...`）：
 
 | 键 | 动作 | 键 | 动作 |
 | --- | --- | --- | --- |
-| `s` | 启动选中 | `b` | 备份（create） |
-| `x` | 停止选中 | `e` | 编辑 `server.properties` |
-| `R` | 重启选中 | `d` | 删除（输入名确认） |
-| `c` | 打开控制台 | `?` | 键位帮助 |
-| `l` | 查看日志 | `S` | 服务设置（表单） |
-| `f` | 过滤/查找选择器 | `q` | 退出 |
-| `N` | 新建服务器（表单） |  |  |
+| `f` | 过滤/查找选择器 | `?` | 键位帮助 |
+| `q` | 退出 |  |  |
 
 子菜单（`Space` + 组键 → 二级键）：
 
@@ -224,7 +220,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 
 | 页签 | 菜单键与动作 |
 | --- | --- |
-| 服务器 | `s` 启动 · `x` 停止 · `R` 重启 · `N` 新建 · `d` 删除 · `c` 控制台 · `b` 备份 · `S` 设置 · `e` 属性 · `L` 日志 |
+| 服务器 | `s` 启动 · `x` 停止 · `R` 重启 · `N` 新建 · `d` 删除 · `c` 控制台 · `b` 备份 · `S` 设置 · `e` 属性 · `L` 日志 · `I` 安装核心 · `V` 版本 · `A` 链接目录 · `u` 发送命令 |
 | 备份 | `c` 创建备份 · `d` 删除快照 · `r` 恢复快照 · `V` 校验快照 · `u` 清理旧快照 · `f` 刷新列表 |
 | Mod | `u` 更新 Mod · `f` 修复 Mod · `d` 停用 Mod · `r` 移除 Mod · `O` 可更新项 |
 | Java | `s` 扫描 Java · `I` 安装 Java · `u` 卸载 Java · `f` 刷新列表 |
@@ -243,16 +239,21 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 滚动；左键点击走统一的命中区机制，封装在 `tui/hit.rs`：
 
 - `HitMap`：每帧绘制前清空，组件在绘制时用**实际 `Rect`** 登记可点击区域
-  （`hits.add(rect, ClickTarget)`），事件层按坐标查表，后登记的优先命中。
-- `ClickTarget`：只描述「点到了什么」——`Action`（页签 / 菜单项 / 面板聚焦）、
-  `OpenMenu`、`SelectServer`、`SelectRow`、`PickerChoose`、`Enter` / `Escape`；
+  （`hits.add(rect, ClickTarget)`），同一层后登记优先；显式分层 `HitLayer`
+  （`Base` < `Overlay` < `Modal`），高层覆盖低层，模态层拦截未命中点击不穿透。
+- `ClickTarget`：只描述「点到了什么」——`Action`（页签 / 面板聚焦）、
+  `MenuAction`、`OpenMenu`、`SelectServer`、`SelectRow`、`PickerChoose`、
+  `Enter` / `Escape`、`Key(Chord)`（which-key 项）、`DismissNotice`；
   业务判定与状态迁移仍由 `App::handle_click` 转成既有 `Action` / 模态流程。
-- `run` 持有 `HitMap`，每帧 `ui::draw(frame, &app, &mut hits)` 重建；左键点击
-  `Down(Left)` 命中后交给 `App::handle_click`。
+- `run` 持有 `HitMap`，每帧 `ui::draw(frame, &app, &mut hits)` 重建；左键单击
+  命中后交给 `App::handle_click`，400ms 内同目标双击交给 `App::handle_double_click`
+  （服务器行双击打开控制台输入）。
 - 可点击元素：顶部页签（含左右滚动箭头）、底部 `Space 菜单` 提示与展开后的
   二级菜单项、服务器列表行、非 Servers 页行项、左右面板（点击聚焦列表 / 控制台）、
-  控制台输入区（聚焦并进入 Insert）、表单 / 确认 / 选择器 / 信息浮层按钮与选项。
-  模态或帮助 / 键位浮层打开时清空底层命中区，避免误触被遮挡元素。
+  控制台输入区（聚焦并进入 Insert）、which-key 子菜单项、通知面板（点击关闭当前通知）、
+  表单 / 确认 / 选择器 / 信息浮层按钮与选项。
+- `RenderCtx` 统一携带 `theme` / `lang` / `hits`，组件签名不再逐个追加点击参数；
+  行命中统一走 `hit::row_rect` / `hit::span_rect`，与布局同源。
 
 点击交互约定：
 
@@ -402,14 +403,17 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 
 | 模块 | 职责 |
 | --- | --- |
+| `action_id.rs` | 类型化服务动作 `ActionId` 与双语说明，按键 / 菜单 / 分派共用 |
 | `keys.rs` | `Mode`、`Chord`（归一化按键）、`Action`（语义命令）、静态 `BINDINGS` 表、`resolve`、`continuations` |
-| `menu.rs` | 每页独立菜单表：`MenuItem`、`items(tab)`、`resolve`、命令说明 |
-| `hit.rs` | 鼠标点击命中区：`HitMap`、`ClickTarget`，绘制时登记、事件层查表 |
+| `menu.rs` | 每页独立菜单表：`MenuItem`、`items(tab)`、`resolve`（Space 页面动作唯一来源） |
+| `hit.rs` | 鼠标点击命中区：`HitMap`、`HitLayer`、`ClickTarget`、`row_rect` / `span_rect` |
+| `render.rs` | `RenderCtx { theme, lang, hits }`：渲染上下文，收敛组件签名 |
 | `notice.rs` | 右下角提示 / 状态 / 进度看板：`Notice`、`NoticeBoard`、`NoticeConfig` 与优先级仲裁 |
-| `app/` | 状态机：`mode`、pending 前缀、选区、控制台输入；把 `Action` 变成状态变更 |
-| `widgets/` | `menu_bar`、`which_key`、`command_bar`、`confirm`、`header`/`footer`/`panel`/`badge` |
+| `app/` | `mod.rs` 状态与消息；`actions.rs` 动作分派；`modals.rs` 模态流程；`click.rs` 点击 / 鼠标；`tests.rs` 单测 |
+| `widgets/` | `mod.rs` 公共工具；`chrome.rs` 框架组件；`overlay.rs` 浮层；`notice.rs` 看板；`scroll.rs` 滚动 |
+| `live/` | `mod.rs` 数据源实现；`lifecycle.rs` 生命周期；`observer.rs` 任务观察者；`helpers.rs` 辅助编排 |
 | `ui/` | 布局与面板，只读 `App` |
-| `run.rs` | 事件循环：`KeyEvent → Chord → resolve → Action → App` |
+| `run.rs` | 事件循环：`KeyEvent → Chord → resolve → Action → App`；鼠标命中 → `ClickTarget` |
 
 关键点：
 
@@ -425,11 +429,11 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
   子菜单用 `MENUS` 表标注组名。帮助页也从 `BINDINGS` 生成。
 - **新增快捷键 = 往 `BINDINGS` 加一行**（+ 若需要，在 `App::apply` 处理该
   `Action`）。无需改事件循环、无需改 UI、无需手写 which-key。
-- **页面菜单**：`menu.rs` 维护每个页签的 `MenuItem` 表（按键 / 双语说明 / 动作）；
+- **页面菜单**：`menu.rs` 维护每个页签的 `MenuItem` 表（按键 / 双语说明 / `Action`）；
   `menu::resolve(tab, chord)` 负责按键解析，`widgets::menu_bar` 负责底栏渲染与宽度
   自适应。新增页面动作同样是一行。
-- **测试**：`keys.rs` 的 `resolve`/`continuations` 与 `menu.rs` 的 `resolve` /
-  冲突检查是纯函数，单测覆盖；渲染用 `TestBackend` 快照。
+- **动作 id**：`ActionId` 枚举替代字符串命令 id，分派用 `match` 穷举检查，`ActionId::desc` 提供双语说明。
+- **测试**：`keys.rs` 的 `resolve`/`continuations`、`menu.rs` 的 `resolve` / 冲突检查、`hit.rs` 的分层命中都是纯函数，单测覆盖；渲染用 `TestBackend` 快照。
 
 ### 示例（新增一个「锁定服务器」动作）
 
@@ -444,7 +448,7 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 
 ## 实现状态
 
-**已接线（真实 service，`tui/live.rs`）**：
+**已接线（真实 service，`tui/live/`）**：
 
 - 页签栏（顶部，`1-8` / `Tab` 切换）。
 - 服务器：列表（`registry.list`）、实时状态（`lifecycle.statuses`）、控制台历史
@@ -487,5 +491,5 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 `config edit`、`plugin setup/call`、`remote disconnect/revoke`），由 `Space` leader
 或页面菜单触达。写动作继续复用同一异步桥 + 表单 / 确认 / 信息浮层逐步接入。
 
-接法固定：读走 `tui/live.rs` 的 `tab_rows`，动作在 `app::run_id` 加分派；新增
+接法固定：读走 `tui/live/` 的 `tab_rows`，动作在 `app/actions.rs` 的 `run_id` 加分派；新增
 全局快捷键往 `keys::BINDINGS` 加一行，新增页面动作往 `menu.rs` 的菜单表加一行。

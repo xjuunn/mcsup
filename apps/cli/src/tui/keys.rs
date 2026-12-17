@@ -9,6 +9,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::action_id::ActionId;
 use crate::i18n::{BiText, bi};
 use crate::locale::Lang;
 
@@ -148,8 +149,6 @@ pub(crate) enum Action {
     CycleTheme,
     /// 切换排序（循环 name/status/origin）
     CycleSort,
-    /// 打开服务设置表单
-    ServerSettings,
     /// 进入搜索
     EnterSearch,
     /// 进入多选
@@ -182,8 +181,8 @@ pub(crate) enum Action {
     /// 复制 / 粘贴
     YankName,
     PasteName,
-    /// 服务命令（骨架阶段只提示接线中）
-    Run(&'static str),
+    /// 服务命令（类型化动作 id）
+    Run(ActionId),
     /// 一次性提示
     Hint(BiText),
 }
@@ -425,66 +424,6 @@ pub(crate) static BINDINGS: &[Binding] = &[
     // ---- Space leader：高频动作平铺 ----
     bind!(
         Normal,
-        [SPACE, k('s')],
-        Action::Run("server.start"),
-        bi("启动", "start")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('x')],
-        Action::Run("server.stop"),
-        bi("停止", "stop")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('R')],
-        Action::Run("server.restart"),
-        bi("重启", "restart")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('c')],
-        Action::OpenConsole,
-        bi("打开控制台", "open console")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('l')],
-        Action::Run("server.logs"),
-        bi("查看日志", "view logs")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('b')],
-        Action::Run("server.backup.create"),
-        bi("备份", "backup")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('e')],
-        Action::Run("server.props"),
-        bi("编辑属性", "edit properties")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('S')],
-        Action::ServerSettings,
-        bi("服务设置", "server settings")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('N')],
-        Action::Run("server.create"),
-        bi("新建服务器", "create server")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('d')],
-        Action::Run("server.remove"),
-        bi("删除", "remove")
-    ),
-    bind!(
-        Normal,
         [SPACE, k('f')],
         Action::EnterSearch,
         bi("过滤/查找", "filter / find")
@@ -501,228 +440,228 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(
         Normal,
         [SPACE, k('B'), k('c')],
-        Action::Run("server.backup.create"),
+        Action::Run(ActionId::ServerBackupCreate),
         bi("备份：创建", "backups: create")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('l')],
-        Action::Run("server.backup.list"),
+        Action::Run(ActionId::ServerBackupList),
         bi("备份：列表", "backups: list")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('r')],
-        Action::Run("server.backup.restore"),
+        Action::Run(ActionId::ServerBackupRestore),
         bi("备份：恢复", "backups: restore")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('d')],
-        Action::Run("server.backup.delete"),
+        Action::Run(ActionId::ServerBackupDelete),
         bi("备份：删除", "backups: delete")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('v')],
-        Action::Run("server.backup.verify"),
+        Action::Run(ActionId::ServerBackupVerify),
         bi("备份：校验", "backups: verify")
     ),
     bind!(
         Normal,
         [SPACE, k('B'), k('p')],
-        Action::Run("server.backup.prune"),
+        Action::Run(ActionId::ServerBackupPrune),
         bi("备份：清理", "backups: prune")
     ),
     // Mod
     bind!(
         Normal,
         [SPACE, k('m'), k('l')],
-        Action::Run("server.mod.list"),
+        Action::Run(ActionId::ServerModList),
         bi("Mod：列表", "mods: list")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('a')],
-        Action::Run("server.mod.add"),
+        Action::Run(ActionId::ServerModAdd),
         bi("Mod：添加", "mods: add")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('r')],
-        Action::Run("server.mod.remove"),
+        Action::Run(ActionId::ServerModRemove),
         bi("Mod：移除", "mods: remove")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('D')],
-        Action::Run("server.mod.disable"),
+        Action::Run(ActionId::ServerModDisable),
         bi("Mod：停用", "mods: disable")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('u')],
-        Action::Run("server.mod.update"),
+        Action::Run(ActionId::ServerModUpdate),
         bi("Mod：更新", "mods: update")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('o')],
-        Action::Run("server.mod.outdated"),
+        Action::Run(ActionId::ServerModOutdated),
         bi("Mod：过时", "mods: outdated")
     ),
     bind!(
         Normal,
         [SPACE, k('m'), k('f')],
-        Action::Run("server.mod.fix"),
+        Action::Run(ActionId::ServerModFix),
         bi("Mod：修复", "mods: fix")
     ),
     // Java
     bind!(
         Normal,
         [SPACE, k('j'), k('l')],
-        Action::Run("java.list"),
+        Action::Run(ActionId::JavaList),
         bi("Java：列表", "java: list")
     ),
     bind!(
         Normal,
         [SPACE, k('j'), k('s')],
-        Action::Run("java.scan"),
+        Action::Run(ActionId::JavaScan),
         bi("Java：扫描", "java: scan")
     ),
     bind!(
         Normal,
         [SPACE, k('j'), k('i')],
-        Action::Run("java.install"),
+        Action::Run(ActionId::JavaInstall),
         bi("Java：安装", "java: install")
     ),
     bind!(
         Normal,
         [SPACE, k('j'), k('u')],
-        Action::Run("java.uninstall"),
+        Action::Run(ActionId::JavaUninstall),
         bi("Java：卸载", "java: uninstall")
     ),
     // Remote
     bind!(
         Normal,
         [SPACE, k('r'), k('l')],
-        Action::Run("remote.list"),
+        Action::Run(ActionId::RemoteList),
         bi("远端：列表", "remotes: list")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('c')],
-        Action::Run("remote.connect"),
+        Action::Run(ActionId::RemoteConnect),
         bi("远端：连接", "remotes: connect")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('s')],
-        Action::Run("remote.status"),
+        Action::Run(ActionId::RemoteStatus),
         bi("远端：状态", "remotes: status")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('p')],
-        Action::Run("remote.ping"),
+        Action::Run(ActionId::RemotePing),
         bi("远端：ping", "remotes: ping")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('d')],
-        Action::Run("remote.disconnect"),
+        Action::Run(ActionId::RemoteDisconnect),
         bi("远端：断开", "remotes: disconnect")
     ),
     bind!(
         Normal,
         [SPACE, k('r'), k('v')],
-        Action::Run("remote.revoke"),
+        Action::Run(ActionId::RemoteRevoke),
         bi("远端：撤销", "remotes: revoke")
     ),
     // Workspace
     bind!(
         Normal,
         [SPACE, k('w'), k('i')],
-        Action::Run("workspace.init"),
+        Action::Run(ActionId::WorkspaceInit),
         bi("工作区：初始化", "workspaces: init")
     ),
     bind!(
         Normal,
         [SPACE, k('w'), k('l')],
-        Action::Run("workspace.list"),
+        Action::Run(ActionId::WorkspaceList),
         bi("工作区：列表", "workspaces: list")
     ),
     bind!(
         Normal,
         [SPACE, k('w'), k('u')],
-        Action::Run("workspace.use"),
+        Action::Run(ActionId::WorkspaceUse),
         bi("工作区：切换", "workspaces: use")
     ),
     bind!(
         Normal,
         [SPACE, k('w'), k('r')],
-        Action::Run("workspace.remove"),
+        Action::Run(ActionId::WorkspaceRemove),
         bi("工作区：删除", "workspaces: remove")
     ),
     bind!(
         Normal,
         [SPACE, k('w'), k('d')],
-        Action::Run("workspace.doctor"),
+        Action::Run(ActionId::WorkspaceDoctor),
         bi("工作区：体检", "workspaces: doctor")
     ),
     // Plugin（代表性子集，其余按同法扩展）
     bind!(
         Normal,
         [SPACE, k('P'), k('l')],
-        Action::Run("plugin.list"),
+        Action::Run(ActionId::PluginList),
         bi("插件：列表", "plugins: list")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('i')],
-        Action::Run("plugin.install"),
+        Action::Run(ActionId::PluginInstall),
         bi("插件：安装", "plugins: install")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('u')],
-        Action::Run("plugin.update"),
+        Action::Run(ActionId::PluginUpdate),
         bi("插件：更新", "plugins: update")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('k')],
-        Action::Run("plugin.rollback"),
+        Action::Run(ActionId::PluginRollback),
         bi("插件：回滚", "plugins: rollback")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('e')],
-        Action::Run("plugin.enable"),
+        Action::Run(ActionId::PluginEnable),
         bi("插件：启用", "plugins: enable")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('D')],
-        Action::Run("plugin.disable"),
+        Action::Run(ActionId::PluginDisable),
         bi("插件：停用", "plugins: disable")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('s')],
-        Action::Run("plugin.start"),
+        Action::Run(ActionId::PluginStart),
         bi("插件：启动", "plugins: start")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('x')],
-        Action::Run("plugin.stop"),
+        Action::Run(ActionId::PluginStop),
         bi("插件：停止", "plugins: stop")
     ),
     bind!(
         Normal,
         [SPACE, k('P'), k('t')],
-        Action::Run("plugin.status"),
+        Action::Run(ActionId::PluginStatus),
         bi("插件：状态", "plugins: status")
     ),
     // Goto（`g` 前缀同款，两段）
@@ -741,25 +680,25 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(
         Normal,
         [SPACE, k('g'), k('b')],
-        Action::Run("server.backup.list"),
+        Action::Run(ActionId::ServerBackupList),
         bi("跳转：备份", "goto: backups")
     ),
     bind!(
         Normal,
         [SPACE, k('g'), k('j')],
-        Action::Run("java.list"),
+        Action::Run(ActionId::JavaList),
         bi("跳转：Java", "goto: java")
     ),
     bind!(
         Normal,
         [SPACE, k('g'), k('p')],
-        Action::Run("plugin.list"),
+        Action::Run(ActionId::PluginList),
         bi("跳转：插件", "goto: plugins")
     ),
     bind!(
         Normal,
         [SPACE, k('g'), k('r')],
-        Action::Run("remote.list"),
+        Action::Run(ActionId::RemoteList),
         bi("跳转：远端", "goto: remotes")
     ),
     // View
@@ -794,25 +733,25 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(
         Normal,
         [SPACE, k('C'), k('s')],
-        Action::Run("config.show"),
+        Action::Run(ActionId::ConfigShow),
         bi("配置：查看", "config: show")
     ),
     bind!(
         Normal,
         [SPACE, k('C'), k('e')],
-        Action::Run("config.set"),
+        Action::Run(ActionId::ConfigSet),
         bi("配置：设置", "config: set")
     ),
     bind!(
         Normal,
         [SPACE, k('C'), k('u')],
-        Action::Run("config.unset"),
+        Action::Run(ActionId::ConfigUnset),
         bi("配置：重置", "config: unset")
     ),
     bind!(
         Normal,
         [SPACE, k('C'), k('E')],
-        Action::Run("config.edit"),
+        Action::Run(ActionId::ConfigEdit),
         bi("配置：编辑", "config: edit")
     ),
     // 跳转前缀 `g`
@@ -825,19 +764,19 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(
         Normal,
         [k('g'), k('b')],
-        Action::Run("server.backup.list"),
+        Action::Run(ActionId::ServerBackupList),
         bi("跳转：备份", "goto: backups")
     ),
     bind!(
         Normal,
         [k('g'), k('j')],
-        Action::Run("java.list"),
+        Action::Run(ActionId::JavaList),
         bi("跳转：Java", "goto: java")
     ),
     bind!(
         Normal,
         [k('g'), k('r')],
-        Action::Run("remote.list"),
+        Action::Run(ActionId::RemoteList),
         bi("跳转：远端", "goto: remotes")
     ),
 ];
@@ -948,17 +887,12 @@ mod tests {
     fn leader_sequence_pends_then_executes() {
         // Space 是前缀
         assert_eq!(resolve(Mode::Normal, &[], SPACE), Resolve::Pending);
-        // Space s 命中启动
-        assert_eq!(
-            resolve(Mode::Normal, &[SPACE], c('s')),
-            Resolve::Execute(Action::Run("server.start"))
-        );
         // Space m 仍是前缀
         assert_eq!(resolve(Mode::Normal, &[SPACE], c('m')), Resolve::Pending);
         // Space m l 命中
         assert_eq!(
             resolve(Mode::Normal, &[SPACE, c('m')], c('l')),
-            Resolve::Execute(Action::Run("server.mod.list"))
+            Resolve::Execute(Action::Run(ActionId::ServerModList))
         );
     }
 
@@ -970,11 +904,10 @@ mod tests {
     #[test]
     fn which_key_lists_continuations() {
         let items = continuations(Mode::Normal, &[SPACE], Lang::Zh);
-        assert!(items.iter().any(|(k, d)| *k == c('s') && *d == "启动"));
         assert!(items.iter().any(|(k, d)| *k == c('m') && *d == "Mod"));
         assert!(items.iter().any(|(k, d)| *k == c('B') && *d == "备份"));
         let en = continuations(Mode::Normal, &[SPACE], Lang::En);
-        assert!(en.iter().any(|(k, d)| *k == c('s') && *d == "start"));
+        assert!(en.iter().any(|(k, d)| *k == c('m') && *d == "Mod"));
     }
 
     #[test]
@@ -996,12 +929,12 @@ mod tests {
 
     #[test]
     fn shift_letters_normalize() {
-        // Shift+R 的 KeyEvent 是 Char('R')+SHIFT，归一化后应与 Char('R') 匹配
-        let ev = KeyEvent::new(KeyCode::Char('R'), KeyModifiers::SHIFT);
+        // Shift+G 的 KeyEvent 是 Char('G')+SHIFT，归一化后应与 Char('G') 匹配
+        let ev = KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT);
         let chord = Chord::from_event(ev);
         assert_eq!(
-            resolve(Mode::Normal, &[SPACE], chord),
-            Resolve::Execute(Action::Run("server.restart"))
+            resolve(Mode::Normal, &[], chord),
+            Resolve::Execute(Action::MoveBottom)
         );
     }
 }

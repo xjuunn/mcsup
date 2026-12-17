@@ -14,6 +14,7 @@
 //! - [`widgets`] / [`ui`]：可复用组件与页面布局；
 //! - [`run`]：唯一接触终端的事件循环。
 
+mod action_id;
 mod app;
 mod data;
 mod edit;
@@ -25,6 +26,7 @@ mod menu;
 mod model;
 mod msg;
 mod notice;
+mod render;
 mod run;
 mod tab;
 mod theme;

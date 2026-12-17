@@ -16,11 +16,11 @@ use ratatui::widgets::Paragraph;
 use crate::i18n::pick;
 use crate::locale::Lang;
 use crate::tui::app::{App, Pane};
-use crate::tui::hit::{ClickTarget, HitMap};
+use crate::tui::hit::{ClickTarget, HitLayer, HitMap, row_rect};
 use crate::tui::keys::{self, Mode};
 use crate::tui::menu;
+use crate::tui::render::RenderCtx;
 use crate::tui::tab::Tab;
-use crate::tui::theme::Theme;
 use crate::tui::widgets;
 
 /// 帮助页 / 浮层里的键位概览
@@ -85,28 +85,27 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
     .split(area);
 
     widgets::header(frame, rows[0], theme, &app.view.name, lang);
-    widgets::tab_bar(frame, rows[1], theme, app.tab, lang, hits);
-    render_body(frame, rows[2], app, theme, hits);
+    let mut ctx = RenderCtx { theme, lang, hits };
+    widgets::tab_bar(frame, rows[1], &mut ctx, app.tab);
+    render_body(frame, rows[2], app, &mut ctx);
 
     match app.mode {
         Mode::Search => widgets::command_bar(frame, rows[3], theme, '/', &app.search),
         _ => widgets::menu_bar(
             frame,
             rows[3],
-            theme,
+            &mut ctx,
             app.mode,
             menu::items(app.tab),
             app.space_menu_open(),
-            lang,
             app.toast.as_deref(),
-            hits,
         ),
     }
 
     let wk = app.which_key();
     if !wk.is_empty() {
         let prefix = keys::keys_label(&app.prefix);
-        widgets::which_key(frame, rows[2], theme, &prefix, &wk);
+        widgets::which_key(frame, rows[2], &mut ctx, &prefix, &wk);
     }
     if app.help_open {
         widgets::help_overlay(frame, rows[2], theme, &help_entries(lang), lang);
@@ -115,28 +114,28 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
         widgets::keymap_overlay(frame, rows[2], theme, app.mode, keys::all(), lang);
     }
     if app.help_open || app.keymap_open {
-        hits.clear();
-        hits.add(area, ClickTarget::Action(keys::Action::Back));
+        ctx.hits.begin_layer(HitLayer::Overlay);
+        ctx.hits.add(area, ClickTarget::Action(keys::Action::Back));
     }
     if app.modal.is_some() {
-        hits.clear();
+        ctx.hits.begin_layer(HitLayer::Modal);
     }
     match &app.modal {
         Some(crate::tui::app::Modal::Form { form, .. }) => {
-            widgets::form_modal(frame, area, theme, form, lang, hits);
+            widgets::form_modal(frame, area, &mut ctx, form);
         }
         Some(crate::tui::app::Modal::Confirm { dialog, .. }) => {
-            widgets::confirm_modal(frame, area, theme, dialog, lang, hits);
+            widgets::confirm_modal(frame, area, &mut ctx, dialog);
         }
         Some(crate::tui::app::Modal::Picker { picker, .. }) => {
-            widgets::picker_modal(frame, area, theme, picker, lang, hits);
+            widgets::picker_modal(frame, area, &mut ctx, picker);
         }
         Some(crate::tui::app::Modal::Info {
             title,
             body,
             scroll,
         }) => {
-            widgets::info_modal(frame, area, theme, title, body, *scroll, lang, hits);
+            widgets::info_modal(frame, area, &mut ctx, title, body, *scroll);
         }
         None => {}
     }
@@ -145,24 +144,22 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
     // 仲裁：模态浮层、帮助 / 键位浮层是用户主动打开的焦点，优先级高于角标
     // （避免盖住正在操作的内容）；这些浮层未开时才画角标。
     if app.modal.is_none() && !app.help_open && !app.keymap_open && app.notice.is_busy() {
-        widgets::notice_panel(frame, rows[2], theme, &app.notice, lang);
+        widgets::notice_panel(frame, rows[2], &mut ctx, &app.notice);
     }
 }
 
 /// 主体区
-fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme, hits: &mut HitMap) {
+fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx<'_>) {
     let lang = app.lang();
     match app.tab {
-        Tab::Servers => render_servers(frame, area, app, theme, hits),
+        Tab::Servers => render_servers(frame, area, app, ctx),
         Tab::Help => render_pairs(
             frame,
             area,
-            theme,
+            ctx,
             crate::i18n::text(lang, "帮助", "help"),
             &help_entries(lang),
             None,
-            lang,
-            hits,
         ),
         _ => {
             let rows: Vec<(&str, &str)> = app
@@ -173,20 +170,19 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme, hits:
             render_pairs(
                 frame,
                 area,
-                theme,
+                ctx,
                 app.tab.label(lang),
                 &rows,
                 Some(app.row_selected),
-                lang,
-                hits,
             );
         }
     }
 }
 
 /// Servers 页：宽屏左右分栏（列表 + 控制台），窄屏只显示当前聚焦的一栏
-fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme, hits: &mut HitMap) {
+fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx<'_>) {
     let lang = app.lang();
+    let theme = ctx.theme;
     let focus = if app.pane == Pane::Console {
         panes::PaneFocus::Detail
     } else {
@@ -195,26 +191,26 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme, hi
     let layout = panes::responsive_split(area, focus, 38, 62);
 
     if let Some(list_area) = layout.primary {
-        hits.add(list_area, ClickTarget::Action(keys::Action::Pane(0)));
+        ctx.hits
+            .add(list_area, ClickTarget::Action(keys::Action::Pane(0)));
         if app.view.servers.is_empty() {
             list::render_empty(frame, list_area, theme, app.pane == Pane::List, lang);
         } else {
             list::render(
                 frame,
                 list_area,
-                theme,
+                ctx,
                 &app.view,
                 &app.selection,
                 app.pane == Pane::List,
                 &app.notice,
-                lang,
-                hits,
             );
         }
     }
 
     if let Some(console_area) = layout.detail {
-        hits.add(console_area, ClickTarget::Action(keys::Action::Pane(1)));
+        ctx.hits
+            .add(console_area, ClickTarget::Action(keys::Action::Pane(1)));
         let title = app.view.current().map_or_else(
             || pick(lang, "控制台", "console"),
             |s| {
@@ -228,31 +224,28 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, theme: Theme, hi
         console::render(
             frame,
             console_area,
-            theme,
+            ctx,
             &title,
             &app.console,
             &app.console_scroll,
             &app.input,
             app.mode == Mode::Insert,
             app.pane == Pane::Console,
-            lang,
-            hits,
         );
     }
 }
 
 /// 通用「主文本 + 说明」列表页（备份 / Java / 插件 / 配置 / 帮助）
-#[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包结构体反而更绕
 fn render_pairs(
     frame: &mut Frame<'_>,
     area: Rect,
-    theme: Theme,
+    ctx: &mut RenderCtx<'_>,
     title: &str,
     rows: &[(&str, &str)],
     selected: Option<usize>,
-    lang: Lang,
-    hits: &mut HitMap,
 ) {
+    let theme = ctx.theme;
+    let lang = ctx.lang;
     let block = widgets::panel(theme, title, true);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -295,14 +288,10 @@ fn render_pairs(
         .collect();
     if selected.is_some() {
         for i in 0..rows.len() {
-            let y = inner.y.saturating_add(u16::try_from(i).unwrap_or(u16::MAX));
-            if y >= inner.bottom() {
+            let Some(rect) = row_rect(inner, i, 0) else {
                 break;
-            }
-            hits.add(
-                Rect::new(inner.x, y, inner.width, 1),
-                ClickTarget::SelectRow(i),
-            );
+            };
+            ctx.hits.add(rect, ClickTarget::SelectRow(i));
         }
     }
     frame.render_widget(Paragraph::new(lines), inner);

@@ -19,6 +19,7 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 
 use super::app::App;
 use super::data::DataSource;
+use super::hit::ClickTarget;
 use super::hit::HitMap;
 use super::keys::Chord;
 use super::msg::Msg;
@@ -104,6 +105,7 @@ fn event_loop(
 ) -> anyhow::Result<()> {
     let mut app = App::with_channel(source, rx, lang);
     let mut hits = HitMap::new();
+    let mut last_click: Option<(std::time::Instant, ClickTarget)> = None;
     terminal.draw(|frame| ui::draw(frame, &app, &mut hits))?;
 
     loop {
@@ -125,7 +127,19 @@ fn event_loop(
                     Event::Mouse(mouse) => match mouse.kind {
                         MouseEventKind::Down(MouseButton::Left) => {
                             if let Some(target) = hits.hit(mouse.column, mouse.row) {
-                                app.handle_click(target);
+                                let now = std::time::Instant::now();
+                                let is_double = last_click.is_some_and(|(at, prev)| {
+                                    prev == target
+                                        && now.duration_since(at)
+                                            <= std::time::Duration::from_millis(400)
+                                });
+                                if is_double {
+                                    app.handle_double_click(target);
+                                    last_click = None;
+                                } else {
+                                    app.handle_click(target);
+                                    last_click = Some((now, target));
+                                }
                             }
                         }
                         _ => app.handle_mouse(mouse),

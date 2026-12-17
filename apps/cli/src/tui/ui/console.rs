@@ -13,24 +13,23 @@ use super::super::edit::LineEdit;
 use super::super::model::{ConsoleLine, LogLevel};
 use super::super::theme::Theme;
 use crate::locale::Lang;
-use crate::tui::hit::{ClickTarget, HitMap};
+use crate::tui::hit::ClickTarget;
+use crate::tui::render::RenderCtx;
 
 /// 渲染控制台；`input_active` 决定输入框是否聚焦
 #[allow(clippy::too_many_arguments)] // 渲染所需的独立参数多，打包成结构体反而更绕
 pub(crate) fn render(
     frame: &mut Frame<'_>,
     area: Rect,
-    theme: Theme,
+    ctx: &mut RenderCtx<'_>,
     title: &str,
     lines: &[ConsoleLine],
     scroll: &crate::tui::widgets::ScrollState,
     input: &LineEdit,
     input_active: bool,
     focused: bool,
-    lang: Lang,
-    hits: &mut HitMap,
 ) {
-    let block = crate::tui::widgets::panel(theme, title, focused);
+    let block = crate::tui::widgets::panel(ctx.theme, title, focused);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -44,9 +43,9 @@ pub(crate) fn render(
     let log_area = chunks[0];
     let input_area = chunks[1];
 
-    render_logs(frame, log_area, theme, lines, scroll);
-    render_input(frame, input_area, theme, input, input_active, lang);
-    hits.add(
+    render_logs(frame, log_area, ctx.theme, lines, scroll);
+    render_input(frame, input_area, ctx.theme, input, input_active, ctx.lang);
+    ctx.hits.add(
         input_area,
         ClickTarget::Action(crate::tui::keys::Action::FocusInput),
     );

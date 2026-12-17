@@ -16,8 +16,9 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use super::super::model::WorkspaceView;
 use super::super::theme::Theme;
 use crate::locale::Lang;
-use crate::tui::hit::{ClickTarget, HitMap};
+use crate::tui::hit::{ClickTarget, row_rect};
 use crate::tui::notice::NoticeBoard;
+use crate::tui::render::RenderCtx;
 use crate::tui::widgets::{self, dw, loading_badge, status_badge, status_label, truncate};
 
 /// 服务器列表的列
@@ -394,15 +395,17 @@ fn server_row<'a>(
 pub(crate) fn render(
     frame: &mut Frame<'_>,
     area: Rect,
-    theme: Theme,
+    ctx: &mut RenderCtx<'_>,
     view: &WorkspaceView,
     selection: &BTreeSet<usize>,
     focused: bool,
     notice: &NoticeBoard,
-    lang: Lang,
-    hits: &mut HitMap,
 ) {
-    let block = widgets::panel(theme, crate::i18n::text(lang, "服务器", "servers"), focused);
+    let block = widgets::panel(
+        ctx.theme,
+        crate::i18n::text(ctx.lang, "服务器", "servers"),
+        focused,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 || inner.width == 0 {
@@ -410,14 +413,14 @@ pub(crate) fn render(
     }
 
     let spinner = notice.spinner();
-    let loading_label = crate::i18n::text(lang, "安装中", "installing");
+    let loading_label = crate::i18n::text(ctx.lang, "安装中", "installing");
     let busy: Vec<bool> = view
         .servers
         .iter()
         .map(|s| notice.subject_notice(&s.name).is_some())
         .collect();
-    let natural = natural_widths(view, selection, &busy, dw(spinner), loading_label, lang);
-    let layout = layout_columns(inner.width as usize, natural, lang);
+    let natural = natural_widths(view, selection, &busy, dw(spinner), loading_label, ctx.lang);
+    let layout = layout_columns(inner.width as usize, natural, ctx.lang);
 
     let needs_truncate: Vec<bool> = layout
         .columns
@@ -425,7 +428,7 @@ pub(crate) fn render(
         .zip(&layout.widths)
         .map(|(&col, &width)| width < natural.get(col))
         .collect();
-    let header = header_row(&layout, &needs_truncate, theme, lang);
+    let header = header_row(&layout, &needs_truncate, ctx.theme, ctx.lang);
     let rows: Vec<Row<'_>> = view
         .servers
         .iter()
@@ -438,10 +441,10 @@ pub(crate) fn render(
                 i == view.selected,
                 selection.contains(&i),
                 busy.get(i).copied().unwrap_or(false),
-                theme,
+                ctx.theme,
                 spinner,
                 loading_label,
-                lang,
+                ctx.lang,
             )
         })
         .collect();
@@ -454,17 +457,10 @@ pub(crate) fn render(
     frame.render_widget(table, inner);
     // 行命中区：表头占第一行，之后每行一项；只登记可见行
     for i in 0..view.servers.len() {
-        let y = inner
-            .y
-            .saturating_add(1)
-            .saturating_add(u16::try_from(i).unwrap_or(u16::MAX));
-        if y >= inner.bottom() {
+        let Some(rect) = row_rect(inner, i, 1) else {
             break;
-        }
-        hits.add(
-            Rect::new(inner.x, y, inner.width, 1),
-            ClickTarget::SelectServer(i),
-        );
+        };
+        ctx.hits.add(rect, ClickTarget::SelectServer(i));
     }
 }
 
