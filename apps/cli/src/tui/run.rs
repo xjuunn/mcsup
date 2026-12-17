@@ -17,7 +17,7 @@ use ratatui::crossterm::terminal::{
 };
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
-use super::app::App;
+use super::app::{App, ExternalAction};
 use super::data::DataSource;
 use super::hit::ClickTarget;
 use super::hit::HitMap;
@@ -55,8 +55,7 @@ pub(crate) fn run(
         previous(info);
     }));
 
-    let mut terminal = setup(inline)?;
-    let result = event_loop(&mut terminal, source, rx, lang);
+    let result = event_loop(inline, source, rx, lang);
     restore(inline);
     result
 }
@@ -98,7 +97,7 @@ fn terminal_rows() -> u16 {
 
 /// 主循环
 fn event_loop(
-    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    inline: bool,
     source: Box<dyn DataSource>,
     rx: Receiver<Msg>,
     lang: Lang,
@@ -106,11 +105,31 @@ fn event_loop(
     let mut app = App::with_channel(source, rx, lang);
     let mut hits = HitMap::new();
     let mut last_click: Option<(std::time::Instant, ClickTarget)> = None;
+    let mut terminal = setup(inline)?;
     terminal.draw(|frame| ui::draw(frame, &app, &mut hits))?;
 
     loop {
         if app.should_quit {
             break;
+        }
+        if let Some(request) = app.take_external_request() {
+            restore(inline);
+            let result = match request {
+                ExternalAction::ConfigEdit => crate::commands::config::edit_for_tui(lang),
+                ExternalAction::PluginSetup(id) => {
+                    crate::commands::plugin::setup_for_tui(&id, lang)
+                }
+            };
+            terminal = setup(inline)?;
+            match result {
+                Ok(msg) => {
+                    app.set_toast(msg);
+                    app.reload_workspace();
+                    app.reload_console();
+                    app.refresh_tab();
+                }
+                Err(err) => app.set_toast(err),
+            }
         }
         // 轮询：有按键 / 鼠标事件就折算成动作；超时则下一帧重画。
         if event::poll(TICK)? {

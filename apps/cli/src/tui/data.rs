@@ -186,6 +186,10 @@ pub(crate) trait DataSource {
             "this data source does not support mod operations",
         ))
     }
+    /// 添加 Mod：解析项目并生成安装计划（异步：结果经消息回填）
+    fn mod_add_plan(&self, _server: &str, _project: &str, _version: &str) {}
+    /// 执行上次生成的 Mod 添加计划（异步）
+    fn mod_add_apply(&self, _server: &str) {}
     /// 检查 Mod 更新并生成计划（异步：结果经消息回填）
     fn mod_update_plan(&self, _server: &str) {}
     /// 执行上次生成的 Mod 更新计划（异步）
@@ -267,6 +271,14 @@ pub(crate) trait DataSource {
     }
     /// 初始化并注册工作区（`dir` 为空时用数据目录下的默认路径）
     fn workspace_init(&self, _name: &str, _dir: &str) -> Result<String, String> {
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持工作区操作",
+            "this data source does not support workspace operations",
+        ))
+    }
+    /// 注销工作区（`purge` 为真时一并删除磁盘目录）
+    fn workspace_remove(&self, _name: &str, _purge: bool) -> Result<String, String> {
         Err(pick(
             self.lang(),
             "当前数据源不支持工作区操作",
@@ -391,6 +403,8 @@ pub(crate) trait DataSource {
     fn plugin_verify(&self, _id: &str) {}
     /// 读取插件日志（异步：结果经信息浮层回填）
     fn plugin_logs(&self, _id: &str) {}
+    /// 调用插件 op（异步：结果经信息浮层回填）
+    fn plugin_call(&self, _id: &str, _op: &str, _input: &str) {}
 
     /// 探测远端并解析缺省名称（异步；确认指纹前不认证）
     fn remote_probe(&self, _target: &str, _name: &str, _code: &str, _read_only: bool) {}
@@ -408,6 +422,18 @@ pub(crate) trait DataSource {
     fn remote_ping(&self, _name: &str) {}
     /// 重连已配对远端（异步：结果经消息提示）
     fn remote_reconnect(&self, _name: &str) {}
+    /// 读取已配对远端详情（同步）
+    fn remote_status(&self, _name: &str) -> Result<String, String> {
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持远端操作",
+            "this data source does not support remote operations",
+        ))
+    }
+    /// 断开已配对远端（异步：删除本地配对 / 凭证 / 缓存并撤回工作区）
+    fn remote_disconnect(&self, _name: &str) {}
+    /// 在 serve 端撤销客户端记录（异步：结果经消息提示）
+    fn remote_revoke(&self, _client: &str) {}
 }
 
 /// 骨架 / 测试用的示例数据源

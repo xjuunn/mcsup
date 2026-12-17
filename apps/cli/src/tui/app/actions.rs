@@ -1,8 +1,8 @@
 //! 服务动作分派与生命周期操作
 
 use super::{
-    ActionId, App, Confirm, Form, FormPurpose, Level, Modal, Mode, Notice, Pane, Pending, Picker,
-    PickerPurpose, StartResult, Tab, pick,
+    ActionId, App, Confirm, ExternalAction, Form, FormPurpose, Level, Modal, Mode, Notice, Pane,
+    Pending, Picker, PickerPurpose, StartResult, Tab, pick,
 };
 
 impl App {
@@ -288,6 +288,30 @@ impl App {
             ActionId::ServerBackupList => {
                 self.refresh_tab();
                 self.set_toast(pick(self.lang, "已刷新备份", "backups refreshed"));
+            }
+            ActionId::ServerModList => {
+                self.refresh_tab();
+                let server = self.view.current().map(|s| s.name.clone());
+                self.source.request_mods(server.as_deref());
+                self.set_toast(pick(self.lang, "已刷新 Mod 列表", "mod list refreshed"));
+            }
+            ActionId::ServerModAdd => self.open_mod_add_form(),
+            ActionId::WorkspaceRemove => self.open_workspace_remove_picker(),
+            ActionId::RemoteList => {
+                self.refresh_tab();
+                self.set_toast(pick(self.lang, "已刷新远端列表", "remotes refreshed"));
+            }
+            ActionId::RemoteStatus => self.remote_status_action(),
+            ActionId::RemoteDisconnect => self.remote_disconnect_action(),
+            ActionId::RemoteRevoke => self.open_remote_revoke_form(),
+            ActionId::PluginList => {
+                self.refresh_tab();
+                self.set_toast(pick(self.lang, "已刷新插件列表", "plugins refreshed"));
+            }
+            ActionId::PluginCall => self.open_plugin_call_form(),
+            ActionId::PluginSetup => self.plugin_setup_action(),
+            ActionId::ConfigEdit => {
+                self.external_request = Some(ExternalAction::ConfigEdit);
             }
             ActionId::JavaList
             | ActionId::JavaScan
@@ -885,6 +909,168 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// 打开添加 Mod 表单
+    pub(super) fn open_mod_add_form(&mut self) {
+        use crate::tui::form::Field;
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+            return;
+        };
+        let fields = vec![
+            Field::required(
+                "project",
+                pick(
+                    self.lang,
+                    "Mod 项目（ID / slug / 链接）",
+                    "mod project (id / slug / URL)",
+                ),
+                "",
+            ),
+            Field::text(
+                "version",
+                pick(self.lang, "版本（留空自动选择）", "version (empty = auto)"),
+                "",
+            )
+            .optional(),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new(
+                pick(
+                    self.lang,
+                    format!("添加 Mod · {server}"),
+                    format!("Add mod · {server}"),
+                ),
+                fields,
+            ),
+            purpose: FormPurpose::ModAdd,
+        });
+    }
+
+    /// 打开工作区删除选择器
+    pub(super) fn open_workspace_remove_picker(&mut self) {
+        let choices = match self.source.workspace_choices() {
+            Ok(choices) => choices,
+            Err(err) => {
+                self.set_toast(err);
+                return;
+            }
+        };
+        if choices.is_empty() {
+            self.set_toast(pick(self.lang, "暂无工作区", "no workspaces yet"));
+            return;
+        }
+        let (labels, choices) = crate::tui::app::label_choices(choices);
+        self.pending_choices = choices;
+        self.modal = Some(Modal::Picker {
+            picker: Picker::new(
+                pick(
+                    self.lang,
+                    "选择要删除的工作区",
+                    "Choose workspace to remove",
+                ),
+                labels,
+            ),
+            purpose: PickerPurpose::WorkspaceRemove,
+        });
+    }
+
+    /// 远端状态详情
+    pub(super) fn remote_status_action(&mut self) {
+        let Some(name) = self.selected_id(Tab::Remotes) else {
+            self.set_toast(pick(
+                self.lang,
+                "请先在「远端」页选择远端",
+                "select a remote on the Remotes tab first",
+            ));
+            return;
+        };
+        match self.source.remote_status(&name) {
+            Ok(body) => self.open_info(
+                format!("{} · {name}", pick(self.lang, "远端", "Remote")),
+                body,
+            ),
+            Err(err) => self.set_toast(err),
+        }
+    }
+
+    /// 断开选中的远端（确认后执行）
+    pub(super) fn remote_disconnect_action(&mut self) {
+        let Some(name) = self.selected_id(Tab::Remotes) else {
+            self.set_toast(pick(
+                self.lang,
+                "请先在「远端」页选择远端",
+                "select a remote on the Remotes tab first",
+            ));
+            return;
+        };
+        self.open_confirm(
+            Confirm::new(
+                pick(self.lang, format!("断开远端 {name}"), format!("Disconnect remote {name}")),
+                pick(
+                    self.lang,
+                    "将删除本地配对与凭证并通知对端；确认断开？",
+                    "this deletes the local pairing and credentials and notifies the peer; disconnect?",
+                ),
+            ),
+            Pending::RemoteDisconnect(name),
+        );
+    }
+
+    /// 打开 serve 端客户端撤销表单
+    pub(super) fn open_remote_revoke_form(&mut self) {
+        use crate::tui::form::Field;
+        let fields = vec![Field::required(
+            "client",
+            pick(self.lang, "客户端 id 或名称", "client id or name"),
+            "",
+        )];
+        self.modal = Some(Modal::Form {
+            form: Form::new(pick(self.lang, "撤销客户端", "Revoke client"), fields),
+            purpose: FormPurpose::RemoteRevoke,
+        });
+    }
+
+    /// 打开插件调用表单
+    pub(super) fn open_plugin_call_form(&mut self) {
+        use crate::tui::form::Field;
+        let Some(pid) = self.selected_id(Tab::Plugins) else {
+            self.set_toast(pick(
+                self.lang,
+                "请先在「插件」页选择插件",
+                "select a plugin on the Plugins tab first",
+            ));
+            return;
+        };
+        let fields = vec![
+            Field::required("op", pick(self.lang, "操作名", "operation"), ""),
+            Field::text("input", pick(self.lang, "输入 JSON", "input JSON"), "{}"),
+        ];
+        self.modal = Some(Modal::Form {
+            form: Form::new(
+                pick(
+                    self.lang,
+                    format!("调用插件 · {pid}"),
+                    format!("Call plugin · {pid}"),
+                ),
+                fields,
+            ),
+            purpose: FormPurpose::PluginCall { id: pid },
+        });
+    }
+
+    /// 插件配置向导：挂起 TUI 后运行交互式向导
+    pub(super) fn plugin_setup_action(&mut self) {
+        let Some(pid) = self.selected_id(Tab::Plugins) else {
+            self.set_toast(pick(
+                self.lang,
+                "请先在「插件」页选择插件",
+                "select a plugin on the Plugins tab first",
+            ));
+            return;
+        };
+        self.external_request = Some(ExternalAction::PluginSetup(pid));
     }
 
     /// 打开插件安装表单

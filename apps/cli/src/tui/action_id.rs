@@ -52,6 +52,10 @@ pub(crate) enum ActionId {
     PluginUpdate,
     /// 插件：校验
     PluginVerify,
+    /// 插件：调用 op
+    PluginCall,
+    /// 插件：配置向导
+    PluginSetup,
     /// 远端：连接
     RemoteConnect,
     /// 远端：断开
@@ -154,6 +158,8 @@ impl ActionId {
             Self::PluginStop => bi("插件：停止", "plugins: stop"),
             Self::PluginUpdate => bi("插件：更新", "plugins: update"),
             Self::PluginVerify => bi("插件：校验", "plugins: verify"),
+            Self::PluginCall => bi("插件：调用", "plugins: call"),
+            Self::PluginSetup => bi("插件：配置", "plugins: setup"),
             Self::RemoteConnect => bi("远端：连接", "remotes: connect"),
             Self::RemoteDisconnect => bi("远端：断开", "remotes: disconnect"),
             Self::RemoteList => bi("远端：列表", "remotes: list"),

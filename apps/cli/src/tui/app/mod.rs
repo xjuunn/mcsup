@@ -114,6 +114,13 @@ pub(crate) enum PickerPurpose {
     },
     /// 工作区：选择要切换的工作区
     WorkspaceUse,
+    /// 工作区：选择要删除的工作区
+    WorkspaceRemove,
+    /// 工作区删除方式：仅注销 / 连磁盘数据一起删
+    WorkspaceRemoveMode {
+        /// 目标工作区名
+        name: String,
+    },
     /// 表单字段：从动态 / 长选项列表中选择
     FormField {
         /// 表单字段下标
@@ -142,6 +149,15 @@ pub(crate) enum FormPurpose {
     },
     /// 初始化工作区（name / dir）
     WorkspaceInit,
+    /// 添加 Mod（project / version）
+    ModAdd,
+    /// 调用插件 op（op / input JSON）
+    PluginCall {
+        /// 插件 id
+        id: String,
+    },
+    /// 撤销 serve 端客户端记录（client）
+    RemoteRevoke,
 }
 
 /// 打开字段选择列表时暂存的表单（选择 / 取消后恢复原设置面板）
@@ -221,6 +237,25 @@ pub(crate) enum Pending {
         /// 是否只读
         read_only: bool,
     },
+    /// 删除工作区（是否连磁盘数据）
+    WorkspaceRemove {
+        /// 工作区名
+        name: String,
+        /// 是否删除磁盘数据
+        purge: bool,
+    },
+    /// 断开已配对远端
+    RemoteDisconnect(String),
+    /// 执行 Mod 添加计划
+    ModAddApply(String),
+}
+
+/// 需要挂起 TUI 终端的外部交互任务
+pub(crate) enum ExternalAction {
+    /// 打开编辑器编辑平台配置
+    ConfigEdit,
+    /// 运行插件交互式配置向导
+    PluginSetup(String),
 }
 
 /// 删除服务器时磁盘数据的处理方式
@@ -355,6 +390,8 @@ pub(crate) struct App {
     pending_choices: Vec<ChoiceItem>,
     /// 表单字段选择列表期间暂存的表单
     suspended_form: Option<SuspendedForm>,
+    /// 需要挂起终端执行的外部交互任务
+    external_request: Option<ExternalAction>,
     /// 后台任务回填消息
     rx: Receiver<Msg>,
     /// 数据来源
@@ -423,6 +460,7 @@ impl App {
             create_modpack_title: None,
             pending_choices: Vec::new(),
             suspended_form: None,
+            external_request: None,
             rx,
             source,
             lang,
@@ -644,7 +682,7 @@ impl App {
     ///
     /// 统一入口：所有面向用户的瞬时提示都应经此设置，避免散落的直接赋值绕过
     /// 计时。重复设置会重置计时（新提示从头开始计）。
-    fn set_toast(&mut self, message: impl Into<String>) {
+    pub(crate) fn set_toast(&mut self, message: impl Into<String>) {
         self.toast = Some(message.into());
         self.toast_deadline = Some(std::time::Instant::now() + TOAST_TTL);
     }
@@ -658,6 +696,7 @@ impl App {
     }
 
     /// 处理一条后台消息（从 [`Self::tick`] 拆出，保持 `tick` 精炼）
+    #[allow(clippy::too_many_lines)] // 后台消息的集中分派表
     fn apply_msg(&mut self, msg: Msg) {
         match msg {
             Msg::Notice(notice) => self.notice.upsert(notice),
@@ -694,12 +733,17 @@ impl App {
                     self.source.request_mods(server.as_deref());
                 }
             }
-            Msg::Created(text) => {
+            Msg::Refreshed(text) | Msg::Created(text) => {
                 self.set_toast(text);
                 self.reload_workspace();
                 self.reload_console();
                 self.refresh_tab();
             }
+            Msg::ModAddPlanned {
+                server,
+                summary,
+                error,
+            } => self.on_mod_add_planned(server, &summary, error),
             Msg::WorkspaceReload => {
                 self.reload_workspace();
                 self.refresh_tab();
@@ -766,6 +810,11 @@ impl App {
         self.lang
     }
 
+    /// 取出待执行的挂起任务（由事件循环恢复终端后执行）
+    pub(crate) fn take_external_request(&mut self) -> Option<ExternalAction> {
+        self.external_request.take()
+    }
+
     /// 当前是否处于 Space 菜单（前缀恰为 Space）
     pub(crate) fn space_menu_open(&self) -> bool {
         matches!(self.mode, Mode::Normal | Mode::Select)
@@ -808,6 +857,9 @@ impl App {
                         FormPurpose::ServerLink => self.submit_server_link(&pairs),
                         FormPurpose::ConfigSet { key } => self.submit_config_set(&key, &pairs),
                         FormPurpose::WorkspaceInit => self.submit_workspace_init(&pairs),
+                        FormPurpose::ModAdd => self.submit_mod_add(&pairs),
+                        FormPurpose::PluginCall { id } => self.submit_plugin_call(&id, &pairs),
+                        FormPurpose::RemoteRevoke => self.submit_remote_revoke(&pairs),
                     },
                 },
                 Modal::Confirm {

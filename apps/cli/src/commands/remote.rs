@@ -547,24 +547,64 @@ fn ping(file: &ConfigFile, name: &str, printer: Printer) -> Result<()> {
     }
 }
 
+/// 断开操作结果：CLI 用它渲染文本与 JSON，TUI 复用同一条核心流程
+struct DisconnectReport {
+    /// 远端名
+    name: String,
+    /// 本地配对记录是否被删除
+    removed: bool,
+    /// 是否已确认远端没有本机记录（`false` 表示通知失败）
+    remote_revoked: bool,
+    /// 撤回到的本地工作区名
+    restored_workspace: Option<String>,
+    /// 当前工作区是否被清空
+    workspace_cleared: bool,
+    /// 面向用户的结果说明
+    message: String,
+}
+
 /// `remote disconnect`：删本地配对与凭证，并通知远端删掉自己那条名册记录
 fn disconnect(file: &ConfigFile, name: &str, printer: Printer) -> Result<()> {
-    let lang = printer.lang();
+    let report = disconnect_impl(file, name, printer.lang(), printer.is_human())?;
+    printer.print_outcome(
+        &report.message,
+        &RemoteDisconnectJson {
+            name: &report.name,
+            removed: report.removed,
+            // 目标都是「远端已无这条记录」，对用户是同一件事
+            remote_revoked: Some(report.remote_revoked),
+            restored_workspace: report.restored_workspace.as_deref(),
+            workspace_cleared: report.workspace_cleared,
+        },
+    )
+}
+
+fn disconnect_impl(
+    file: &ConfigFile,
+    name: &str,
+    lang: Lang,
+    show_progress: bool,
+) -> Result<DisconnectReport> {
     let remote_name = crate::commands::origin::remote_name(name, lang)?;
     let mut cfg = file.load()?;
     // 先在**还持有凭证**的时候通知远端删记录：token 一旦删掉就发不出这个请求了。
     // 结果只影响提示措辞，不影响本地断开——本地这次清理是用户的明确意图，
     // 不能因为对端暂时连不上就整条命令失败，把人卡在「断不掉」的状态里。
-    let spinner = TaskSpinner::new(
-        crate::i18n::pick(
-            lang,
-            "正在通知远端删除本机记录",
-            "asking the peer to remove this client",
-        ),
-        printer.is_human(),
-    );
-    let revocation = revoke_self_remote(&cfg, &remote_name, lang);
-    spinner.finish();
+    let revocation = if show_progress {
+        let spinner = TaskSpinner::new(
+            crate::i18n::pick(
+                lang,
+                "正在通知远端删除本机记录",
+                "asking the peer to remove this client",
+            ),
+            true,
+        );
+        let result = revoke_self_remote(&cfg, &remote_name, lang);
+        spinner.finish();
+        result
+    } else {
+        revoke_self_remote(&cfg, &remote_name, lang)
+    };
     let removed = cfg.remove_remote(&remote_name).is_some();
     // 先删凭证（安全优先：宁可留下一条缺凭证的配置记录，也不要留下有效 token）
     credential_store()
@@ -588,8 +628,8 @@ fn disconnect(file: &ConfigFile, name: &str, printer: Printer) -> Result<()> {
     // 当前选择可能正指向这台远端。断开后指针留在远端，之后每条缺省落点命令
     // 都会报「来源不可用」，所以要当场撤回本地最后使用的工作区
     let restored = detach_workspace(&remote_name, lang)?;
-    let (restored_name, cleared) = match &restored {
-        mcsup::service::DetachOutcome::Restored(ws) => (Some(ws), false),
+    let (restored_workspace, workspace_cleared) = match &restored {
+        mcsup::service::DetachOutcome::Restored(ws) => (Some(ws.name.as_str().to_owned()), false),
         mcsup::service::DetachOutcome::Cleared => (None, true),
         mcsup::service::DetachOutcome::Untouched => (None, false),
     };
@@ -622,7 +662,7 @@ fn disconnect(file: &ConfigFile, name: &str, printer: Printer) -> Result<()> {
             ),
         )),
     }
-    if let Some(ws) = restored_name {
+    if let mcsup::service::DetachOutcome::Restored(ws) = &restored {
         message.push_str(&crate::i18n::pick(
             lang,
             format!(
@@ -636,24 +676,21 @@ fn disconnect(file: &ConfigFile, name: &str, printer: Printer) -> Result<()> {
                 ws.path.display()
             ),
         ));
-    } else if cleared {
+    } else if workspace_cleared {
         message.push_str(&crate::i18n::pick(
             lang,
             "\n当前工作区已清空：本地没有可回退的工作区，先运行 mcsup workspace init".to_owned(),
             "\ncurrent workspace cleared: no local workspace to fall back to; run `mcsup workspace init`".to_owned(),
         ));
     }
-    printer.print_outcome(
-        &message,
-        &RemoteDisconnectJson {
-            name: remote_name.as_str(),
-            removed,
-            // 目标都是「远端已无这条记录」，对用户是同一件事
-            remote_revoked: Some(!matches!(revocation, SelfRevoke::Skipped(_))),
-            restored_workspace: restored_name.map(|ws| ws.name.as_str()),
-            workspace_cleared: cleared,
-        },
-    )
+    Ok(DisconnectReport {
+        name: remote_name.as_str().to_owned(),
+        removed,
+        remote_revoked: !matches!(revocation, SelfRevoke::Skipped(_)),
+        restored_workspace,
+        workspace_cleared,
+        message,
+    })
 }
 
 /// 远端自撤销的结果
@@ -750,9 +787,34 @@ fn detach_workspace(remote: &RemoteName, lang: Lang) -> Result<mcsup::service::D
         ))
 }
 
+/// 客户端撤销结果
+struct RevokeReport {
+    /// 客户端 id
+    client_id: String,
+    /// 客户端名称
+    name: String,
+    /// 是否真的删除了记录
+    removed: bool,
+}
+
 /// `remote revoke`：在 serve 端本机离线删除客户端记录
 fn revoke(client: &str, printer: Printer) -> Result<()> {
     let lang = printer.lang();
+    let report = revoke_impl(client, lang)?;
+    printer.print_outcome(
+        &crate::i18n::pick(
+            lang,
+            format!("已撤销客户端 {}（{}）", report.name, report.client_id),
+            format!("revoked client {} ({})", report.name, report.client_id),
+        ),
+        &RemoteRevokeJson {
+            client: &report.client_id,
+            removed: report.removed,
+        },
+    )
+}
+
+fn revoke_impl(client: &str, lang: Lang) -> Result<RevokeReport> {
     let data_dir = crate::config::platform_data_dir();
     let registry = ClientRegistry::new(mcsup::remote::clients_path(&data_dir));
     let records = registry.load().context(crate::i18n::pick(
@@ -783,17 +845,11 @@ fn revoke(client: &str, printer: Printer) -> Result<()> {
         "撤销客户端",
         "revoking the client",
     ))?;
-    printer.print_outcome(
-        &crate::i18n::pick(
-            lang,
-            format!("已撤销客户端 {}（{}）", target.name, target.client_id),
-            format!("revoked client {} ({})", target.name, target.client_id),
-        ),
-        &RemoteRevokeJson {
-            client: target.client_id.as_str(),
-            removed,
-        },
-    )
+    Ok(RevokeReport {
+        client_id: target.client_id.as_str().to_owned(),
+        name: target.name.clone(),
+        removed,
+    })
 }
 
 /// 连接成功后的摘要：同步远端元数据并报数
@@ -1246,6 +1302,35 @@ pub(crate) fn ping_for_tui(name: &str, lang: Lang) -> Result<String, String> {
             "the peer returned an unexpected frame",
         )),
     }
+}
+
+/// TUI 用：断开已配对远端（删除本地配对 / 凭证 / 缓存并撤回工作区）
+pub(crate) fn disconnect_for_tui(name: &str, lang: Lang) -> Result<String, String> {
+    let file = ConfigFile::locate(None);
+    disconnect_impl(&file, name, lang, false)
+        .map(|report| report.message)
+        .map_err(|err| format!("{err:#}"))
+}
+
+/// TUI 用：在 serve 端本机离线撤销客户端记录
+pub(crate) fn revoke_for_tui(client: &str, lang: Lang) -> Result<String, String> {
+    let report = revoke_impl(client, lang).map_err(|err| format!("{err:#}"))?;
+    let suffix = if report.removed {
+        String::new()
+    } else {
+        crate::i18n::pick(lang, "（原本不存在）", " (already absent)")
+    };
+    Ok(crate::i18n::pick(
+        lang,
+        format!(
+            "已撤销客户端 {}（{}）{suffix}",
+            report.name, report.client_id
+        ),
+        format!(
+            "revoked client {} ({}){suffix}",
+            report.name, report.client_id
+        ),
+    ))
 }
 
 /// 供 `--origin` 解析使用的来源文本（测试与提示共用）

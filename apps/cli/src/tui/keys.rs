@@ -578,6 +578,12 @@ pub(crate) static BINDINGS: &[Binding] = &[
         Action::Run(ActionId::RemoteRevoke),
         bi("远端：撤销", "remotes: revoke")
     ),
+    bind!(
+        Normal,
+        [SPACE, k('r'), k('r')],
+        Action::Run(ActionId::RemoteReconnect),
+        bi("远端：重连", "remotes: reconnect")
+    ),
     // Workspace
     bind!(
         Normal,
@@ -663,6 +669,48 @@ pub(crate) static BINDINGS: &[Binding] = &[
         [SPACE, k('P'), k('t')],
         Action::Run(ActionId::PluginStatus),
         bi("插件：状态", "plugins: status")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('c')],
+        Action::Run(ActionId::PluginCall),
+        bi("插件：调用", "plugins: call")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('S')],
+        Action::Run(ActionId::PluginSetup),
+        bi("插件：配置", "plugins: setup")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('g')],
+        Action::Run(ActionId::PluginGrant),
+        bi("插件：授权", "plugins: grant")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('v')],
+        Action::Run(ActionId::PluginRevoke),
+        bi("插件：撤销", "plugins: revoke")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('V')],
+        Action::Run(ActionId::PluginVerify),
+        bi("插件：校验", "plugins: verify")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('L')],
+        Action::Run(ActionId::PluginLogs),
+        bi("插件：日志", "plugins: logs")
+    ),
+    bind!(
+        Normal,
+        [SPACE, k('P'), k('X')],
+        Action::Run(ActionId::PluginRemove),
+        bi("插件：卸载", "plugins: remove")
     ),
     // Goto（`g` 前缀同款，两段）
     bind!(

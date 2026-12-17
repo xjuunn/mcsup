@@ -59,6 +59,8 @@ pub(crate) enum Msg {
     },
     /// 后台动作完成（备份 / 校验等），回填一条提示并刷新当前页
     Toast(String),
+    /// 后台动作完成并改变了工作区 / 服务器 / 远端列表：提示并整体刷新
+    Refreshed(String),
     /// 控制台日志刷新（`lines` 为 `None` 表示读取失败，保留旧内容）
     Console {
         /// 服务器名（与当前选中比较，避免切换后串台）
@@ -120,6 +122,15 @@ pub(crate) enum Msg {
     },
     /// Mod 修复计划就绪（`error` 非空表示分析失败）
     ModFixPlanned {
+        /// 服务器名
+        server: String,
+        /// 计划摘要（确认浮层展示）
+        summary: String,
+        /// 失败原因
+        error: Option<String>,
+    },
+    /// Mod 添加计划就绪（`error` 非空表示分析失败）
+    ModAddPlanned {
         /// 服务器名
         server: String,
         /// 计划摘要（确认浮层展示）

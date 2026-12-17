@@ -110,9 +110,9 @@ leader 动作与子菜单。页面动作只保留在 `menu.rs` 一份表里（`k
 | Backup | `Space B` | `c` create · `l` list · `r` restore · `d` delete · `v` verify · `p` prune |
 | Mod | `Space m` | `l` list · `a` add · `r` remove · `D` disable · `u` update · `o` outdated · `f` fix |
 | Java | `Space j` | `l` list · `s` scan · `i` install · `u` uninstall |
-| Remote | `Space r` | `l` list · `c` connect · `C` reconnect · `s` status · `p` ping · `d` disconnect · `v` revoke |
+| Remote | `Space r` | `l` list · `c` connect · `r` reconnect · `s` status · `p` ping · `d` disconnect · `v` revoke |
 | Workspace | `Space w` | `i` init · `l` list · `u` use · `r` remove · `d` doctor |
-| Plugin | `Space P` | `l` list · `i` install · `u` update · `e` enable · `D` disable · `s` start · `x` stop · `R` restart · `t` status · `c` call · `g` grant · `v` revoke · `L` logs · `k` rollback |
+| Plugin | `Space P` | `l` list · `i` install · `u` update · `k` rollback · `e` enable · `D` disable · `s` start · `x` stop · `t` status · `c` call · `S` setup · `g` grant · `v` revoke · `V` verify · `L` logs · `X` remove |
 | Goto | `Space g` | `s` 服务器 · `b` 备份 · `p` 插件 · `j` Java · `r` 远端 · `d` 详情 |
 | View | `Space v` | `t` 主题 · `s` 排序 · `c` 列开关 · `z` 最大化面板 · `h` 隐藏侧栏 |
 | Config | `Space C` | `s` show · `e` set · `u` unset · `E` edit |
@@ -189,23 +189,35 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
   → 后台分析 → `Confirm` 展示计划摘要 → 后台执行（计划含 Java 切换时先安装并绑定 Java）。
 - 插件安装 / 更新 / 回滚（`Space P i` / `u` / `k`）：安装经 `Form` 输入来源（GitHub 链接 / URL /
   本地路径）并确认后后台安装；更新按记录里的安装来源重新拉取；回滚切到上一版本。安装 / 更新后
-  若申请了需授权能力，弹 `Confirm` 列出能力并一次性授权；TUI 不执行安装配置向导、不自动启动，
-  声明了配置的插件需用 `mcsup plugin setup <id>` 补全。
+  若申请了需授权能力，弹 `Confirm` 列出能力并一次性授权；TUI 不自动启动界面向导。
+- 插件配置向导（`Space P S` / 插件页菜单 `S`）：挂起 TUI 并恢复终端，复用 CLI 的交互式
+  `plugin setup` 向导，退出后重建 TUI 并用短暂提示报告结果；安装向导里的配置字段在此时补全。
+- 插件调用（`Space P c` / 插件页菜单 `c`）：`Form` 填操作名与 JSON 输入（默认 `{}`），后台调用
+  `plugins.call`，结果以只读信息浮层展示。
 - 远端连接（`Space r c` / 远端页菜单 `c`）：`Form` 填地址 `host[:port]`、名称（可留空自动命名）、
   配对码与是否只读 → 后台探测 → `Confirm` 展示对端信息与证书指纹 → 后台配对、保存凭证与配置并
   预热缓存（TUI 仅支持直连，SSH 目标请用 CLI）。
 - 服务器核心与信息：`server.install` 确认后按注册的变体/版本重装核心；`server.version` 提示版本与
   核心状态；`server.logs` 打开控制台日志；`server.send` 聚焦控制台输入。
-- Mod 页动作（选中行作用于当前服务器的 `mods/`）：`server.mod.disable` 停用（移入停用目录）、
-  `server.mod.remove` 确认后移入回收站、`server.mod.update` 检查更新 → 确认计划 → 执行、
-  `server.mod.outdated` 仅提示可更新项。
+- Mod 页动作（选中行作用于当前服务器的 `mods/`）：`server.mod.add`（`Space m a` / Mod 页菜单 `a`）
+  用 `Form` 填项目与可选版本 → 后台 `mods.plan_install` → 展示摘要并确认 → `mods.install`；
+  `server.mod.disable` 停用（移入停用目录）、`server.mod.remove` 确认后移入回收站、
+  `server.mod.update` 检查更新 → 确认计划 → 执行、`server.mod.outdated` 仅提示可更新项。
 - 插件管理（插件页选中行）：`plugin.remove` 输入插件 id 确认后卸载；`plugin.grant` / `plugin.revoke`
   用 `Picker` 选能力并确认授予 / 撤销。
-- `config.show` 切到配置页；`config.set` / `config.unset` 用 `Picker` 选配置键 → `Form` 填值 / `Confirm` 重置。
+- `config.show` 切到配置页；`config.set` / `config.unset` 用 `Picker` 选配置键 → `Form` 填值 / `Confirm` 重置；
+  `config.edit`（`Space C E` / 配置页菜单 `e`）挂起 TUI 打开编辑器，退出后校验配置可解析并恢复界面，
+  与 CLI `config edit` 共用写入与校验口径。
 - `server.set` 打开服务设置表单；`server.link` 经 `Form` 填目录路径与名称后注册外部目录。
-- `workspace.list` / `workspace.use` 用 `Picker` 列出工作区并切换当前工作区。
+- `workspace.list` / `workspace.use` 用 `Picker` 列出工作区并切换当前工作区；`workspace.remove`
+  （`Space w r` / 配置页菜单 `x`）先用 `Picker` 选工作区，再选仅注销或连同磁盘目录删除，最后输入
+  工作区名确认，经 `WorkspaceService::remove` 执行。
 - `plugin.verify` 后台校验选中插件产物；`plugin.logs` 后台读取日志并用只读信息浮层展示；
   `remote.ping` 后台 ping、`remote.reconnect` 后台重连远端页选中远端。
+- 远端状态 / 断开 / 撤销：`remote.status` 用信息浮层展示目标、接入方式、只读、指纹与凭证；
+  `remote.disconnect` 经确认后复用 CLI 的断开核心（通知对端、删本地配对 / 凭证 / 缓存、撤回当前
+  工作区）；`remote.revoke` 在 `Form` 填客户端 id 或名称后离线撤销 serve 端记录；远端页菜单 `f`
+  刷新列表。
 - 控制台：`l` / `o` / `Enter` 聚焦控制台时直接进入 Insert，底部输入框回显用户当前输入值，
   `Enter` 经 `lifecycle.send_line` 发送（远端按来源路由），发送的命令回显到日志区；`Esc` 退出
   控制台页面并回到服务器列表。Servers 页后台持续刷新当前服务器日志：本地用增量读取
@@ -242,11 +254,11 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | --- | --- |
 | 服务器 | `s` 启动 · `x` 停止 · `R` 重启 · `N` 新建 · `d` 删除 · `c` 控制台 · `b` 备份 · `S` 设置 · `e` 属性 · `L` 日志 · `I` 安装核心 · `V` 版本 · `A` 链接目录 · `u` 发送命令 |
 | 备份 | `c` 创建备份 · `d` 删除快照 · `r` 恢复快照 · `V` 校验快照 · `u` 清理旧快照 · `f` 刷新列表 |
-| Mod | `u` 更新 Mod · `f` 修复 Mod · `d` 停用 Mod · `r` 移除 Mod · `O` 可更新项 |
+| Mod | `a` 添加 Mod · `u` 更新 Mod · `f` 修复 Mod · `d` 停用 Mod · `r` 移除 Mod · `O` 可更新项 |
 | Java | `s` 扫描 Java · `I` 安装 Java · `u` 卸载 Java · `f` 刷新列表 |
-| 远端 | `c` 连接远端 · `P` ping 远端 · `r` 重连远端 |
-| 插件 | `I` 安装 · `u` 更新 · `K` 回滚 · `e` 启用 · `D` 停用 · `s` 启动 · `x` 停止 · `t` 状态 · `V` 校验 · `L` 日志 · `A` 授权 · `R` 撤销 · `X` 卸载 |
-| 配置 | `V` 查看配置 · `s` 设置配置 · `u` 重置配置 · `n` 初始化工作区 · `w` 切换工作区 · `d` 工作区体检 |
+| 远端 | `c` 连接远端 · `s` 远端状态 · `P` ping 远端 · `r` 重连远端 · `d` 断开远端 · `V` 撤销客户端 · `f` 刷新列表 |
+| 插件 | `c` 调用插件 · `S` 配置向导 · `I` 安装 · `u` 更新 · `K` 回滚 · `e` 启用 · `D` 停用 · `s` 启动 · `x` 停止 · `t` 状态 · `V` 校验 · `L` 日志 · `A` 授权 · `R` 撤销能力 · `X` 卸载 |
+| 配置 | `V` 查看配置 · `s` 设置配置 · `u` 重置配置 · `e` 编辑配置 · `n` 初始化工作区 · `w` 切换工作区 · `x` 删除工作区 · `d` 工作区体检 |
 | 帮助 | `?` 帮助 · `K` 键位表 · `t` 切换主题 · `s` 切换排序 |
 
 扩展方式：在 `menu.rs` 对应页签的 `MenuItem` 表里加一行（按键、双语说明、动作）；
@@ -335,7 +347,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 列表行选择 | 非服务器页（备份/Java/插件/配置）用 `j`/`k` 移动行选中，`▸` 标记当前行 |
 | 可恢复 | 删除进 `.mcsup-trash`、停用进 `mods/disabled`，TUI 标注「可恢复」 |
 | 远端只读提示 | 远端服务器只读操作标 `只读`，写操作提示「在远端执行」 |
-| 鼠标 | 启用鼠标捕获（`EnableMouseCapture`），滚轮由 TUI 消费：滚动当前可滚动区（控制台 / 信息浮层），**不**让终端滚动缓冲区翻出进入 TUI 前的命令行历史；点击 / 移动暂忽略 |
+| 鼠标 | 启用鼠标捕获（`EnableMouseCapture`）：滚轮由 TUI 消费，只滚动当前可滚动区（控制台 / 信息浮层），**不**让终端滚动缓冲区翻出进入 TUI 前的命令行历史；左键点击经 `HitMap` 触发页签 / 列表 / 菜单 / 按钮 / 模态等交互 |
 | 滚动组件 | `widgets::ScrollState` + `widgets::scroll_window`：可复用的滚动视口状态（`from_bottom`，0 = 贴底跟随最新）与可视窗口换算；控制台日志、信息浮层等任何长内容复用同一组件 |
 | 取消/幂等 | 长操作可 `Esc` 取消；重复启动幂等 |
 
@@ -483,6 +495,7 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 - Java：运行时列表（`java.list`）、扫描（`java.scan`，异步）、安装
   （`java.install`，表单选大版本/包类型，异步）、注销/卸载（`java.uninstall`，经确认浮层）。
 - Mod：列表（`mods.list`，异步：后台 tokio 任务读取，经消息通道回填 UI）；
+  添加（`mods.plan_install` → 确认 → `mods.install`，安装后自动重读列表）、
   停用（`mods.disable`）、移除（`mods.remove`，确认后移入回收站）、更新
   （`mods.plan_update` → 确认 → `apply_update`）、可更新项（`mods.plan_update` 仅提示）；
   修复（`mods.plan_fix` / `plan_fix_from_log` → 确认 → `apply_fix`，含 Java 切换与安装）。
@@ -493,11 +506,15 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   （`plugins.enable/disable/start/stop/status`，作用于插件页选中行）；安装（来源表单 +
   待授权能力确认）、更新（按记录来源）、回滚（确认）、卸载（输入 id 确认）、
   能力授予 / 撤销（选择器 + 确认）、校验产物（`PluginArtifactVerifier::verify_installed`）、
-  查看日志（`plugins.logs` → 信息浮层）。
+  查看日志（`plugins.logs` → 信息浮层）、调用操作（`plugins.call` → 信息浮层）、
+  配置向导（挂起终端执行 `plugin setup`，退出后恢复界面）。
 - 远端 / 配置：读平台配置（`config.toml` 的 `remotes` 与基础项）；连接（探测 → 指纹确认 →
-  配对，保存凭证与配置，仅直连）、ping（探测 + 认证 Ping）、reconnect（校验指纹 → 认证 → 同步）；
-  配置项设置 / 重置（`Config::set/unset` 原子写盘）；工作区列表、切换、初始化与体检
-  （`workspaces.list` / `set_current` / `init`、`DoctorService::run`）。
+  配对，保存凭证与配置，仅直连）、状态详情（远端记录目标 / 接入 / 只读 / 指纹 / 凭证）、
+  ping（探测 + 认证 Ping）、reconnect（校验指纹 → 认证 → 同步）、断开（确认后复用 CLI 核心流程）、
+  撤销客户端（输入 id / 名称后离线删除 serve 端记录）；配置项设置 / 重置（`Config::set/unset`
+  原子写盘）、编辑配置（挂起终端打开编辑器并校验解析）；工作区列表、切换、初始化、删除
+  （仅注销或连同磁盘目录，输入工作区名确认）与体检（`workspaces.list` / `set_current` / `init` /
+  `remove`、`DoctorService::run`）。
 - 本地交互：主题（`Space v t`）、排序（`Space v s`）、which-key、多选、帮助 / 键位浏览器、
   鼠标左键点击（页签 / 列表项 / 菜单 / 面板聚焦 / 模态按钮，统一 `HitMap` 命中区）。
 
@@ -507,9 +524,8 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 阶段 / 进度事件由 `UiTaskObserver`（实现 `port::TaskObserver`）汇聚成 `Msg::Notice`
 送回，右下角看板统一渲染（见「右下角提示 / 状态 / 进度组件」）。
 
-**待接线**：部分服务命令仍为接线中（如 `server mod add`、`workspace remove`、
-`config edit`、`plugin setup/call`、`remote disconnect/revoke`），由 `Space` leader
-或页面菜单触达。写动作继续复用同一异步桥 + 表单 / 确认 / 信息浮层逐步接入。
+**外部交互**：需要独占终端的命令（`config edit`、`plugin setup`）经 `App::external_request`
+交给 `run.rs` 在事件循环中稍后处理：恢复终端执行外部编辑器 / 向导，完成后再重建 TUI 并提示结果。
 
 接法固定：读走 `tui/live/` 的 `tab_rows`，动作在 `app/actions.rs` 的 `run_id` 加分派；新增
 全局快捷键往 `keys::BINDINGS` 加一行，新增页面动作往 `menu.rs` 的菜单表加一行。

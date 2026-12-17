@@ -31,9 +31,9 @@ use mcsup::port::{
     CancellationToken, ProgressSink, ServerJarSource, StopSpec, TaskObserver, TaskStage,
 };
 use mcsup::service::{
-    ApplyOptions, ConfigKey, CreateOptions, DoctorService, FixJava, InitOutcome, InstallerContext,
-    LifecycleError, ListOptions, ModFixPlan, ModpackInstallOptions, ServerInstaller,
-    ServerPropsService, ServerSettingsService, Severity, StartOptions, UpdatePlan,
+    ApplyOptions, ConfigKey, CreateOptions, DoctorService, FixJava, InitOutcome, InstallPlan,
+    InstallSpec, InstallerContext, LifecycleError, ListOptions, ModFixPlan, ModpackInstallOptions,
+    ServerInstaller, ServerPropsService, ServerSettingsService, Severity, StartOptions, UpdatePlan,
 };
 use tokio::runtime::Handle;
 
@@ -72,6 +72,8 @@ pub(crate) struct LiveSource {
     pending_fix: Arc<Mutex<Option<(String, ModFixPlan)>>>,
     /// 最近一次检查出的 mod 更新计划（服务器名 + 计划），确认后执行
     pending_update: Arc<Mutex<Option<(String, UpdatePlan)>>>,
+    /// 最近一次解析出的 mod 添加计划（服务器名 + 计划），确认后执行
+    pending_add: Arc<Mutex<Option<(String, InstallPlan)>>>,
     /// 界面语言（渲染面向用户的提示用）
     lang: Lang,
     /// 控制台增量读取器：当前跟随的服务器名 + `LogWatch`（本地日志才支持增量）
@@ -97,6 +99,7 @@ impl LiveSource {
             tx,
             pending_fix: Arc::new(Mutex::new(None)),
             pending_update: Arc::new(Mutex::new(None)),
+            pending_add: Arc::new(Mutex::new(None)),
             lang,
             console_watch: Arc::new(Mutex::new(None)),
             lifecycle_locks: Mutex::new(std::collections::HashMap::new()),
@@ -1105,6 +1108,128 @@ impl DataSource for LiveSource {
         ))
     }
 
+    fn mod_add_plan(&self, server: &str, project: &str, version: &str) {
+        let project = project.trim().to_owned();
+        if project.is_empty() {
+            let _ = self.tx.send(Msg::Toast(
+                self.pick("Mod 项目不能为空", "mod project cannot be empty"),
+            ));
+            return;
+        }
+        let version = version.trim().to_owned();
+        let mc = Arc::clone(&self.mc);
+        let slot = Arc::clone(&self.pending_add);
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        let server = server.to_owned();
+        self.handle.spawn(async move {
+            let spec = InstallSpec {
+                version: (!version.is_empty()).then_some(version.as_str()),
+                source: None,
+                allow_prerelease: false,
+            };
+            let planned = mc
+                .mods
+                .plan_install(&server, &project, ContentKind::Mod, spec)
+                .await;
+            let msg = match planned {
+                Err(err) => Msg::ModAddPlanned {
+                    server,
+                    summary: String::new(),
+                    error: Some(err.to_string()),
+                },
+                Ok(plan) => {
+                    let title = plan
+                        .project_title
+                        .clone()
+                        .unwrap_or_else(|| plan.project_id.clone());
+                    let summary = pick(
+                        lang,
+                        format!(
+                            "安装 {title} {}（{}，{} 字节）",
+                            plan.version_number, plan.file, plan.size
+                        ),
+                        format!(
+                            "install {title} {} ({} · {} bytes)",
+                            plan.version_number, plan.file, plan.size
+                        ),
+                    );
+                    let stored = if let Ok(mut guard) = slot.lock() {
+                        *guard = Some((server.clone(), plan));
+                        true
+                    } else {
+                        false
+                    };
+                    if stored {
+                        Msg::ModAddPlanned {
+                            server,
+                            summary,
+                            error: None,
+                        }
+                    } else {
+                        Msg::Toast(pick(
+                            lang,
+                            "保存安装计划失败，请重试",
+                            "failed to save the install plan; try again",
+                        ))
+                    }
+                }
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
+    fn mod_add_apply(&self, server: &str) {
+        let lang = self.lang;
+        let Ok(mut guard) = self.pending_add.lock() else {
+            let _ = self.tx.send(Msg::Toast(pick(
+                lang,
+                "安装计划状态异常，请重试",
+                "the install plan state is invalid; try again",
+            )));
+            return;
+        };
+        let plan = match guard.take() {
+            Some((name, plan)) if name == server => plan,
+            other => {
+                if let Some(item) = other {
+                    *guard = Some(item);
+                }
+                let _ = self.tx.send(Msg::Toast(pick(
+                    lang,
+                    "安装计划已失效，请重新添加",
+                    "the install plan is stale; add the mod again",
+                )));
+                return;
+            }
+        };
+        drop(guard);
+        let mc = Arc::clone(&self.mc);
+        let tx = self.tx.clone();
+        let server = server.to_owned();
+        self.handle.spawn(async move {
+            let cancel = CancellationToken::new();
+            let opts = ApplyOptions {
+                allow_blocking: false,
+                progress: None,
+                cancel: &cancel,
+            };
+            let msg = match mc.mods.install(&server, &plan, opts).await {
+                Ok(installed) => pick(
+                    lang,
+                    format!("已安装 {}", installed.file),
+                    format!("installed {}", installed.file),
+                ),
+                Err(err) => pick(
+                    lang,
+                    format!("安装失败：{err}"),
+                    format!("install failed: {err}"),
+                ),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+    }
+
     fn mod_update_plan(&self, server: &str) {
         let mc = Arc::clone(&self.mc);
         let slot = Arc::clone(&self.pending_update);
@@ -1538,6 +1663,43 @@ impl DataSource for LiveSource {
         })
     }
 
+    fn workspace_remove(&self, name: &str, purge: bool) -> Result<String, String> {
+        let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
+        let out = self
+            .mc
+            .workspaces
+            .remove(name, purge, &cwd)
+            .map_err(|err| err.to_string())?;
+        let ws = out.workspace;
+        Ok(if out.disk_purged {
+            self.pick(
+                format!(
+                    "已删除工作区 {} 及其磁盘数据（{}）",
+                    ws.name,
+                    ws.path.display()
+                ),
+                format!(
+                    "removed workspace {} and its disk data ({})",
+                    ws.name,
+                    ws.path.display()
+                ),
+            )
+        } else {
+            self.pick(
+                format!(
+                    "已注销工作区 {}（磁盘数据保留：{}）",
+                    ws.name,
+                    ws.path.display()
+                ),
+                format!(
+                    "unregistered workspace {} (disk data kept: {})",
+                    ws.name,
+                    ws.path.display()
+                ),
+            )
+        })
+    }
+
     fn workspace_doctor(&self) {
         let tx = self.tx.clone();
         let lang = self.lang;
@@ -1661,6 +1823,61 @@ impl DataSource for LiveSource {
         });
     }
 
+    fn plugin_call(&self, id: &str, op: &str, input: &str) {
+        let mc = Arc::clone(&self.mc);
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        let id = id.to_owned();
+        let op = op.trim().to_owned();
+        let input = input.trim().to_owned();
+        self.handle.spawn_blocking(move || {
+            let title = pick(
+                lang,
+                format!("插件调用 · {id}"),
+                format!("Plugin call · {id}"),
+            );
+            let result = (|| -> Result<String, String> {
+                let pid = PluginId::parse(&id).map_err(|err| err.to_string())?;
+                if op.is_empty() {
+                    return Err(pick(
+                        lang,
+                        "操作名不能为空",
+                        "operation name cannot be empty",
+                    ));
+                }
+                let payload = if input.is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::from_str(&input).map_err(|err| {
+                        pick(
+                            lang,
+                            format!("输入 JSON 非法：{err}"),
+                            format!("invalid input JSON: {err}"),
+                        )
+                    })?
+                };
+                let value = mc
+                    .plugins
+                    .call(&pid, &op, payload)
+                    .map_err(|err| err.to_string())?;
+                serde_json::to_string_pretty(&value).map_err(|err| err.to_string())
+            })();
+            let msg = match result {
+                Ok(body) => Msg::Info {
+                    title,
+                    body,
+                    error: None,
+                },
+                Err(err) => Msg::Info {
+                    title,
+                    body: String::new(),
+                    error: Some(err),
+                },
+            };
+            let _ = tx.send(msg);
+        });
+    }
+
     fn remote_reconnect(&self, name: &str) {
         let tx = self.tx.clone();
         let lang = self.lang;
@@ -1672,6 +1889,81 @@ impl DataSource for LiveSource {
                     lang,
                     format!("重连失败：{err}"),
                     format!("reconnect failed: {err}"),
+                ),
+            };
+            let _ = tx.send(Msg::Toast(msg));
+        });
+    }
+
+    fn remote_status(&self, name: &str) -> Result<String, String> {
+        let file = crate::config::ConfigFile::locate(None);
+        let cfg = file.load().map_err(|err| err.to_string())?;
+        let record = cfg.remotes.get(name).ok_or_else(|| {
+            self.pick(
+                format!("远端 {name} 未配对"),
+                format!("remote {name} is not paired"),
+            )
+        })?;
+        let lines = [
+            self.pick(format!("远端：{name}"), format!("remote: {name}")),
+            self.pick(
+                format!("目标：{}", record.target),
+                format!("target: {}", record.target),
+            ),
+            self.pick(
+                format!("接入：{}", record.via),
+                format!("via: {}", record.via),
+            ),
+            self.pick(
+                format!("只读：{}", if record.read_only { "是" } else { "否" }),
+                format!("read-only: {}", if record.read_only { "yes" } else { "no" }),
+            ),
+            self.pick(
+                format!("指纹：{}", record.fingerprint.as_deref().unwrap_or("—")),
+                format!(
+                    "fingerprint: {}",
+                    record.fingerprint.as_deref().unwrap_or("—")
+                ),
+            ),
+            self.pick(
+                format!("凭证：{}", record.credential.as_deref().unwrap_or("—")),
+                format!(
+                    "credential: {}",
+                    record.credential.as_deref().unwrap_or("—")
+                ),
+            ),
+        ];
+        Ok(lines.join("\n"))
+    }
+
+    fn remote_disconnect(&self, name: &str) {
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        let name = name.to_owned();
+        self.handle.spawn_blocking(move || {
+            let msg = match crate::commands::remote::disconnect_for_tui(&name, lang) {
+                Ok(msg) => msg,
+                Err(err) => pick(
+                    lang,
+                    format!("断开失败：{err}"),
+                    format!("disconnect failed: {err}"),
+                ),
+            };
+            let _ = tx.send(Msg::Refreshed(msg));
+        });
+    }
+
+    fn remote_revoke(&self, client: &str) {
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        let client = client.to_owned();
+        self.handle.spawn_blocking(move || {
+            let msg = match crate::commands::remote::revoke_for_tui(&client, lang) {
+                Ok(msg) => msg,
+                Err(err) => pick(
+                    lang,
+                    format!("撤销失败：{err}"),
+                    format!("revoke failed: {err}"),
                 ),
             };
             let _ = tx.send(Msg::Toast(msg));

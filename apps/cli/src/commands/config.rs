@@ -421,6 +421,43 @@ fn edit(file: &ConfigFile, printer: Printer) -> Result<()> {
     Ok(())
 }
 
+/// TUI 用：挂起界面后打开编辑器编辑配置并校验保存结果
+pub(crate) fn edit_for_tui(lang: crate::locale::Lang) -> Result<String, String> {
+    let file = ConfigFile::locate(None);
+    let editor = editor_command()
+        .ok_or_else(|| crate::i18n::pick(lang, "未设置编辑器", "no editor configured"))?;
+    if !file.exists() {
+        let cfg = file.load().map_err(|err| format!("{err:#}"))?;
+        file.save(&cfg).map_err(|err| format!("{err:#}"))?;
+    }
+    let ok = run_editor(lang, &editor, file.path()).map_err(|err| format!("{err:#}"))?;
+    if !ok {
+        return Err(crate::i18n::pick(
+            lang,
+            format!(
+                "编辑器以非零状态退出，配置未确认保存: {}",
+                file.path().display()
+            ),
+            format!(
+                "the editor exited non-zero; the config is not confirmed saved: {}",
+                file.path().display()
+            ),
+        ));
+    }
+    file.load().map_err(|err| {
+        crate::i18n::pick(
+            lang,
+            format!("编辑后的配置无法解析: {err:#}"),
+            format!("the edited config cannot be parsed: {err:#}"),
+        )
+    })?;
+    Ok(crate::i18n::pick(
+        lang,
+        format!("配置已保存：{}", file.path().display()),
+        format!("config saved: {}", file.path().display()),
+    ))
+}
+
 /// `$VISUAL` 优先于 `$EDITOR`（POSIX 惯例：VISUAL 面向全屏编辑器），
 /// 两者都没有时退回平台默认编辑器
 fn editor_command() -> Option<Vec<String>> {

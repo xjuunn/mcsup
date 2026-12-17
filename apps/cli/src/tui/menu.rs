@@ -111,6 +111,12 @@ static BACKUP_MENU: &[MenuItem] = &[
 
 static MOD_MENU: &[MenuItem] = &[
     item(
+        'a',
+        "添加 Mod",
+        "add mod",
+        Action::Run(ActionId::ServerModAdd),
+    ),
+    item(
         'u',
         "更新 Mod",
         "update",
@@ -161,6 +167,12 @@ static REMOTE_MENU: &[MenuItem] = &[
         "connect",
         Action::Run(ActionId::RemoteConnect),
     ),
+    item(
+        's',
+        "远端状态",
+        "status",
+        Action::Run(ActionId::RemoteStatus),
+    ),
     item('P', "ping 远端", "ping", Action::Run(ActionId::RemotePing)),
     item(
         'r',
@@ -168,9 +180,39 @@ static REMOTE_MENU: &[MenuItem] = &[
         "reconnect",
         Action::Run(ActionId::RemoteReconnect),
     ),
+    item(
+        'd',
+        "断开远端",
+        "disconnect",
+        Action::Run(ActionId::RemoteDisconnect),
+    ),
+    item(
+        'V',
+        "撤销客户端",
+        "revoke client",
+        Action::Run(ActionId::RemoteRevoke),
+    ),
+    item(
+        'f',
+        "刷新列表",
+        "refresh",
+        Action::Run(ActionId::RemoteList),
+    ),
 ];
 
 static PLUGIN_MENU: &[MenuItem] = &[
+    item(
+        'c',
+        "调用插件",
+        "call plugin",
+        Action::Run(ActionId::PluginCall),
+    ),
+    item(
+        'S',
+        "配置向导",
+        "setup plugin",
+        Action::Run(ActionId::PluginSetup),
+    ),
     item(
         'I',
         "安装插件",
@@ -235,6 +277,7 @@ static CONFIG_MENU: &[MenuItem] = &[
     item('V', "查看配置", "show", Action::Run(ActionId::ConfigShow)),
     item('s', "设置配置", "set", Action::Run(ActionId::ConfigSet)),
     item('u', "重置配置", "unset", Action::Run(ActionId::ConfigUnset)),
+    item('e', "编辑配置", "edit", Action::Run(ActionId::ConfigEdit)),
     item(
         'n',
         "初始化工作区",
@@ -246,6 +289,12 @@ static CONFIG_MENU: &[MenuItem] = &[
         "切换工作区",
         "switch workspace",
         Action::Run(ActionId::WorkspaceUse),
+    ),
+    item(
+        'x',
+        "删除工作区",
+        "remove workspace",
+        Action::Run(ActionId::WorkspaceRemove),
     ),
     item(
         'd',

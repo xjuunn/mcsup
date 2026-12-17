@@ -310,6 +310,55 @@ impl App {
             }
             PickerPurpose::ConfigKey { unset } => self.on_pick_config_key(&choice, unset),
             PickerPurpose::WorkspaceUse => self.on_pick_workspace(&choice),
+            PickerPurpose::WorkspaceRemove => {
+                let Some(item) = self.take_choice(&choice) else {
+                    self.set_toast(pick(self.lang, "无效选择", "invalid choice"));
+                    return;
+                };
+                let labels = vec![
+                    RemoveChoice::Unregister.label(self.lang).to_owned(),
+                    RemoveChoice::Purge.label(self.lang).to_owned(),
+                ];
+                self.modal = Some(Modal::Picker {
+                    picker: Picker::new(
+                        pick(
+                            self.lang,
+                            format!("删除工作区 · {}", item.id),
+                            format!("Remove workspace · {}", item.id),
+                        ),
+                        labels,
+                    ),
+                    purpose: PickerPurpose::WorkspaceRemoveMode { name: item.id },
+                });
+            }
+            PickerPurpose::WorkspaceRemoveMode { name } => {
+                let purge = choice == RemoveChoice::Purge.label(self.lang);
+                let message = if purge {
+                    pick(
+                        self.lang,
+                        "将注销工作区并永久删除其磁盘目录，无法恢复；输入工作区名称确认",
+                        "this unregisters the workspace and permanently deletes its directory and cannot be undone; type the workspace name to confirm",
+                    )
+                } else {
+                    pick(
+                        self.lang,
+                        "将注销该工作区，磁盘数据保留；输入工作区名称确认",
+                        "this unregisters the workspace and keeps its disk data; type the workspace name to confirm",
+                    )
+                };
+                self.open_confirm(
+                    Confirm::typed(
+                        pick(
+                            self.lang,
+                            format!("删除工作区 {name}"),
+                            format!("Remove workspace {name}"),
+                        ),
+                        message,
+                        name.clone(),
+                    ),
+                    Pending::WorkspaceRemove { name, purge },
+                );
+            }
             PickerPurpose::FormField { field } => {
                 if let Some(mut suspended) = self.suspended_form.take() {
                     let value = if suspended
@@ -615,6 +664,38 @@ impl App {
                 ),
             ),
             Pending::ModFixApply(server),
+        );
+    }
+
+    /// Mod 添加计划就绪：展示摘要并请求确认
+    pub(super) fn on_mod_add_planned(
+        &mut self,
+        server: String,
+        summary: &str,
+        error: Option<String>,
+    ) {
+        if let Some(err) = error {
+            self.set_toast(pick(
+                self.lang,
+                format!("解析 Mod 失败：{err}"),
+                format!("failed to resolve mod: {err}"),
+            ));
+            return;
+        }
+        self.open_confirm(
+            Confirm::new(
+                pick(
+                    self.lang,
+                    format!("添加 Mod · {server}"),
+                    format!("Add mod · {server}"),
+                ),
+                pick(
+                    self.lang,
+                    format!("{summary}\n\n确认安装？"),
+                    format!("{summary}\n\ninstall this mod?"),
+                ),
+            ),
+            Pending::ModAddApply(server),
         );
     }
 
@@ -941,6 +1022,33 @@ impl App {
                 self.source
                     .remote_enroll(&target, &name, &fingerprint, &code, read_only);
             }
+            Pending::WorkspaceRemove { name, purge } => {
+                match self.source.workspace_remove(&name, purge) {
+                    Ok(msg) => {
+                        self.set_toast(msg);
+                        self.reload_workspace();
+                        self.reload_console();
+                        self.refresh_tab();
+                    }
+                    Err(err) => self.set_toast(err),
+                }
+            }
+            Pending::RemoteDisconnect(name) => {
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在断开 {name}…"),
+                    format!("disconnecting {name}…"),
+                ));
+                self.source.remote_disconnect(&name);
+            }
+            Pending::ModAddApply(server) => {
+                self.set_toast(pick(
+                    self.lang,
+                    format!("正在安装 {server} 的 Mod…"),
+                    format!("installing mods for {server}…"),
+                ));
+                self.source.mod_add_apply(&server);
+            }
         }
     }
 
@@ -966,6 +1074,87 @@ impl App {
             }
             Err(err) => self.set_toast(err),
         }
+    }
+
+    /// 提交添加 Mod 表单
+    pub(super) fn submit_mod_add(&mut self, pairs: &[(String, String)]) {
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+            return;
+        };
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let project = get("project");
+        let version = get("version");
+        if project.is_empty() {
+            self.set_toast(pick(
+                self.lang,
+                "Mod 项目不能为空",
+                "mod project cannot be empty",
+            ));
+            return;
+        }
+        self.set_toast(pick(
+            self.lang,
+            format!("正在解析 Mod {project}…"),
+            format!("resolving mod {project}…"),
+        ));
+        self.source.mod_add_plan(&server, &project, &version);
+    }
+
+    /// 提交插件调用表单
+    pub(super) fn submit_plugin_call(&mut self, id: &str, pairs: &[(String, String)]) {
+        let get = |key: &str| {
+            pairs
+                .iter()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_owned())
+                .unwrap_or_default()
+        };
+        let op = get("op");
+        let input = get("input");
+        if op.is_empty() {
+            self.set_toast(pick(
+                self.lang,
+                "操作名不能为空",
+                "operation name cannot be empty",
+            ));
+            return;
+        }
+        self.set_toast(pick(
+            self.lang,
+            format!("正在调用插件 {id} · {op}…"),
+            format!("calling plugin {id} · {op}…"),
+        ));
+        self.source.plugin_call(id, &op, &input);
+    }
+
+    /// 提交远端客户端撤销表单
+    pub(super) fn submit_remote_revoke(&mut self, pairs: &[(String, String)]) {
+        let client = pairs
+            .iter()
+            .find(|(k, _)| k == "client")
+            .map(|(_, v)| v.trim().to_owned())
+            .unwrap_or_default();
+        if client.is_empty() {
+            self.set_toast(pick(
+                self.lang,
+                "客户端标识不能为空",
+                "client id cannot be empty",
+            ));
+            return;
+        }
+        self.set_toast(pick(
+            self.lang,
+            format!("正在撤销客户端 {client}…"),
+            format!("revoking client {client}…"),
+        ));
+        self.source.remote_revoke(&client);
     }
 
     /// 提交设置表单

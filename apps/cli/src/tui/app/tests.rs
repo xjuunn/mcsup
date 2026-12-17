@@ -2155,3 +2155,346 @@ fn local_console_keeps_loading_on_selection_and_poll() {
     a.tick();
     assert_eq!(*poll_calls.lock().expect("lock"), vec!["local1".to_owned()]);
 }
+
+#[derive(Default)]
+struct FlowEvents {
+    mod_plans: Vec<(String, String, String)>,
+    mod_applies: Vec<String>,
+    workspace_removes: Vec<(String, bool)>,
+    plugin_calls: Vec<(String, String, String)>,
+    remote_disconnects: Vec<String>,
+    remote_revokes: Vec<String>,
+}
+
+struct FlowSource {
+    events: std::sync::Arc<std::sync::Mutex<FlowEvents>>,
+}
+
+impl DataSource for FlowSource {
+    fn lang(&self) -> Lang {
+        Lang::Zh
+    }
+
+    fn workspace(&self) -> WorkspaceView {
+        WorkspaceView::sample()
+    }
+
+    fn console(&self, _server: &str) -> Vec<ConsoleLine> {
+        Vec::new()
+    }
+
+    fn tab_rows(&self, tab: Tab, _server: Option<&str>) -> Vec<RowItem> {
+        let id = match tab {
+            Tab::Plugins => "demo-plugin",
+            Tab::Remotes => "edge",
+            _ => return Vec::new(),
+        };
+        vec![RowItem {
+            title: id.to_owned(),
+            detail: String::new(),
+            id: Some(id.to_owned()),
+        }]
+    }
+
+    fn workspace_choices(&self) -> Result<Vec<ChoiceItem>, String> {
+        Ok(vec![ChoiceItem {
+            id: "main".to_owned(),
+            label: "main（当前）".to_owned(),
+        }])
+    }
+
+    fn workspace_remove(&self, name: &str, purge: bool) -> Result<String, String> {
+        self.events
+            .lock()
+            .expect("lock")
+            .workspace_removes
+            .push((name.to_owned(), purge));
+        Ok(format!("已删除工作区 {name}"))
+    }
+
+    fn mod_add_plan(&self, server: &str, project: &str, version: &str) {
+        self.events.lock().expect("lock").mod_plans.push((
+            server.to_owned(),
+            project.to_owned(),
+            version.to_owned(),
+        ));
+    }
+
+    fn mod_add_apply(&self, server: &str) {
+        self.events
+            .lock()
+            .expect("lock")
+            .mod_applies
+            .push(server.to_owned());
+    }
+
+    fn plugin_call(&self, id: &str, op: &str, input: &str) {
+        self.events.lock().expect("lock").plugin_calls.push((
+            id.to_owned(),
+            op.to_owned(),
+            input.to_owned(),
+        ));
+    }
+
+    fn remote_status(&self, name: &str) -> Result<String, String> {
+        Ok(format!("remote body: {name}"))
+    }
+
+    fn remote_disconnect(&self, name: &str) {
+        self.events
+            .lock()
+            .expect("lock")
+            .remote_disconnects
+            .push(name.to_owned());
+    }
+
+    fn remote_revoke(&self, client: &str) {
+        self.events
+            .lock()
+            .expect("lock")
+            .remote_revokes
+            .push(client.to_owned());
+    }
+}
+
+fn flow_app() -> (
+    App,
+    std::sync::Arc<std::sync::Mutex<FlowEvents>>,
+    std::sync::mpsc::Sender<Msg>,
+) {
+    let events = std::sync::Arc::new(std::sync::Mutex::new(FlowEvents::default()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let app = App::with_channel(
+        Box::new(FlowSource {
+            events: std::sync::Arc::clone(&events),
+        }),
+        rx,
+        Lang::Zh,
+    );
+    (app, events, tx)
+}
+
+#[test]
+fn mod_add_form_plans_then_confirms_and_applies() {
+    let (mut a, events, tx) = flow_app();
+    a.apply(Action::Run(ActionId::ServerModAdd));
+    assert!(matches!(
+        a.modal,
+        Some(Modal::Form {
+            purpose: FormPurpose::ModAdd,
+            ..
+        })
+    ));
+    a.handle_chord(chord(KeyCode::Enter));
+    for c in "fabric-api".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
+    assert!(a.modal.is_none());
+    assert_eq!(
+        events.lock().expect("lock").mod_plans,
+        vec![(
+            "survival".to_owned(),
+            "fabric-api".to_owned(),
+            String::new()
+        )]
+    );
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("正在解析 Mod fabric-api")
+    );
+
+    tx.send(Msg::ModAddPlanned {
+        server: "survival".to_owned(),
+        summary: "安装 Fabric API 1.0".to_owned(),
+        error: None,
+    })
+    .expect("send");
+    a.tick();
+    assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert_eq!(
+        events.lock().expect("lock").mod_applies,
+        vec!["survival".to_owned()]
+    );
+}
+
+#[test]
+fn workspace_remove_requires_mode_and_typed_confirmation() {
+    let (mut a, events, _tx) = flow_app();
+    a.apply(Action::Run(ActionId::WorkspaceRemove));
+    match &a.modal {
+        Some(Modal::Picker { purpose, .. }) => {
+            assert!(matches!(purpose, PickerPurpose::WorkspaceRemove));
+        }
+        _ => panic!("expected workspace picker"),
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Picker { purpose, .. }) => {
+            assert!(matches!(
+                purpose,
+                PickerPurpose::WorkspaceRemoveMode { name } if name == "main"
+            ));
+        }
+        _ => panic!("expected remove mode picker"),
+    }
+    a.handle_chord(chord(KeyCode::Down));
+    a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Confirm { dialog, .. }) => {
+            assert_eq!(dialog.expect.as_deref(), Some("main"));
+        }
+        _ => panic!("expected typed confirm"),
+    }
+    for c in "main".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    assert!(a.modal.is_none());
+    assert_eq!(
+        events.lock().expect("lock").workspace_removes,
+        vec![("main".to_owned(), true)]
+    );
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("已删除工作区 main")
+    );
+}
+
+#[test]
+fn remote_status_disconnect_and_revoke_flow() {
+    let (mut a, events, _tx) = flow_app();
+    a.apply(Action::Tab(5));
+    a.apply(Action::Run(ActionId::RemoteList));
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("已刷新远端列表")
+    );
+
+    a.apply(Action::Run(ActionId::RemoteStatus));
+    match &a.modal {
+        Some(Modal::Info { body, .. }) => assert_eq!(body, "remote body: edge"),
+        _ => panic!("expected remote info modal"),
+    }
+    a.handle_chord(chord(KeyCode::Esc));
+
+    a.apply(Action::Run(ActionId::RemoteDisconnect));
+    assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert_eq!(
+        events.lock().expect("lock").remote_disconnects,
+        vec!["edge".to_owned()]
+    );
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("正在断开 edge")
+    );
+
+    a.apply(Action::Run(ActionId::RemoteRevoke));
+    assert!(matches!(
+        a.modal,
+        Some(Modal::Form {
+            purpose: FormPurpose::RemoteRevoke,
+            ..
+        })
+    ));
+    a.handle_chord(chord(KeyCode::Enter));
+    for c in "client-1".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
+    assert_eq!(
+        events.lock().expect("lock").remote_revokes,
+        vec!["client-1".to_owned()]
+    );
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("正在撤销客户端 client-1")
+    );
+}
+
+#[test]
+fn plugin_call_and_external_setup_config_edit_flows() {
+    let (mut a, events, _tx) = flow_app();
+    a.apply(Action::Tab(6));
+    a.apply(Action::Run(ActionId::PluginCall));
+    match &a.modal {
+        Some(Modal::Form {
+            purpose: FormPurpose::PluginCall { id },
+            ..
+        }) => assert_eq!(id, "demo-plugin"),
+        _ => panic!("expected plugin call form"),
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    for c in "ping".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
+    assert_eq!(
+        events.lock().expect("lock").plugin_calls,
+        vec![("demo-plugin".to_owned(), "ping".to_owned(), "{}".to_owned())]
+    );
+
+    a.apply(Action::Run(ActionId::PluginSetup));
+    assert!(matches!(
+        a.take_external_request(),
+        Some(ExternalAction::PluginSetup(id)) if id == "demo-plugin"
+    ));
+    a.apply(Action::Run(ActionId::ConfigEdit));
+    assert!(matches!(
+        a.take_external_request(),
+        Some(ExternalAction::ConfigEdit)
+    ));
+}
+
+#[test]
+fn new_page_menu_actions_resolve() {
+    use crate::tui::menu::resolve;
+
+    assert!(matches!(
+        resolve(Tab::Mods, chord(KeyCode::Char('a'))),
+        Some(Action::Run(ActionId::ServerModAdd))
+    ));
+    assert!(matches!(
+        resolve(Tab::Remotes, chord(KeyCode::Char('s'))),
+        Some(Action::Run(ActionId::RemoteStatus))
+    ));
+    assert!(matches!(
+        resolve(Tab::Remotes, chord(KeyCode::Char('d'))),
+        Some(Action::Run(ActionId::RemoteDisconnect))
+    ));
+    assert!(matches!(
+        resolve(Tab::Remotes, chord(KeyCode::Char('V'))),
+        Some(Action::Run(ActionId::RemoteRevoke))
+    ));
+    assert!(matches!(
+        resolve(Tab::Plugins, chord(KeyCode::Char('c'))),
+        Some(Action::Run(ActionId::PluginCall))
+    ));
+    assert!(matches!(
+        resolve(Tab::Plugins, chord(KeyCode::Char('S'))),
+        Some(Action::Run(ActionId::PluginSetup))
+    ));
+    assert!(matches!(
+        resolve(Tab::Config, chord(KeyCode::Char('e'))),
+        Some(Action::Run(ActionId::ConfigEdit))
+    ));
+    assert!(matches!(
+        resolve(Tab::Config, chord(KeyCode::Char('x'))),
+        Some(Action::Run(ActionId::WorkspaceRemove))
+    ));
+}

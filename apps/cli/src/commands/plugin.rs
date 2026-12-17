@@ -1822,6 +1822,11 @@ fn update(
 /// 询问配置。启用状态沿用原样（未启用的不会被顺手拉起），只在原本运行中
 /// 时重启一次，让新配置生效。装载了 `choicesFrom` 的字段同样走服务器枚举。
 fn setup(id: &str, printer: Printer) -> Result<()> {
+    setup_with_outcome(id, printer).map(|_| ())
+}
+
+/// 与 [`setup`] 相同，但返回是否真正提交了配置（用户取消时为 `false`）
+fn setup_with_outcome(id: &str, printer: Printer) -> Result<bool> {
     let id = parse_id(id, printer.lang())?;
     let (service, bound) = open_bound()?;
     let record = service.record(&id)?;
@@ -1849,7 +1854,7 @@ fn setup(id: &str, printer: Printer) -> Result<()> {
     let (granted, remaining, report) = match configured {
         Ok(value) => value,
         // 取消向导只是放弃这次配置修改，不视为命令失败
-        Err(err) if crate::prompts::is_cancelled(&err) => return Ok(()),
+        Err(err) if crate::prompts::is_cancelled(&err) => return Ok(false),
         Err(err) => return Err(err),
     };
     // 配置改完后才判定：绑定服务器都停着时收掉残留进程并跳过重启，避免
@@ -1914,7 +1919,27 @@ fn setup(id: &str, printer: Printer) -> Result<()> {
             "missing": report.missing,
             "restarted": restarted,
         }),
-    )
+    )?;
+    Ok(true)
+}
+
+/// TUI 用：挂起界面后运行交互式插件配置向导
+pub(crate) fn setup_for_tui(id: &str, lang: Lang) -> Result<String, String> {
+    let printer = Printer::new(OutputFormat::Human, lang);
+    let applied = setup_with_outcome(id, printer).map_err(|err| format!("{err:#}"))?;
+    Ok(if applied {
+        pick(
+            lang,
+            format!("插件 {id} 配置已更新"),
+            format!("plugin {id} configuration updated"),
+        )
+    } else {
+        pick(
+            lang,
+            format!("已取消插件 {id} 的配置向导"),
+            format!("plugin {id} setup was cancelled"),
+        )
+    })
 }
 
 fn origin_from_source(source: Option<&str>) -> Option<ArtifactOrigin> {

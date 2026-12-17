@@ -1,5 +1,5 @@
 mod backup;
-mod config;
+pub(crate) mod config;
 mod doctor;
 mod install;
 mod java;
