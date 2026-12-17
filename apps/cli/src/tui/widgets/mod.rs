@@ -144,7 +144,7 @@ pub(crate) fn menu_bar(
                 (
                     item.key.label(),
                     item.desc.get(lang).to_owned(),
-                    ClickTarget::Action(item.action),
+                    ClickTarget::MenuAction(item.action),
                 )
             })
             .collect()

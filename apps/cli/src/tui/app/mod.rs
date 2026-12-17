@@ -831,6 +831,15 @@ impl App {
 
     /// 处理一次命中后的点击目标（坐标 → 语义动作由 UI 层 `HitMap` 解析）
     pub(crate) fn handle_click(&mut self, target: ClickTarget) {
+        // Space 菜单打开时，点击菜单项执行动作；点击其他任何位置只关闭菜单，
+        // 不触发被菜单覆盖的底层元素，避免误触。
+        if self.space_menu_open() {
+            self.prefix.clear();
+            if let ClickTarget::MenuAction(action) = target {
+                self.apply(action);
+            }
+            return;
+        }
         // 在输入 / 搜索态点击其他区域时先回到 Normal，避免焦点与输入态错位
         if matches!(self.mode, Mode::Insert | Mode::Search)
             && !matches!(target, ClickTarget::Enter | ClickTarget::Escape)
@@ -839,7 +848,7 @@ impl App {
             self.mode = Mode::Normal;
         }
         match target {
-            ClickTarget::Action(action) => self.apply(action),
+            ClickTarget::Action(action) | ClickTarget::MenuAction(action) => self.apply(action),
             ClickTarget::OpenMenu => {
                 if matches!(self.mode, Mode::Normal | Mode::Select) && self.prefix.is_empty() {
                     self.prefix.push(keys::SPACE);
@@ -4759,6 +4768,22 @@ mod tests {
         a.handle_click(ClickTarget::SelectServer(1));
         assert_eq!(a.view.selected, 1);
         assert_eq!(a.pane, Pane::List);
+    }
+
+    #[test]
+    fn clicking_outside_space_menu_closes_it_without_underlying_action() {
+        let mut a = app();
+        a.handle_click(ClickTarget::OpenMenu);
+        assert!(a.space_menu_open());
+        let tab_before = a.tab;
+        a.handle_click(ClickTarget::Action(Action::Tab(2)));
+        assert!(!a.space_menu_open(), "点击菜单外应关闭菜单");
+        assert_eq!(a.tab, tab_before, "关闭菜单不应触发底层页签切换");
+        // 点击菜单项则执行并关闭
+        a.handle_click(ClickTarget::OpenMenu);
+        a.handle_click(ClickTarget::MenuAction(Action::Run("server.start")));
+        assert!(!a.space_menu_open());
+        assert!(a.toast.is_some());
     }
 
     #[test]

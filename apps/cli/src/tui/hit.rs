@@ -11,8 +11,10 @@ use super::keys::Action;
 /// 一次点击对应的语义目标
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClickTarget {
-    /// 直接执行一个语义动作（页签、菜单项、面板聚焦等）
+    /// 直接执行一个语义动作（页签、面板聚焦等）
     Action(Action),
+    /// 点击当前页 Space 菜单中的一项
+    MenuAction(Action),
     /// 打开当前页的 Space 菜单
     OpenMenu,
     /// 选中服务器列表的一行
