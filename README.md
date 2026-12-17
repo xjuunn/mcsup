@@ -248,6 +248,46 @@ mcsup completions zsh
 
 `doctor` 完全离线地检查数据目录、配置、Java 与下载源，不做网络请求。
 
+## 作为 Rust 库使用
+
+启动器等 Rust 项目可以直接依赖 `mcsup`，复用与 CLI 相同的业务逻辑，而不必拉起子进程。按能力选择 feature，`default = []` 不会带入未选择的功能。
+
+```toml
+[dependencies]
+mcsup = { version = "0.1", default-features = false, features = ["kit"] }
+```
+
+`kit` 提供任务级接口：一次调用完成「建服 + 装核心」「备份」「装 Mod」等多步编排。
+
+```rust
+use mcsup::bootstrap::Mcsup;
+use mcsup::kit::{CreateServer, KitConfig, StartServer};
+use std::path::Path;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let core = Mcsup::open(Path::new("./mcsup-data"))?;
+    let kit = core.kit(KitConfig {
+        accept_eula: true,
+        supervisor_exe: Some("/path/to/mcsup".into()),
+        ..KitConfig::default()
+    });
+
+    kit.servers()
+        .create(CreateServer::new("server01").version("26.4"))
+        .await?;
+    kit.servers().start("server01", StartServer::default())?;
+
+    Ok(())
+}
+```
+
+- 需要更细的控制时，`features = ["bootstrap"]` 暴露各服务与 `McsupBuilder`。
+- 启动服务器需要 supervisor：设置 `supervisor_exe` 指向 `mcsup` 可执行文件，或用 `McsupBuilder::supervisor` 注入宿主自己的进程管理，MCSUP 不接管进程所有权。
+- 库不读配置文件和环境变量，数据目录由调用方传入；实例由调用方持有，没有全局状态。
+
+完整示例见 `crates/mcsup/examples/kit.rs`。
+
 ## 机器接口：JSON
 
 非 Rust 项目通过 `--output json` 调用本地 `mcsup`。stdout 只输出数据，stderr 只输出日志；列表命令输出单行 JSON 数组，单结果命令输出单行 JSON 对象，`--follow` 输出 JSONL（一行一个对象）。
@@ -292,46 +332,6 @@ mcsup server logs server01 --follow --output json
 | `130` | 用户主动取消 |
 
 非交互环境下不等待确认：需要确认的操作加 `--yes`，接受 EULA 用 `--accept-eula`。
-
-## 作为 Rust 库使用
-
-启动器等 Rust 项目可以直接依赖 `mcsup`，复用与 CLI 相同的业务逻辑，而不必拉起子进程。按能力选择 feature，`default = []` 不会带入未选择的功能。
-
-```toml
-[dependencies]
-mcsup = { version = "0.1", default-features = false, features = ["kit"] }
-```
-
-`kit` 提供任务级接口：一次调用完成「建服 + 装核心」「备份」「装 Mod」等多步编排。
-
-```rust
-use mcsup::bootstrap::Mcsup;
-use mcsup::kit::{CreateServer, KitConfig, StartServer};
-use std::path::Path;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let core = Mcsup::open(Path::new("./mcsup-data"))?;
-    let kit = core.kit(KitConfig {
-        accept_eula: true,
-        supervisor_exe: Some("/path/to/mcsup".into()),
-        ..KitConfig::default()
-    });
-
-    kit.servers()
-        .create(CreateServer::new("server01").version("26.4"))
-        .await?;
-    kit.servers().start("server01", StartServer::default())?;
-
-    Ok(())
-}
-```
-
-- 需要更细的控制时，`features = ["bootstrap"]` 暴露各服务与 `McsupBuilder`。
-- 启动服务器需要 supervisor：设置 `supervisor_exe` 指向 `mcsup` 可执行文件，或用 `McsupBuilder::supervisor` 注入宿主自己的进程管理，MCSUP 不接管进程所有权。
-- 库不读配置文件和环境变量，数据目录由调用方传入；实例由调用方持有，没有全局状态。
-
-完整示例见 `crates/mcsup/examples/kit.rs`。
 
 ## 许可
 
