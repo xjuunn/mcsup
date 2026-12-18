@@ -5,6 +5,7 @@ use crate::tui::tab::Tab;
 
 impl App {
     /// 处理一次命中后的点击目标（坐标 → 语义动作由 UI 层 `HitMap` 解析）
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn handle_click(&mut self, target: ClickTarget) {
         // Space 菜单打开时，点击菜单项执行动作；点击其他任何位置只关闭菜单，
         // 不触发被菜单覆盖的底层元素，避免误触。
@@ -50,9 +51,29 @@ impl App {
                         }
                         self.backup_pane = super::BackupPane::Snapshots;
                     }
-                } else if index < self.tab_rows.len() && self.row_selected != index {
-                    self.record_jump();
-                    self.row_selected = index;
+                } else if index < self.tab_rows.len() {
+                    if self.row_selected != index {
+                        self.record_jump();
+                        self.row_selected = index;
+                    }
+                    if self.tab == Tab::Mods && self.mode == Mode::Select {
+                        self.toggle_selection();
+                    }
+                }
+            }
+            ClickTarget::ModView(view) => self.set_mod_view(view),
+            ClickTarget::ResourceChoose(index) => {
+                if let Some(Modal::ServerResources { server, .. }) = self.modal.take() {
+                    if let Some(resource) =
+                        crate::tui::model::ServerResource::ALL.get(index).copied()
+                    {
+                        self.choose_server_resource(server, resource);
+                    } else {
+                        self.modal = Some(Modal::ServerResources {
+                            server,
+                            selected: index,
+                        });
+                    }
                 }
             }
             ClickTarget::PickerChoose(index) => self.picker_choose(index),

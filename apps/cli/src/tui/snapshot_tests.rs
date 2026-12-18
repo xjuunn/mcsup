@@ -111,7 +111,7 @@ fn narrow_tab_bar_scrolls_to_active_tab() {
     use crate::tui::keys::Action;
 
     let mut app = App::new(Box::new(SampleSource::new()));
-    app.apply(Action::Tab(6)); // 插件
+    app.apply(Action::Tab(5)); // 插件
     let lines = render_app(60, 20, &app);
     let tab_line = &lines[1];
     assert!(
@@ -123,12 +123,12 @@ fn narrow_tab_bar_scrolls_to_active_tab() {
         "窄屏有隐藏页签时应显示滚动指示:\n{tab_line}"
     );
 
-    app.apply(Action::Tab(8)); // 帮助
+    app.apply(Action::Tab(7)); // 帮助
     let lines = render_app(60, 20, &app);
     let tab_line = &lines[1];
     assert!(
         tab_line.contains('帮') && tab_line.contains('助'),
-        "窄屏切到第 8 个页签时应滚动显示当前页签:\n{tab_line}"
+        "窄屏切到第 7 个页签时应滚动显示当前页签:\n{tab_line}"
     );
 }
 
@@ -429,7 +429,7 @@ fn bottom_menu_is_page_specific() {
         "备份页菜单面板应显示删除快照:\n{text}"
     );
 
-    app.apply(Action::Tab(3));
+    app.open_mods_for("survival".to_owned());
     app.handle_chord(space);
     let text = screen(&app);
     assert!(
@@ -437,7 +437,7 @@ fn bottom_menu_is_page_specific() {
         "Mod 页菜单面板应显示修复 Mod:\n{text}"
     );
 
-    app.apply(Action::Tab(4));
+    app.apply(Action::Tab(3));
     app.handle_chord(space);
     let text = screen(&app);
     assert!(
@@ -610,4 +610,109 @@ fn backup_multi_select_shows_count_dynamic_menu_and_clickable_checkbox() {
         menu.contains("批量删除快照"),
         "多选时菜单应显示 d 批量删除快照:\n{menu}"
     );
+}
+
+#[test]
+fn mod_page_renders_views_rows_detail_and_click_targets() {
+    use crate::tui::hit::{ClickTarget, HitMap};
+    use crate::tui::model::{ModFit, ModRisk, ModRow, ModView};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.open_mods_for("survival".to_owned());
+    app.mod_rows = vec![
+        ModRow {
+            file: "foo.jar".to_owned(),
+            name: "Foo".to_owned(),
+            mod_id: Some("foo".to_owned()),
+            version: "1.0".to_owned(),
+            loaders: "fabric".to_owned(),
+            mc: "1.21".to_owned(),
+            java: Some(21),
+            risk: ModRisk::Ok,
+            fit: Some(ModFit::Installable),
+            fit_issues: Vec::new(),
+            missing_deps: Vec::new(),
+            dependencies: vec!["bar".to_owned()],
+            project: Some("mod/foo".to_owned()),
+            update: Some("2.0".to_owned()),
+        },
+        ModRow {
+            file: "bar.jar".to_owned(),
+            name: "Bar".to_owned(),
+            mod_id: None,
+            version: "1.0".to_owned(),
+            loaders: "fabric".to_owned(),
+            mc: "1.21".to_owned(),
+            java: Some(21),
+            risk: ModRisk::Review,
+            fit: Some(ModFit::Unclear),
+            fit_issues: vec!["mc mismatch".to_owned()],
+            missing_deps: vec!["dep".to_owned()],
+            dependencies: Vec::new(),
+            project: None,
+            update: None,
+        },
+    ];
+    app.rebuild_mod_rows();
+
+    let text = render_app(140, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("Mod·survival"),
+        "Mod 页应显示固定服务器:\n{text}"
+    );
+    assert!(compact.contains("已安装2"), "视图计数缺失:\n{text}");
+    assert!(compact.contains("问题1"), "问题视图计数缺失:\n{text}");
+    assert!(compact.contains("可更新1"), "更新视图计数缺失:\n{text}");
+    assert!(compact.contains("Foo"), "Mod 行缺失:\n{text}");
+    assert!(compact.contains("fabric"), "加载器列缺失:\n{text}");
+    assert!(compact.contains("Mod详情"), "Mod 详情区缺失:\n{text}");
+    assert!(compact.contains("foo.jar"), "详情文件名缺失:\n{text}");
+    assert!(compact.contains("依赖:bar"), "详情依赖缺失:\n{text}");
+    assert!(compact.contains("项目mod/foo"), "详情项目缺失:\n{text}");
+
+    let backend = TestBackend::new(140, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut hits = HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let (x, y) = hits
+        .first_hit_matching(|t| matches!(t, ClickTarget::ModView(ModView::Issues)))
+        .expect("Mod 视图标签应可点击");
+    app.handle_click(hits.hit(x, y).expect("命中视图标签"));
+    assert_eq!(app.mods_view, ModView::Issues);
+    assert_eq!(app.tab_rows.len(), 1);
+}
+
+#[test]
+fn server_resource_modal_renders_and_is_clickable() {
+    use crate::tui::hit::{ClickTarget, HitMap};
+    use crate::tui::keys::Action;
+    use crate::tui::tab::Tab;
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::OpenServerResources);
+    let text = render_app(120, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("资源·survival"),
+        "资源菜单标题缺失:\n{text}"
+    );
+    assert!(compact.contains("控制台"), "控制台项缺失:\n{text}");
+    assert!(compact.contains("备份"), "备份项缺失:\n{text}");
+    assert!(compact.contains("Mod"), "Mod 项缺失:\n{text}");
+
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut hits = HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let (x, y) = hits
+        .first_hit_matching(|t| matches!(t, ClickTarget::ResourceChoose(2)))
+        .expect("Mod 资源项应可点击");
+    app.handle_click(hits.hit(x, y).expect("命中 Mod 资源项"));
+    assert_eq!(app.tab, Tab::Mods);
+    assert_eq!(app.mods_server.as_deref(), Some("survival"));
 }

@@ -35,6 +35,7 @@ static SERVER_MENU: &[MenuItem] = &[
     item('N', "新建", "new", Action::Run(ActionId::ServerCreate)),
     item('d', "删除", "remove", Action::Run(ActionId::ServerRemove)),
     item('c', "控制台", "console", Action::OpenConsole),
+    item('v', "查看资源", "resources", Action::OpenServerResources),
     item(
         'b',
         "备份",
@@ -77,7 +78,7 @@ static BACKUP_MENU: &[MenuItem] = &[
         Action::Run(ActionId::ServerBackupCopyId),
     ),
     item(
-        'V',
+        'X',
         "校验快照",
         "verify",
         Action::Run(ActionId::ServerBackupVerify),
@@ -103,6 +104,7 @@ static BACKUP_MENU: &[MenuItem] = &[
 ];
 
 static MOD_MENU: &[MenuItem] = &[
+    item('t', "切换视图", "switch view", Action::NextModView),
     item(
         'a',
         "添加 Mod",
@@ -180,7 +182,7 @@ static REMOTE_MENU: &[MenuItem] = &[
         Action::Run(ActionId::RemoteDisconnect),
     ),
     item(
-        'V',
+        'X',
         "撤销客户端",
         "revoke client",
         Action::Run(ActionId::RemoteRevoke),
@@ -245,7 +247,7 @@ static PLUGIN_MENU: &[MenuItem] = &[
         Action::Run(ActionId::PluginStatus),
     ),
     item(
-        'V',
+        'C',
         "校验插件",
         "verify",
         Action::Run(ActionId::PluginVerify),
@@ -267,7 +269,7 @@ static PLUGIN_MENU: &[MenuItem] = &[
 ];
 
 static CONFIG_MENU: &[MenuItem] = &[
-    item('V', "查看配置", "show", Action::Run(ActionId::ConfigShow)),
+    item('L', "查看配置", "show", Action::Run(ActionId::ConfigShow)),
     item('s', "设置配置", "set", Action::Run(ActionId::ConfigSet)),
     item('u', "重置配置", "unset", Action::Run(ActionId::ConfigUnset)),
     item('e', "编辑配置", "edit", Action::Run(ActionId::ConfigEdit)),
@@ -318,13 +320,26 @@ pub(crate) fn items(tab: Tab) -> &'static [MenuItem] {
     }
 }
 
-/// 当前页签菜单项；备份页存在多选时把 `d` 动态标为批量删除
-pub(crate) fn items_for(tab: Tab, backup_has_selection: bool) -> Vec<MenuItem> {
+/// 当前页签菜单项；多选时把批量动作动态标注
+pub(crate) fn items_for(
+    tab: Tab,
+    backup_has_selection: bool,
+    mod_has_selection: bool,
+) -> Vec<MenuItem> {
     let mut list = items(tab).to_vec();
     if tab == Tab::Backups && backup_has_selection {
         for item in &mut list {
             if item.key == k('d') {
                 item.desc = bi("批量删除快照", "batch delete snapshots");
+            }
+        }
+    }
+    if tab == Tab::Mods && mod_has_selection {
+        for item in &mut list {
+            if item.key == k('d') {
+                item.desc = bi("批量停用 Mod", "batch disable mods");
+            } else if item.key == k('r') {
+                item.desc = bi("批量移除 Mod", "batch remove mods");
             }
         }
     }
@@ -408,13 +423,13 @@ mod tests {
 
     #[test]
     fn backup_menu_uses_batch_delete_desc_when_selection_active() {
-        let normal = items_for(Tab::Backups, false);
+        let normal = items_for(Tab::Backups, false, false);
         let delete = normal
             .iter()
             .find(|item| item.key == k('d'))
             .expect("delete item");
         assert_eq!(delete.desc.get(Lang::Zh), "删除快照");
-        let batch = items_for(Tab::Backups, true);
+        let batch = items_for(Tab::Backups, true, false);
         let delete = batch
             .iter()
             .find(|item| item.key == k('d'))

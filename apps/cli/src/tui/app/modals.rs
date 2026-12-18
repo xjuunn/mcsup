@@ -5,6 +5,7 @@ use super::{
     PickerPurpose, PluginVerb, RemoveChoice, SuspendedForm, Tab, label_choices, pick,
 };
 use crate::locale::Lang;
+use crate::tui::keys::Mode;
 use std::fmt::Write as _;
 
 /// 可选字段在选择列表中提供的「不设置」文案
@@ -987,7 +988,7 @@ impl App {
                 };
                 self.set_toast(toast);
                 self.backup_selection.clear();
-                self.mode = crate::tui::keys::Mode::Normal;
+                self.mode = Mode::Normal;
                 self.source.backup_delete_many(&server, &snapshots);
             }
             Pending::Restore {
@@ -1033,9 +1034,38 @@ impl App {
                 ));
                 self.source.mod_fix_apply(&server);
             }
-            Pending::ModRemove { server, file } => {
-                let result = self.source.mod_remove(&server, &file);
-                self.finish_mods(result);
+            Pending::ModRemove { server, files } => {
+                let count = files.len();
+                let mut messages = Vec::new();
+                let mut errors = Vec::new();
+                for file in files {
+                    match self.source.mod_remove(&server, &file) {
+                        Ok(message) => messages.push(message),
+                        Err(err) => errors.push(err),
+                    }
+                }
+                if errors.is_empty() {
+                    let message = if count == 1 {
+                        messages.into_iter().next().unwrap_or_default()
+                    } else {
+                        pick(
+                            self.lang,
+                            format!("已移除 {count} 个 Mod"),
+                            format!("removed {count} mod(s)"),
+                        )
+                    };
+                    self.finish_mods(Ok(message));
+                } else {
+                    let mut detail = errors.join("; ");
+                    if !messages.is_empty() {
+                        detail = pick(
+                            self.lang,
+                            format!("{} 个已移除，其余失败：{detail}", messages.len()),
+                            format!("{} removed; failed: {detail}", messages.len()),
+                        );
+                    }
+                    self.finish_mods(Err(detail));
+                }
             }
             Pending::ModUpdateApply(server) => {
                 self.set_toast(pick(
@@ -1139,17 +1169,22 @@ impl App {
         match result {
             Ok(msg) => {
                 self.set_toast(msg);
-                self.refresh_tab();
-                let server = self.view.current().map(|s| s.name.clone());
-                self.source.request_mods(server.as_deref());
+                self.mod_selection.clear();
+                if self.mode == Mode::Select {
+                    self.mode = Mode::Normal;
+                }
             }
             Err(err) => self.set_toast(err),
+        }
+        self.refresh_tab();
+        if self.tab == Tab::Mods {
+            self.request_mods();
         }
     }
 
     /// 提交添加 Mod 表单
     pub(super) fn submit_mod_add(&mut self, pairs: &[(String, String)]) {
-        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+        let Some(server) = self.action_server_name() else {
             self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };

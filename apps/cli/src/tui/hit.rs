@@ -27,6 +27,10 @@ pub(crate) enum ClickTarget {
     FormRow(usize),
     /// 备份页切换某份快照的多选状态
     BackupToggle(usize),
+    /// Mod 页切换某个内部视图
+    ModView(super::model::ModView),
+    /// 服务器资源菜单选择第 `index` 项
+    ResourceChoose(usize),
     /// 等价于按 Enter（弹窗确认 / 表单下一步）
     Enter,
     /// 等价于按 Esc（取消 / 关闭）

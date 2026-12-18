@@ -17,12 +17,13 @@ use mcsup::domain::backup::{
     BackupKind, Page, RestoreTarget, RetentionInput, SnapshotStatus, SnapshotSummary,
 };
 use mcsup::domain::java::{JavaMajor, JavaPackageType};
+use mcsup::domain::mod_::{FitVerdict, Risk};
 use mcsup::domain::plugin::PluginId;
 use mcsup::domain::plugin::capability::Capability;
 use mcsup::domain::plugin::source::PluginSource;
 use mcsup::domain::plugin::state::PluginState;
 use mcsup::domain::server::artifact::{Checksum, ChecksumAlgorithm};
-use mcsup::domain::server::content::ContentKind;
+use mcsup::domain::server::content::{ContentKind, UpdateDecision};
 use mcsup::domain::server::settings::SettingKey;
 use mcsup::domain::server::status::ServerStatus;
 use mcsup::domain::server::version::{ServerVariant, ServerVersion, VersionId};
@@ -41,7 +42,9 @@ use tokio::runtime::Handle;
 
 use super::data::{DataSource, StartResult};
 use super::form::Field;
-use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, ServerView, WorkspaceView};
+use super::model::{
+    ChoiceItem, ConsoleLine, LogLevel, ModFit, ModRisk, ModRow, RowItem, ServerView, WorkspaceView,
+};
 use super::msg::{Msg, PluginVerb, StatusUpdate};
 use super::notice::{Level, Notice};
 use super::tab::Tab;
@@ -402,9 +405,10 @@ impl DataSource for LiveSource {
         }
     }
 
-    fn request_mods(&self, server: Option<&str>) {
+    #[allow(clippy::too_many_lines)]
+    fn request_mods(&self, server: Option<&str>) -> bool {
         let Some(server) = server.map(str::to_owned) else {
-            return;
+            return false;
         };
         let mc = Arc::clone(&self.mc);
         let tx = self.tx.clone();
@@ -416,46 +420,118 @@ impl DataSource for LiveSource {
                 source: None,
                 updates: false,
             };
-            let rows = match mc.mods.list(&server, opts).await {
-                Ok(list) => list
-                    .mods
-                    .into_iter()
-                    .map(|e| RowItem {
-                        title: e.file.clone(),
-                        detail: pick(
-                            lang,
-                            format!(
-                                "风险 {:?}{}",
-                                e.report.risk,
-                                if e.report.missing_deps.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" · 缺依赖 {}", e.report.missing_deps.join("、"))
+            let (rows, error) = match mc.mods.list(&server, opts).await {
+                Ok(list) => (
+                    list.mods
+                        .into_iter()
+                        .map(|entry| {
+                            let report = &entry.report;
+                            let capability = &report.capability;
+                            let name = capability
+                                .name
+                                .clone()
+                                .filter(|name| !name.trim().is_empty())
+                                .unwrap_or_else(|| entry.file.clone());
+                            let loaders = if capability.loaders.is_empty() {
+                                "—".to_owned()
+                            } else {
+                                capability
+                                    .loaders
+                                    .iter()
+                                    .map(|loader| loader.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("/")
+                            };
+                            let mc = if capability.mc_versions.raw.trim().is_empty() {
+                                "*".to_owned()
+                            } else {
+                                capability.mc_versions.raw.clone()
+                            };
+                            let risk = match report.risk {
+                                Risk::Ok => ModRisk::Ok,
+                                Risk::Review => ModRisk::Review,
+                                Risk::Blocking => ModRisk::Blocking,
+                            };
+                            let fit = report.fit.as_ref().map(|fit| match fit.verdict {
+                                FitVerdict::Installable => ModFit::Installable,
+                                FitVerdict::Unclear => ModFit::Unclear,
+                                FitVerdict::Rejected => ModFit::Rejected,
+                            });
+                            let fit_issues = report
+                                .fit
+                                .as_ref()
+                                .map(|fit| fit.issues.iter().map(|i| i.detail.clone()).collect())
+                                .unwrap_or_default();
+                            let dependencies = capability
+                                .depends
+                                .iter()
+                                .filter(|dep| dep.id != "minecraft" && dep.id != "java")
+                                .map(|dep| {
+                                    let range = dep.version_range.trim();
+                                    let mut text = dep.id.clone();
+                                    if !range.is_empty() {
+                                        text.push(' ');
+                                        text.push_str(range);
+                                    }
+                                    if !dep.mandatory {
+                                        text.push_str(" (?)");
+                                    }
+                                    text
+                                })
+                                .collect();
+                            let project = entry.identity.as_ref().and_then(|identity| {
+                                identity
+                                    .title
+                                    .clone()
+                                    .or_else(|| identity.slug.clone())
+                                    .or_else(|| Some(identity.project_id.clone()))
+                            });
+                            let update = match &entry.update {
+                                Some(UpdateDecision::Available { version_number, .. }) => {
+                                    Some(version_number.clone())
                                 }
-                            ),
-                            format!(
-                                "risk {:?}{}",
-                                e.report.risk,
-                                if e.report.missing_deps.is_empty() {
-                                    String::new()
-                                } else {
-                                    format!(" · missing deps {}", e.report.missing_deps.join(", "))
-                                }
-                            ),
-                        ),
-                        id: Some(e.file),
-                    })
-                    .collect(),
-                Err(err) => vec![RowItem::new(
-                    pick(lang, "读取 Mod 失败", "failed to read mods"),
-                    err.to_string(),
-                )],
+                                _ => None,
+                            };
+                            ModRow {
+                                file: entry.file,
+                                name,
+                                mod_id: capability.id.clone(),
+                                version: capability
+                                    .version
+                                    .clone()
+                                    .filter(|v| !v.trim().is_empty())
+                                    .unwrap_or_else(|| "—".to_owned()),
+                                loaders,
+                                mc,
+                                java: capability.java_required.or(capability.java_compiled),
+                                risk,
+                                fit,
+                                fit_issues,
+                                missing_deps: report.missing_deps.clone(),
+                                dependencies,
+                                project,
+                                update,
+                            }
+                        })
+                        .collect(),
+                    None,
+                ),
+                Err(err) => (
+                    Vec::new(),
+                    Some(pick(
+                        lang,
+                        format!("读取 Mod 失败：{err}"),
+                        format!("failed to read mods: {err}"),
+                    )),
+                ),
             };
-            let _ = tx.send(Msg::Rows {
-                tab: Tab::Mods,
+            let _ = tx.send(Msg::Mods {
+                server,
                 rows,
+                error,
             });
         });
+        true
     }
 
     fn field_choices(&self, field_key: &str) -> Result<Vec<String>, String> {

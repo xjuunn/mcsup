@@ -394,10 +394,17 @@ impl App {
                 self.set_toast(pick(self.lang, "已刷新备份", "backups refreshed"));
             }
             ActionId::ServerModList => {
-                self.refresh_tab();
-                let server = self.view.current().map(|s| s.name.clone());
-                self.source.request_mods(server.as_deref());
-                self.set_toast(pick(self.lang, "已刷新 Mod 列表", "mod list refreshed"));
+                let Some(server) = self.action_server_name() else {
+                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+                    return true;
+                };
+                if self.tab == Tab::Mods {
+                    self.refresh_tab();
+                    self.request_mods();
+                    self.set_toast(pick(self.lang, "已刷新 Mod 列表", "mod list refreshed"));
+                } else {
+                    self.open_mods_for(server);
+                }
             }
             ActionId::ServerModAdd => self.open_mod_add_form(),
             ActionId::WorkspaceRemove => self.open_workspace_remove_picker(),
@@ -464,35 +471,68 @@ impl App {
     }
 
     /// Mod 页动作：停用 / 移除 / 更新 / 过时
+    #[allow(clippy::too_many_lines)]
     pub(super) fn mod_action(&mut self, id: ActionId) {
-        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+        let Some(server) = self.action_server_name() else {
             self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
         match id {
             ActionId::ServerModDisable => {
-                let Some(file) = self.selected_id(Tab::Mods) else {
+                let files = self.selected_mod_files();
+                if files.is_empty() {
                     self.set_toast(pick(
                         self.lang,
                         "请先在「Mod」页选择文件",
                         "select a file on the Mods tab first",
                     ));
                     return;
-                };
-                let result = self.source.mod_disable(&server, &file);
-                self.finish_mods(result);
+                }
+                let count = files.len();
+                let mut messages = Vec::new();
+                let mut errors = Vec::new();
+                for file in files {
+                    match self.source.mod_disable(&server, &file) {
+                        Ok(message) => messages.push(message),
+                        Err(err) => errors.push(err),
+                    }
+                }
+                if errors.is_empty() {
+                    let message = if count == 1 {
+                        messages.into_iter().next().unwrap_or_default()
+                    } else {
+                        pick(
+                            self.lang,
+                            format!("已停用 {count} 个 Mod"),
+                            format!("disabled {count} mod(s)"),
+                        )
+                    };
+                    self.finish_mods(Ok(message));
+                } else {
+                    let mut detail = errors.join("; ");
+                    if !messages.is_empty() {
+                        detail = pick(
+                            self.lang,
+                            format!("{} 个已停用，其余失败：{detail}", messages.len()),
+                            format!("{} disabled; failed: {detail}", messages.len()),
+                        );
+                    }
+                    self.finish_mods(Err(detail));
+                }
             }
             ActionId::ServerModRemove => {
-                let Some(file) = self.selected_id(Tab::Mods) else {
+                let files = self.selected_mod_files();
+                if files.is_empty() {
                     self.set_toast(pick(
                         self.lang,
                         "请先在「Mod」页选择文件",
                         "select a file on the Mods tab first",
                     ));
                     return;
-                };
-                self.open_confirm(
-                    Confirm::new(
+                }
+                let (title, body) = if files.len() == 1 {
+                    let file = &files[0];
+                    (
                         pick(
                             self.lang,
                             format!("移除 Mod {file}"),
@@ -503,8 +543,25 @@ impl App {
                             format!("移入回收站，可恢复；确认移除 {file}？"),
                             format!("moved to trash and recoverable; remove {file}?"),
                         ),
-                    ),
-                    Pending::ModRemove { server, file },
+                    )
+                } else {
+                    let count = files.len();
+                    (
+                        pick(
+                            self.lang,
+                            format!("批量移除 {count} 个 Mod"),
+                            format!("Remove {count} mods"),
+                        ),
+                        pick(
+                            self.lang,
+                            format!("移入回收站，可恢复；确认移除这 {count} 个 Mod？"),
+                            format!("moved to trash and recoverable; remove these {count} mods?"),
+                        ),
+                    )
+                };
+                self.open_confirm(
+                    Confirm::new(title, body),
+                    Pending::ModRemove { server, files },
                 );
             }
             ActionId::ServerModUpdate => {
@@ -997,7 +1054,7 @@ impl App {
     /// 打开添加 Mod 表单
     pub(super) fn open_mod_add_form(&mut self) {
         use crate::tui::form::Field;
-        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+        let Some(server) = self.action_server_name() else {
             self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };
@@ -1182,7 +1239,7 @@ impl App {
 
     /// 打开 Mod 修复来源选择
     pub(super) fn open_mod_fix(&mut self) {
-        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+        let Some(server) = self.action_server_name() else {
             self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
             return;
         };

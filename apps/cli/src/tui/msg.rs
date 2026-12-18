@@ -4,9 +4,8 @@
 //! 跑，完成后通过 [`std::sync::mpsc`] 发一条 [`Msg`]，主循环每次 `tick` 排空。
 
 use super::data::StartResult;
-use super::model::{ChoiceItem, ConsoleLine, RowItem};
+use super::model::{ChoiceItem, ConsoleLine, ModRow};
 use super::notice::{Level, Notice};
-use super::tab::Tab;
 use super::theme::StatusKind;
 use mcsup::domain::backup::{RetentionInput, SnapshotSummary};
 use mcsup::service::PruneOutcome;
@@ -52,12 +51,14 @@ pub(crate) enum Msg {
         /// 结束详情（如失败原因）
         detail: String,
     },
-    /// 某页签的行数据刷新完成
-    Rows {
-        /// 目标页签
-        tab: Tab,
-        /// 行数据
-        rows: Vec<RowItem>,
+    /// 某台服务器的 Mod 列表加载完成（`error` 非空表示读取失败）
+    Mods {
+        /// 服务器名
+        server: String,
+        /// Mod 行
+        rows: Vec<ModRow>,
+        /// 失败原因
+        error: Option<String>,
     },
     /// 某台服务器的备份快照加载完成（`error` 非空表示读取失败）
     Backups {

@@ -2,9 +2,29 @@
 
 use super::*;
 use crate::tui::data::SampleSource;
+use crate::tui::model::{ModFit, ModRisk, ModRow};
 
 fn app() -> App {
     App::new(Box::new(SampleSource::new()))
+}
+
+fn mod_row(file: &str, name: &str) -> ModRow {
+    ModRow {
+        file: file.to_owned(),
+        name: name.to_owned(),
+        mod_id: None,
+        version: "1.0".to_owned(),
+        loaders: "fabric".to_owned(),
+        mc: "1.21".to_owned(),
+        java: Some(21),
+        risk: ModRisk::Ok,
+        fit: Some(ModFit::Installable),
+        fit_issues: Vec::new(),
+        missing_deps: Vec::new(),
+        dependencies: Vec::new(),
+        project: None,
+        update: None,
+    }
 }
 
 type PropsLog = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
@@ -122,7 +142,7 @@ fn page_menu_requires_space_prefix() {
 #[test]
 fn select_mode_multi_select() {
     let mut a = app();
-    a.handle_chord(chord(KeyCode::Char('v')));
+    a.handle_chord(chord(KeyCode::Char('V')));
     assert_eq!(a.mode, Mode::Select);
     a.handle_chord(chord(KeyCode::Char('j')));
     // 初始选中 0，下移到 1 并扩展
@@ -596,7 +616,7 @@ fn backup_delete_requires_server_name_then_y_confirmation() {
 #[test]
 fn java_uninstall_opens_confirm() {
     let mut a = app();
-    a.apply(Action::Tab(4)); // Java 页
+    a.apply(Action::Tab(3)); // Java 页
     assert_eq!(a.tab, Tab::Java);
     a.apply(Action::Run(ActionId::JavaUninstall));
     assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
@@ -614,7 +634,7 @@ fn plugin_action_requires_plugin_tab() {
 #[test]
 fn plugin_action_without_source_toasts() {
     let mut a = app();
-    a.apply(Action::Tab(6)); // 插件页
+    a.apply(Action::Tab(5)); // 插件页
     assert_eq!(a.tab, Tab::Plugins);
     a.apply(Action::Run(ActionId::PluginEnable));
     assert!(a.modal.is_none());
@@ -1018,7 +1038,7 @@ fn plugin_rollback_requires_plugin_tab_then_confirms() {
     let mut a = app();
     a.apply(Action::Run(ActionId::PluginRollback));
     assert!(a.toast.as_deref().unwrap_or_default().contains("插件"));
-    a.apply(Action::Tab(6));
+    a.apply(Action::Tab(5));
     assert_eq!(a.tab, Tab::Plugins);
     a.apply(Action::Run(ActionId::PluginRollback));
     assert!(matches!(a.modal, Some(Modal::Confirm { .. })));
@@ -1083,14 +1103,11 @@ fn mod_disable_and_remove_use_selected_row() {
             .unwrap_or_default()
             .contains("请先在「Mod」页选择文件")
     );
-    a.apply(Action::Tab(3));
-    tx.send(Msg::Rows {
-        tab: Tab::Mods,
-        rows: vec![RowItem {
-            title: "foo.jar".to_owned(),
-            detail: String::new(),
-            id: Some("foo.jar".to_owned()),
-        }],
+    a.open_mods_for("survival".to_owned());
+    tx.send(Msg::Mods {
+        server: "survival".to_owned(),
+        rows: vec![mod_row("foo.jar", "foo")],
+        error: None,
     })
     .expect("send");
     a.tick();
@@ -1101,13 +1118,10 @@ fn mod_disable_and_remove_use_selected_row() {
             .unwrap_or_default()
             .contains("已停用 foo.jar")
     );
-    tx.send(Msg::Rows {
-        tab: Tab::Mods,
-        rows: vec![RowItem {
-            title: "foo.jar".to_owned(),
-            detail: String::new(),
-            id: Some("foo.jar".to_owned()),
-        }],
+    tx.send(Msg::Mods {
+        server: "survival".to_owned(),
+        rows: vec![mod_row("foo.jar", "foo")],
+        error: None,
     })
     .expect("send");
     a.tick();
@@ -1154,7 +1168,7 @@ fn mod_update_plans_then_confirms_and_applies() {
 #[test]
 fn plugin_grant_revoke_and_remove_flow() {
     let mut a = app();
-    a.apply(Action::Tab(6));
+    a.apply(Action::Tab(5));
     a.apply(Action::Run(ActionId::PluginGrant));
     match &a.modal {
         Some(Modal::Picker { purpose, .. }) => {
@@ -1292,7 +1306,7 @@ fn workspace_picker_switches_current() {
 #[test]
 fn plugin_verify_and_remote_ping_actions() {
     let mut a = app();
-    a.apply(Action::Tab(6));
+    a.apply(Action::Tab(5));
     a.apply(Action::Run(ActionId::PluginVerify));
     assert!(
         a.toast
@@ -1300,7 +1314,7 @@ fn plugin_verify_and_remote_ping_actions() {
             .unwrap_or_default()
             .contains("正在校验插件")
     );
-    a.apply(Action::Tab(5));
+    a.apply(Action::Tab(4));
     a.apply(Action::Run(ActionId::RemotePing));
     assert!(a.toast.as_deref().unwrap_or_default().contains("正在 ping"));
 }
@@ -1422,7 +1436,7 @@ fn workspace_init_and_doctor_actions() {
 fn plugin_logs_and_remote_reconnect_actions() {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
-    a.apply(Action::Tab(6));
+    a.apply(Action::Tab(5));
     a.apply(Action::Run(ActionId::PluginLogs));
     assert!(
         a.toast
@@ -1439,7 +1453,7 @@ fn plugin_logs_and_remote_reconnect_actions() {
     a.tick();
     assert!(matches!(a.modal, Some(Modal::Info { .. })));
     a.handle_chord(chord(KeyCode::Esc));
-    a.apply(Action::Tab(5));
+    a.apply(Action::Tab(4));
     a.apply(Action::Run(ActionId::RemoteReconnect));
     assert!(a.toast.as_deref().unwrap_or_default().contains("正在重连"));
 }
@@ -1810,7 +1824,7 @@ fn click_which_key_chord_and_notice_dismiss() {
         code: KeyCode::Char('l'),
         mods: KeyModifiers::NONE,
     }));
-    assert!(a.toast.is_some(), "点击 which-key 项应触发对应按键动作");
+    assert_eq!(a.tab, Tab::Mods, "点击 which-key 项应触发对应按键动作");
 
     a.notice.upsert(Notice::progress("dismiss", "x", "step"));
     assert!(a.notice.active().is_some());
@@ -2502,7 +2516,7 @@ fn workspace_remove_requires_mode_and_typed_confirmation() {
 #[test]
 fn remote_status_disconnect_and_revoke_flow() {
     let (mut a, events, _tx) = flow_app();
-    a.apply(Action::Tab(5));
+    a.apply(Action::Tab(4));
     a.apply(Action::Run(ActionId::RemoteList));
     assert!(
         a.toast
@@ -2561,7 +2575,7 @@ fn remote_status_disconnect_and_revoke_flow() {
 #[test]
 fn plugin_call_and_external_setup_config_edit_flows() {
     let (mut a, events, _tx) = flow_app();
-    a.apply(Action::Tab(6));
+    a.apply(Action::Tab(5));
     a.apply(Action::Run(ActionId::PluginCall));
     match &a.modal {
         Some(Modal::Form {
@@ -2610,7 +2624,7 @@ fn new_page_menu_actions_resolve() {
         Some(Action::Run(ActionId::RemoteDisconnect))
     ));
     assert!(matches!(
-        resolve(Tab::Remotes, chord(KeyCode::Char('V'))),
+        resolve(Tab::Remotes, chord(KeyCode::Char('X'))),
         Some(Action::Run(ActionId::RemoteRevoke))
     ));
     assert!(matches!(
@@ -2671,7 +2685,7 @@ fn search_filters_cycles_visible_servers_and_selects_visible_only() {
 #[test]
 fn help_tab_rejects_search() {
     let mut a = app();
-    a.apply(Action::Tab(8));
+    a.apply(Action::Tab(7));
     a.apply(Action::EnterSearch);
     assert_eq!(a.mode, Mode::Normal);
     assert!(
@@ -3095,4 +3109,143 @@ fn backup_label_create_and_verify_wire_to_source() {
         calls.contains(&"verify:survival:20260102t093000-a1b2c3".to_owned()),
         "{calls:?}"
     );
+}
+
+#[test]
+fn server_resources_menu_routes_console_backups_and_mods() {
+    use crate::tui::model::ServerResource;
+
+    let mut a = app();
+    a.handle_chord(chord(KeyCode::Char('v')));
+    match &a.modal {
+        Some(Modal::ServerResources { server, selected }) => {
+            assert_eq!(server, "survival");
+            assert_eq!(*selected, 0);
+        }
+        _ => panic!("expected server resources modal"),
+    }
+    a.handle_chord(chord(KeyCode::Char('j')));
+    match &a.modal {
+        Some(Modal::ServerResources { selected, .. }) => assert_eq!(*selected, 1),
+        _ => panic!("expected server resources modal"),
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    assert_eq!(a.tab, Tab::Backups);
+    assert_eq!(a.backup_server.as_deref(), Some("survival"));
+
+    a.apply(Action::Tab(1));
+    a.handle_chord(chord(KeyCode::Char('v')));
+    a.handle_chord(chord(KeyCode::Char('m')));
+    assert_eq!(a.tab, Tab::Mods);
+    assert_eq!(a.mods_server.as_deref(), Some("survival"));
+    a.handle_chord(chord(KeyCode::Esc));
+    assert_eq!(a.tab, Tab::Servers);
+
+    a.handle_chord(chord(KeyCode::Char('v')));
+    a.handle_click(ClickTarget::ResourceChoose(
+        ServerResource::ALL
+            .iter()
+            .position(|r| *r == ServerResource::Console)
+            .unwrap(),
+    ));
+    assert!(a.modal.is_none());
+    assert_eq!(a.pane, Pane::Console);
+    assert_eq!(a.mode, Mode::Insert);
+}
+
+#[test]
+fn server_resources_rejects_multi_server_selection() {
+    let mut a = app();
+    a.handle_chord(chord(KeyCode::Char('V')));
+    a.handle_chord(chord(KeyCode::Char('j')));
+    assert_eq!(a.selection.len(), 2);
+    a.apply(Action::OpenServerResources);
+    assert!(a.modal.is_none());
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("单选一台服务器")
+    );
+}
+
+#[test]
+fn mod_page_views_filter_rows_and_click_switches_view() {
+    use crate::tui::model::ModView;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
+    a.open_mods_for("survival".to_owned());
+    let mut foo = mod_row("foo.jar", "Foo");
+    foo.update = Some("2.0".to_owned());
+    let mut bar = mod_row("bar.jar", "Bar");
+    bar.risk = ModRisk::Review;
+    bar.missing_deps = vec!["dep".to_owned()];
+    let mut baz = mod_row("baz.jar", "Baz");
+    baz.fit = Some(ModFit::Rejected);
+    tx.send(Msg::Mods {
+        server: "survival".to_owned(),
+        rows: vec![foo, bar, baz],
+        error: None,
+    })
+    .expect("send");
+    a.tick();
+    assert_eq!(a.tab_rows.len(), 3);
+
+    a.apply(Action::NextModView);
+    assert_eq!(a.mods_view, ModView::Issues);
+    assert_eq!(a.tab_rows.len(), 2);
+    a.apply(Action::NextModView);
+    assert_eq!(a.mods_view, ModView::Updates);
+    assert_eq!(a.tab_rows.len(), 1);
+    a.handle_click(ClickTarget::ModView(ModView::All));
+    assert_eq!(a.mods_view, ModView::All);
+    assert_eq!(a.tab_rows.len(), 3);
+}
+
+#[test]
+fn mod_page_batch_action_uses_fixed_server_and_selected_files() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
+    a.open_mods_for("survival".to_owned());
+    tx.send(Msg::Mods {
+        server: "survival".to_owned(),
+        rows: vec![mod_row("foo.jar", "Foo"), mod_row("bar.jar", "Bar")],
+        error: None,
+    })
+    .expect("send");
+    a.tick();
+    a.handle_chord(chord(KeyCode::Char('V')));
+    a.handle_chord(chord(KeyCode::Char('j')));
+    assert_eq!(a.mod_selection_count(), 2);
+    assert_eq!(
+        a.selected_mod_files()
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        vec!["foo.jar", "bar.jar"]
+    );
+
+    // 切到另一台服务器也不影响 Mod 页固定上下文
+    a.view.selected = a.view.servers.len().saturating_sub(1);
+    a.apply(Action::Run(ActionId::ServerModRemove));
+    match &a.modal {
+        Some(Modal::Confirm { pending, .. }) => match pending {
+            Pending::ModRemove { server, files } => {
+                assert_eq!(server, "survival");
+                assert_eq!(files, &vec!["foo.jar".to_owned(), "bar.jar".to_owned()]);
+            }
+            _ => panic!("expected mod remove pending"),
+        },
+        _ => panic!("expected remove confirm"),
+    }
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("已移除 2 个 Mod")
+    );
+    assert_eq!(a.mod_selection_count(), 0);
+    assert_eq!(a.mode, Mode::Normal);
 }

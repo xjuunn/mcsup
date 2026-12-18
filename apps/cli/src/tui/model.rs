@@ -5,6 +5,7 @@
 //! `describe` / `statuses_for` 产出同样的结构，渲染层与交互层不动。
 
 use super::theme::StatusKind;
+use crate::locale::Lang;
 
 /// 一台服务器在列表中的一行
 #[derive(Debug, Clone)]
@@ -192,6 +193,205 @@ pub(crate) fn sample_console(server: &str) -> Vec<ConsoleLine> {
         .collect()
 }
 
+/// 服务器资源菜单项：服务器固定上下文下的二级入口
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ServerResource {
+    /// 控制台
+    Console,
+    /// 备份
+    Backups,
+    /// Mod
+    Mods,
+}
+
+impl ServerResource {
+    /// 展示顺序
+    pub(crate) const ALL: [ServerResource; 3] = [Self::Console, Self::Backups, Self::Mods];
+
+    /// 名称
+    pub(crate) const fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Console => crate::i18n::text(lang, "控制台", "console"),
+            Self::Backups => crate::i18n::text(lang, "备份", "backups"),
+            Self::Mods => "Mod",
+        }
+    }
+
+    /// 说明
+    pub(crate) const fn desc(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Console => {
+                crate::i18n::text(lang, "查看日志并输入命令", "view logs and send commands")
+            }
+            Self::Backups => {
+                crate::i18n::text(lang, "快照、校验与恢复", "snapshots, verify and restore")
+            }
+            Self::Mods => crate::i18n::text(
+                lang,
+                "已安装 Mod 与问题检查",
+                "installed mods and issue checks",
+            ),
+        }
+    }
+}
+
+/// Mod 页内部视图
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModView {
+    /// 已安装的全部 Mod
+    All,
+    /// 有风险、缺依赖或与服务器不匹配的 Mod
+    Issues,
+    /// 有可用更新（已检查）的 Mod
+    Updates,
+}
+
+impl ModView {
+    /// 视图顺序（切换循环 / 点击标签使用）
+    pub(crate) const ALL: [ModView; 3] = [Self::All, Self::Issues, Self::Updates];
+
+    /// 标签
+    pub(crate) const fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::All => crate::i18n::text(lang, "已安装", "installed"),
+            Self::Issues => crate::i18n::text(lang, "问题", "issues"),
+            Self::Updates => crate::i18n::text(lang, "可更新", "updates"),
+        }
+    }
+
+    /// 下一个视图
+    pub(crate) fn next(self) -> Self {
+        let idx = Self::ALL.iter().position(|v| *v == self).unwrap_or(0);
+        Self::ALL[(idx + 1) % Self::ALL.len()]
+    }
+
+    /// 上一个视图
+    pub(crate) fn prev(self) -> Self {
+        let idx = Self::ALL.iter().position(|v| *v == self).unwrap_or(0);
+        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+/// Mod 风险等级（与领域 `Risk` 同构，供界面着色与筛选）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModRisk {
+    /// 正常
+    Ok,
+    /// 需人工确认
+    Review,
+    /// 不可用于服务端
+    Blocking,
+}
+
+impl ModRisk {
+    /// 文案
+    pub(crate) const fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Ok => crate::i18n::text(lang, "正常", "ok"),
+            Self::Review => crate::i18n::text(lang, "待确认", "review"),
+            Self::Blocking => crate::i18n::text(lang, "不可用", "blocking"),
+        }
+    }
+}
+
+/// 与目标服务端的适配结论（与领域 `FitVerdict` 同构）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModFit {
+    /// 可用
+    Installable,
+    /// 判不出
+    Unclear,
+    /// 不匹配
+    Rejected,
+}
+
+impl ModFit {
+    /// 文案
+    pub(crate) const fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Installable => crate::i18n::text(lang, "可用", "fits"),
+            Self::Unclear => crate::i18n::text(lang, "未知", "unclear"),
+            Self::Rejected => crate::i18n::text(lang, "不匹配", "mismatch"),
+        }
+    }
+}
+
+/// Mod 页的一行（固定服务器上下文）
+#[derive(Debug, Clone)]
+pub(crate) struct ModRow {
+    /// 文件名（动作目标）
+    pub(crate) file: String,
+    /// 显示名（优先元数据名称）
+    pub(crate) name: String,
+    /// modid（元数据给出时）
+    pub(crate) mod_id: Option<String>,
+    /// mod 版本
+    pub(crate) version: String,
+    /// 加载器
+    pub(crate) loaders: String,
+    /// 目标 MC 区间
+    pub(crate) mc: String,
+    /// Java 要求
+    pub(crate) java: Option<u32>,
+    /// 风险
+    pub(crate) risk: ModRisk,
+    /// 与当前服务器的适配
+    pub(crate) fit: Option<ModFit>,
+    /// 适配说明
+    pub(crate) fit_issues: Vec<String>,
+    /// 缺失的必需依赖
+    pub(crate) missing_deps: Vec<String>,
+    /// 声明的依赖（展示用）
+    pub(crate) dependencies: Vec<String>,
+    /// 上游项目标识（识别后）
+    pub(crate) project: Option<String>,
+    /// 可更新的目标版本
+    pub(crate) update: Option<String>,
+}
+
+impl ModRow {
+    /// 是否有需要处理的问题
+    pub(crate) fn has_issue(&self) -> bool {
+        self.risk != ModRisk::Ok
+            || !self.missing_deps.is_empty()
+            || self.fit.is_some_and(|fit| fit != ModFit::Installable)
+    }
+
+    /// 是否属于某个视图
+    pub(crate) fn matches_view(&self, view: ModView) -> bool {
+        match view {
+            ModView::All => true,
+            ModView::Issues => self.has_issue(),
+            ModView::Updates => self.update.is_some(),
+        }
+    }
+
+    /// 列表/搜索用次文本
+    pub(crate) fn summary(&self, lang: Lang) -> String {
+        let fit = self.fit.map_or("—", |fit| fit.label(lang));
+        let mut text = format!(
+            "{} · {} · {} · {}",
+            self.version,
+            self.loaders,
+            self.risk.label(lang),
+            fit
+        );
+        if !self.missing_deps.is_empty() {
+            text.push_str(if lang == Lang::Zh {
+                " · 缺 "
+            } else {
+                " · missing "
+            });
+            text.push_str(&self.missing_deps.join(", "));
+        }
+        if let Some(update) = &self.update {
+            text.push_str(" · → ");
+            text.push_str(update);
+        }
+        text
+    }
+}
+
 /// 通用列表行（非 Servers 页使用：备份 / Java / 插件 / 配置 …）
 #[derive(Debug, Clone)]
 pub(crate) struct RowItem {
@@ -321,7 +521,7 @@ pub(crate) fn sample_backups(server: &str) -> Vec<mcsup::domain::backup::Snapsho
 /// 备份类型展示文案
 pub(crate) fn backup_kind_label(
     kind: mcsup::domain::backup::BackupKind,
-    lang: crate::locale::Lang,
+    lang: Lang,
 ) -> &'static str {
     use mcsup::domain::backup::BackupKind;
     match kind {
@@ -334,7 +534,7 @@ pub(crate) fn backup_kind_label(
 /// 快照状态展示文案
 pub(crate) fn backup_status_label(
     status: mcsup::domain::backup::SnapshotStatus,
-    lang: crate::locale::Lang,
+    lang: Lang,
 ) -> &'static str {
     use mcsup::domain::backup::SnapshotStatus;
     match status {

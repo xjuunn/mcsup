@@ -39,8 +39,10 @@ pub(crate) trait DataSource {
     /// 某个页签的行数据（Servers 页另走 workspace/console）
     fn tab_rows(&self, tab: Tab, server: Option<&str>) -> Vec<RowItem>;
 
-    /// 请求异步加载某服务器的 Mod 列表（默认：数据源不提供异步读）
-    fn request_mods(&self, _server: Option<&str>) {}
+    /// 请求异步加载某服务器的 Mod 列表；返回 `true` 表示已发起后台读取
+    fn request_mods(&self, _server: Option<&str>) -> bool {
+        false
+    }
 
     /// 读取服务设置表单（默认：数据源不支持）
     fn settings_form(&self, _name: &str) -> Result<Vec<Field>, String> {

@@ -20,7 +20,9 @@ use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutc
 use super::hit::ClickTarget;
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::menu;
-use super::model::{ChoiceItem, ConsoleLine, LogLevel, RowItem, WorkspaceView};
+use super::model::{
+    ChoiceItem, ConsoleLine, LogLevel, ModRow, ModView, RowItem, ServerResource, WorkspaceView,
+};
 use super::msg::{Msg, PluginVerb, StatusUpdate};
 use super::notice::{Level, Notice, NoticeBoard};
 use super::tab::Tab;
@@ -74,6 +76,13 @@ pub(crate) enum Modal {
         body: String,
         /// 已向下滚动的行数
         scroll: u16,
+    },
+    /// 固定服务器的资源菜单（控制台 / 备份 / Mod）
+    ServerResources {
+        /// 服务器名
+        server: String,
+        /// 当前选中项下标
+        selected: usize,
     },
 }
 
@@ -252,12 +261,12 @@ pub(crate) enum Pending {
     },
     /// 执行 Mod 修复计划
     ModFixApply(String),
-    /// 移除 Mod 文件
+    /// 移除 Mod 文件（支持批量）
     ModRemove {
         /// 服务器名
         server: String,
-        /// 文件名
-        file: String,
+        /// 文件名列表
+        files: Vec<String>,
     },
     /// 执行 Mod 更新计划
     ModUpdateApply(String),
@@ -392,6 +401,18 @@ pub(crate) struct App {
     pub(crate) tab_rows: Vec<RowItem>,
     /// 非 Servers 页的行选中下标
     pub(crate) row_selected: usize,
+    /// Mod 页固定服务器名
+    pub(crate) mods_server: Option<String>,
+    /// Mod 页全部已加载行
+    pub(crate) mod_rows: Vec<ModRow>,
+    /// Mod 页当前内部视图
+    pub(crate) mods_view: ModView,
+    /// Mod 页多选集合（文件名）
+    pub(crate) mod_selection: BTreeSet<String>,
+    /// Mod 列表是否在加载
+    pub(crate) mods_loading: bool,
+    /// Mod 读取错误
+    pub(crate) mods_error: Option<String>,
     /// 当前模式
     pub(crate) mode: Mode,
     /// leader 已按前缀（Normal/Select）
@@ -532,6 +553,12 @@ impl App {
             tab: Tab::Servers,
             tab_rows: Vec::new(),
             row_selected: 0,
+            mods_server: None,
+            mod_rows: Vec::new(),
+            mods_view: ModView::All,
+            mod_selection: BTreeSet::new(),
+            mods_loading: false,
+            mods_error: None,
             mode: Mode::Normal,
             prefix: Vec::new(),
             selection: BTreeSet::new(),
@@ -824,10 +851,24 @@ impl App {
                 level,
                 detail,
             } => self.notice.finish(&key, &title, level, &detail),
-            Msg::Rows { tab, rows } => {
-                if tab == self.tab {
-                    self.tab_rows = rows;
-                    self.clamp_row_selected();
+            Msg::Mods {
+                server,
+                rows,
+                error,
+            } => {
+                if self.tab == Tab::Mods && self.mods_server.as_deref() == Some(server.as_str()) {
+                    self.mods_loading = false;
+                    self.mods_error = error;
+                    if self.mods_error.is_none() {
+                        self.mod_rows = rows;
+                    } else {
+                        self.mod_rows.clear();
+                    }
+                    let files: BTreeSet<&str> =
+                        self.mod_rows.iter().map(|row| row.file.as_str()).collect();
+                    self.mod_selection
+                        .retain(|file| files.contains(file.as_str()));
+                    self.rebuild_mod_rows();
                 }
             }
             Msg::Backups {
@@ -872,8 +913,7 @@ impl App {
                 self.set_toast(text);
                 self.refresh_tab();
                 if self.tab == Tab::Mods {
-                    let server = self.view.current().map(|s| s.name.clone());
-                    self.source.request_mods(server.as_deref());
+                    self.request_mods();
                 }
             }
             Msg::Refreshed(text) | Msg::Created(text) => {
@@ -1062,6 +1102,9 @@ impl App {
                     body,
                     scroll,
                 } => self.handle_info_modal(title, body, scroll, chord),
+                Modal::ServerResources { server, selected } => {
+                    self.handle_server_resources_modal(server, selected, chord);
+                }
             }
             return;
         }
@@ -1069,6 +1112,48 @@ impl App {
             Mode::Insert => self.text_input(chord, TextTarget::Console),
             Mode::Search => self.text_input(chord, TextTarget::Search),
             Mode::Normal | Mode::Select => self.normal_key(chord),
+        }
+    }
+
+    /// 服务器资源菜单按键：导航、回车选择、Esc 关闭
+    fn handle_server_resources_modal(&mut self, server: String, mut selected: usize, chord: Chord) {
+        let len = ServerResource::ALL.len();
+        selected = selected.min(len.saturating_sub(1));
+        match chord.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.modal = None;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.modal = Some(Modal::ServerResources {
+                    server,
+                    selected: (selected + 1).min(len - 1),
+                });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.modal = Some(Modal::ServerResources {
+                    server,
+                    selected: selected.saturating_sub(1),
+                });
+            }
+            KeyCode::Enter => {
+                self.modal = None;
+                self.choose_server_resource(server, ServerResource::ALL[selected]);
+            }
+            KeyCode::Char('c') => {
+                self.modal = None;
+                self.choose_server_resource(server, ServerResource::Console);
+            }
+            KeyCode::Char('b') => {
+                self.modal = None;
+                self.choose_server_resource(server, ServerResource::Backups);
+            }
+            KeyCode::Char('m') => {
+                self.modal = None;
+                self.choose_server_resource(server, ServerResource::Mods);
+            }
+            _ => {
+                self.modal = Some(Modal::ServerResources { server, selected });
+            }
         }
     }
 
@@ -1307,6 +1392,9 @@ impl App {
                 self.focus_console();
                 self.mode = Mode::Insert;
             }
+            Action::OpenServerResources => self.open_server_resources(),
+            Action::NextModView => self.cycle_mod_view(true),
+            Action::PrevModView => self.cycle_mod_view(false),
             Action::SelectToggle => self.toggle_selection(),
             Action::SelectAll => self.select_all_visible(),
             Action::SelectCollapse => self.collapse_selection(),
@@ -1446,6 +1534,8 @@ impl App {
         } else if self.mode == Mode::Select {
             if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
                 self.backup_selection.clear();
+            } else if self.tab == Tab::Mods {
+                self.mod_selection.clear();
             } else {
                 self.selection.clear();
             }
@@ -1455,6 +1545,8 @@ impl App {
             self.set_toast(pick(self.lang, "已清除筛选", "filter cleared"));
         } else if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
             self.backup_pane = BackupPane::Servers;
+        } else if self.tab == Tab::Mods {
+            self.set_tab(Tab::Servers);
         } else if self.pane == Pane::Console {
             self.pane = Pane::List;
         }
@@ -1882,6 +1974,12 @@ impl App {
                 self.record_jump();
                 self.row_selected = target;
             }
+            if self.tab == Tab::Mods
+                && self.mode == Mode::Select
+                && let Some(file) = self.tab_rows.get(target).and_then(|row| row.id.clone())
+            {
+                self.mod_selection.insert(file);
+            }
             return;
         }
         match self.pane {
@@ -2001,6 +2099,9 @@ impl App {
             }
             return;
         }
+        if self.tab == Tab::Mods {
+            return;
+        }
         match self.pane {
             Pane::List => {
                 self.focus_console();
@@ -2029,6 +2130,14 @@ impl App {
             {
                 self.backup_selection.insert(id);
             }
+        } else if self.tab == Tab::Mods {
+            if let Some(file) = self
+                .tab_rows
+                .get(self.row_selected)
+                .and_then(|row| row.id.clone())
+            {
+                self.mod_selection.insert(file);
+            }
         } else {
             self.selection.insert(self.view.selected);
         }
@@ -2042,6 +2151,17 @@ impl App {
                 && !self.backup_selection.remove(&id)
             {
                 self.backup_selection.insert(id);
+            }
+            return;
+        }
+        if self.tab == Tab::Mods {
+            if let Some(file) = self
+                .tab_rows
+                .get(self.row_selected)
+                .and_then(|row| row.id.clone())
+                && !self.mod_selection.remove(&file)
+            {
+                self.mod_selection.insert(file);
             }
             return;
         }
@@ -2061,6 +2181,16 @@ impl App {
             self.backup_selection = ids.into_iter().collect();
             return;
         }
+        if self.tab == Tab::Mods {
+            let ids: Vec<String> = self
+                .visible_row_indices()
+                .into_iter()
+                .filter_map(|index| self.tab_rows.get(index))
+                .filter_map(|row| row.id.clone())
+                .collect();
+            self.mod_selection = ids.into_iter().collect();
+            return;
+        }
         self.selection = self.visible_server_indices().into_iter().collect();
     }
 
@@ -2072,6 +2202,17 @@ impl App {
                 .map(|snap| snap.id.as_str().to_owned())
             {
                 self.backup_selection.insert(id);
+            }
+            return;
+        }
+        if self.tab == Tab::Mods {
+            self.mod_selection.clear();
+            if let Some(file) = self
+                .tab_rows
+                .get(self.row_selected)
+                .and_then(|row| row.id.clone())
+            {
+                self.mod_selection.insert(file);
             }
             return;
         }
@@ -2101,10 +2242,17 @@ impl App {
                 self.backup_loading = false;
                 self.backup_error = None;
             }
+            if tab == Tab::Mods {
+                self.mod_rows.clear();
+                self.tab_rows.clear();
+                self.mods_view = ModView::All;
+                self.mod_selection.clear();
+                self.mods_loading = false;
+                self.mods_error = None;
+            }
             self.refresh_tab();
             if tab == Tab::Mods {
-                let server = self.view.current().map(|s| s.name.clone());
-                self.source.request_mods(server.as_deref());
+                self.request_mods();
             }
         }
     }
@@ -2113,6 +2261,10 @@ impl App {
     pub(super) fn action_server_name(&self) -> Option<String> {
         if self.tab == Tab::Backups {
             self.backup_server.clone()
+        } else if self.tab == Tab::Mods {
+            self.mods_server
+                .clone()
+                .or_else(|| self.view.current().map(|s| s.name.clone()))
         } else {
             self.view.current().map(|s| s.name.clone())
         }
@@ -2283,6 +2435,8 @@ impl App {
         if self.tab == Tab::Backups {
             self.tab_rows.clear();
             self.load_backups();
+        } else if self.tab == Tab::Mods {
+            self.rebuild_mod_rows();
         } else {
             self.tab_rows = self.source.tab_rows(self.tab, server.as_deref());
         }
@@ -2293,6 +2447,179 @@ impl App {
         if self.tab == Tab::Backups {
             self.clamp_backup_selected();
         }
+    }
+
+    /// 由全部 Mod 行按当前内部视图重建通用行表（保持原选中文件）
+    pub(crate) fn rebuild_mod_rows(&mut self) {
+        let selected_file = self
+            .tab_rows
+            .get(self.row_selected)
+            .and_then(|row| row.id.clone());
+        self.tab_rows = self
+            .mod_rows
+            .iter()
+            .filter(|row| row.matches_view(self.mods_view))
+            .map(|row| RowItem {
+                title: row.name.clone(),
+                detail: row.summary(self.lang),
+                id: Some(row.file.clone()),
+            })
+            .collect();
+        if let Some(file) = selected_file
+            && let Some(index) = self
+                .tab_rows
+                .iter()
+                .position(|row| row.id.as_deref() == Some(file.as_str()))
+        {
+            self.row_selected = index;
+        }
+        self.clamp_row_selected();
+    }
+
+    /// 为当前固定服务器请求 Mod 列表
+    pub(crate) fn request_mods(&mut self) {
+        let Some(server) = self.action_server_name() else {
+            self.mods_loading = false;
+            self.mods_error = None;
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+            return;
+        };
+        if self.source.request_mods(Some(&server)) {
+            self.mods_loading = true;
+            self.mods_error = None;
+        } else {
+            self.mods_loading = false;
+        }
+    }
+
+    /// 打开某台服务器的固定 Mod 子页
+    pub(crate) fn open_mods_for(&mut self, server: String) {
+        self.mods_server = Some(server);
+        self.mod_rows.clear();
+        self.tab_rows.clear();
+        self.mods_view = ModView::All;
+        self.mod_selection.clear();
+        self.mods_loading = false;
+        self.mods_error = None;
+        self.row_selected = 0;
+        self.mode = Mode::Normal;
+        self.prefix.clear();
+        self.filter.clear();
+        if self.tab == Tab::Mods {
+            self.refresh_tab();
+            self.request_mods();
+        } else {
+            self.set_tab(Tab::Mods);
+        }
+    }
+
+    /// 打开当前单选服务器的资源菜单（`v`）
+    fn open_server_resources(&mut self) {
+        if self.tab != Tab::Servers {
+            self.set_toast(pick(
+                self.lang,
+                "请在服务器页按 v 查看资源",
+                "press v on the Servers tab to view resources",
+            ));
+            return;
+        }
+        if self.selection.len() > 1 {
+            self.set_toast(pick(
+                self.lang,
+                "请先单选一台服务器再查看资源",
+                "select exactly one server before viewing resources",
+            ));
+            return;
+        }
+        let Some(server) = self
+            .selection
+            .iter()
+            .next()
+            .and_then(|&index| self.view.servers.get(index))
+            .or_else(|| self.view.current())
+            .map(|server| server.name.clone())
+        else {
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+            return;
+        };
+        self.prefix.clear();
+        self.modal = Some(Modal::ServerResources {
+            server,
+            selected: 0,
+        });
+    }
+
+    /// 执行服务器资源菜单选择
+    fn choose_server_resource(&mut self, server: String, resource: ServerResource) {
+        match resource {
+            ServerResource::Console => {
+                if self.tab != Tab::Servers {
+                    self.set_tab(Tab::Servers);
+                }
+                if let Some(index) = self.view.servers.iter().position(|s| s.name == server) {
+                    self.set_selected_server(index);
+                }
+                self.focus_console();
+                self.mode = Mode::Insert;
+            }
+            ServerResource::Backups => {
+                if self.tab != Tab::Backups {
+                    self.set_tab(Tab::Backups);
+                }
+                if let Some(index) = self.view.servers.iter().position(|s| s.name == server) {
+                    self.select_backup_server(index);
+                }
+            }
+            ServerResource::Mods => self.open_mods_for(server),
+        }
+    }
+
+    /// Mod 页切换内部视图（上/下一个，或点击指定）
+    pub(crate) fn set_mod_view(&mut self, view: ModView) {
+        if self.tab != Tab::Mods || self.mods_view == view {
+            return;
+        }
+        self.mods_view = view;
+        self.row_selected = 0;
+        self.rebuild_mod_rows();
+    }
+
+    fn cycle_mod_view(&mut self, forward: bool) {
+        if self.tab != Tab::Mods {
+            return;
+        }
+        let next = if forward {
+            self.mods_view.next()
+        } else {
+            self.mods_view.prev()
+        };
+        self.set_mod_view(next);
+    }
+
+    /// Mod 页当前应操作的适配文件列表（多选优先，否则当前行）
+    pub(crate) fn selected_mod_files(&self) -> Vec<String> {
+        if self.tab != Tab::Mods {
+            return Vec::new();
+        }
+        let selected: Vec<String> = self
+            .tab_rows
+            .iter()
+            .filter(|row| {
+                row.id
+                    .as_deref()
+                    .is_some_and(|file| self.mod_selection.contains(file))
+            })
+            .filter_map(|row| row.id.clone())
+            .collect();
+        if !selected.is_empty() {
+            return selected;
+        }
+        self.selected_id(Tab::Mods).into_iter().collect()
+    }
+
+    /// Mod 页多选数量
+    pub(crate) fn mod_selection_count(&self) -> usize {
+        self.mod_selection.len()
     }
 
     /// 把行选中限制在有效范围内（过滤时也保持在可见项上）

@@ -28,7 +28,6 @@ impl Tab {
     pub(crate) const ALL: &'static [Tab] = &[
         Tab::Servers,
         Tab::Backups,
-        Tab::Mods,
         Tab::Java,
         Tab::Remotes,
         Tab::Plugins,
@@ -50,9 +49,12 @@ impl Tab {
         }
     }
 
-    /// 序号（1 起，用于 `1..8` 快捷跳转）
+    /// 序号（1 起，用于 `1..7` 快捷跳转；隐藏页签返回 0）
     pub(crate) fn number(self) -> usize {
-        Self::ALL.iter().position(|t| *t == self).unwrap_or(0) + 1
+        Self::ALL
+            .iter()
+            .position(|t| *t == self)
+            .map_or(0, |i| i + 1)
     }
 
     /// 从 1 起的序号取页签
@@ -62,8 +64,10 @@ impl Tab {
 
     /// 下一个 / 上一个（循环）
     pub(crate) fn step(self, forward: bool) -> Tab {
+        let Some(idx) = Self::ALL.iter().position(|t| *t == self) else {
+            return Self::Servers;
+        };
         let len = Self::ALL.len();
-        let idx = Self::ALL.iter().position(|t| *t == self).unwrap_or(0);
         let next = if forward {
             (idx + 1) % len
         } else {

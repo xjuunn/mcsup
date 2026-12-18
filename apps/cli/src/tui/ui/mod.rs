@@ -6,6 +6,7 @@
 mod backup;
 mod console;
 mod list;
+mod mods;
 mod panes;
 
 use ratatui::Frame;
@@ -28,7 +29,7 @@ use crate::tui::widgets;
 pub(crate) fn help_entries(lang: Lang) -> Vec<(&'static str, &'static str)> {
     vec![
         (
-            "1-8 / Tab",
+            "1-7 / Tab",
             crate::i18n::text(lang, "切换页签", "switch tabs"),
         ),
         (
@@ -56,8 +57,12 @@ pub(crate) fn help_entries(lang: Lang) -> Vec<(&'static str, &'static str)> {
             crate::i18n::text(lang, "启动 / 停止 / 重启", "start / stop / restart"),
         ),
         (
-            "v",
+            "V",
             crate::i18n::text(lang, "多选模式", "multi-select mode"),
+        ),
+        (
+            "v",
+            crate::i18n::text(lang, "服务器页查看资源", "server resources on Servers"),
         ),
         (
             crate::i18n::text(lang, "底栏", "footer"),
@@ -98,7 +103,11 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
     if app.space_menu_open() {
         ctx.hits.begin_layer(HitLayer::Overlay);
         ctx.hits.add(area, ClickTarget::Escape);
-        let menu_items = menu::items_for(app.tab, app.backup_selection_count() > 0);
+        let menu_items = menu::items_for(
+            app.tab,
+            app.backup_selection_count() > 0,
+            app.mod_selection_count() > 0,
+        );
         widgets::menu_panel(frame, rows[2], &mut ctx, app.tab.label(lang), &menu_items);
     }
 
@@ -137,6 +146,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
         }) => {
             widgets::info_modal(frame, area, &mut ctx, title, body, *scroll);
         }
+        Some(crate::tui::app::Modal::ServerResources { server, selected }) => {
+            mods::render_resource_modal(frame, area, &mut ctx, server, *selected);
+        }
         None => {}
     }
 
@@ -154,6 +166,7 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx
     match app.tab {
         Tab::Servers => render_servers(frame, area, app, ctx),
         Tab::Backups => backup::render(frame, area, app, ctx),
+        Tab::Mods => mods::render(frame, area, app, ctx),
         Tab::Help => render_pairs(
             frame,
             area,

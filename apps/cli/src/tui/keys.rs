@@ -181,6 +181,11 @@ pub(crate) enum Action {
     /// 打开控制台 / 聚焦输入
     OpenConsole,
     FocusInput,
+    /// 打开当前服务器的资源查看菜单（备份 / Mod / 控制台）
+    OpenServerResources,
+    /// Mod 页切换视图（已安装 / 问题 / 可更新）
+    NextModView,
+    PrevModView,
     /// 复制 / 粘贴
     YankName,
     YankPath,
@@ -294,36 +299,30 @@ pub(crate) static BINDINGS: &[Binding] = &[
         Normal,
         [k('3')],
         Action::Tab(3),
-        bi("页签：Mod", "tab: mods")
+        bi("页签：Java", "tab: java")
     ),
     bind!(
         Normal,
         [k('4')],
         Action::Tab(4),
-        bi("页签：Java", "tab: java")
+        bi("页签：远端", "tab: remotes")
     ),
     bind!(
         Normal,
         [k('5')],
         Action::Tab(5),
-        bi("页签：远端", "tab: remotes")
+        bi("页签：插件", "tab: plugins")
     ),
     bind!(
         Normal,
         [k('6')],
         Action::Tab(6),
-        bi("页签：插件", "tab: plugins")
+        bi("页签：配置", "tab: config")
     ),
     bind!(
         Normal,
         [k('7')],
         Action::Tab(7),
-        bi("页签：配置", "tab: config")
-    ),
-    bind!(
-        Normal,
-        [k('8')],
-        Action::Tab(8),
         bi("页签：帮助", "tab: help")
     ),
     bind!(
@@ -385,6 +384,18 @@ pub(crate) static BINDINGS: &[Binding] = &[
     ),
     bind!(
         Normal,
+        [named(KeyCode::Left)],
+        Action::PrevModView,
+        bi("上一个视图", "previous view")
+    ),
+    bind!(
+        Normal,
+        [named(KeyCode::Right)],
+        Action::NextModView,
+        bi("下一个视图", "next view")
+    ),
+    bind!(
+        Normal,
         [k('o')],
         Action::OpenConsole,
         bi("打开控制台", "open console")
@@ -398,6 +409,12 @@ pub(crate) static BINDINGS: &[Binding] = &[
     bind!(
         Normal,
         [k('v')],
+        Action::OpenServerResources,
+        bi("查看服务器资源", "view server resources")
+    ),
+    bind!(
+        Normal,
+        [k('V')],
         Action::EnterSelect,
         bi("多选", "multi-select")
     ),
