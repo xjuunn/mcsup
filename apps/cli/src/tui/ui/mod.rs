@@ -93,12 +93,23 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
     widgets::header(frame, rows[0], theme, &app.view.name, lang);
     let mut ctx = RenderCtx { theme, lang, hits };
     widgets::tab_bar(frame, rows[1], &mut ctx, app.tab);
-    render_body(frame, rows[2], app, &mut ctx);
+    let body = rows[2];
+    let body_area = if app.tab == Tab::Help {
+        body
+    } else {
+        let chunks = Layout::vertical([Constraint::Length(1), Constraint::Min(2)]).split(body);
+        widgets::filter_bar(
+            frame,
+            chunks[0],
+            &mut ctx,
+            app.filter(),
+            ClickTarget::PageFilter,
+        );
+        chunks[1]
+    };
+    render_body(frame, body_area, app, &mut ctx);
 
-    match app.mode {
-        Mode::Search => widgets::command_bar(frame, rows[3], theme, '/', &app.search),
-        _ => widgets::menu_bar(frame, rows[3], &mut ctx, app.mode, app.toast.as_deref()),
-    }
+    widgets::menu_bar(frame, rows[3], &mut ctx, app.mode, app.toast.as_deref());
 
     if app.space_menu_open() {
         ctx.hits.begin_layer(HitLayer::Overlay);
@@ -233,13 +244,13 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Render
                         "服务器 · {}/{} · {}",
                         indices.len(),
                         app.view.servers.len(),
-                        app.filter
+                        app.filter.text()
                     ),
                     format!(
                         "servers · {}/{} · {}",
                         indices.len(),
                         app.view.servers.len(),
-                        app.filter
+                        app.filter.text()
                     ),
                 )
             };

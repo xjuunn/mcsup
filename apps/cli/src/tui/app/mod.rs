@@ -16,6 +16,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use super::action_id::ActionId;
 use super::data::{DataSource, StartResult};
 use super::edit::LineEdit;
+use super::filter::{Filter, FilterOutcome};
 use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
 use super::hit::ClickTarget;
 use super::keys::{self, Action, Chord, Mode, Resolve};
@@ -369,15 +370,6 @@ pub(crate) enum BackupPane {
     Snapshots,
 }
 
-/// 文本输入的目标（决定缓冲与提交语义）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TextTarget {
-    /// 控制台命令
-    Console,
-    /// `/` 搜索
-    Search,
-}
-
 /// 跳转历史目标：页签 + 服务器名 + 行下标
 #[derive(Clone)]
 struct JumpTarget {
@@ -441,8 +433,6 @@ pub(crate) struct App {
     pending_stop: BTreeSet<String>,
     /// 控制台输入缓冲（带光标位置，可编辑中间字符）
     pub(crate) input: LineEdit,
-    /// `/` 搜索缓冲
-    pub(crate) search: LineEdit,
     /// 控制台命令历史（↑ / ↓ 回看）
     input_history: Vec<String>,
     /// 历史回看位置（`None` 表示正在编辑新输入）
@@ -471,8 +461,8 @@ pub(crate) struct App {
     pub(crate) theme_name: &'static str,
     /// 当前排序键
     sort_key: &'static str,
-    /// 当前面板提交的过滤词（空 = 不过滤）
-    pub(crate) filter: String,
+    /// 当前页顶部过滤输入（空 = 不过滤）
+    pub(crate) filter: Filter,
     /// 收藏服务器名（置顶显示）
     pub(crate) favorites: BTreeSet<String>,
     /// 最近一次 yank 的内容（`y` 名称 / `Y` 路径），`p` 粘贴
@@ -570,7 +560,6 @@ impl App {
             pending_start: std::collections::BTreeMap::new(),
             pending_stop: BTreeSet::new(),
             input: LineEdit::new(),
-            search: LineEdit::new(),
             input_history: Vec::new(),
             history_pos: None,
             help_open: false,
@@ -583,7 +572,7 @@ impl App {
             theme: Theme::dark(),
             theme_name: "dark",
             sort_key: "name",
-            filter: String::new(),
+            filter: Filter::new(),
             favorites: BTreeSet::new(),
             register: String::new(),
             compact_columns: false,
@@ -993,6 +982,11 @@ impl App {
         self.lang
     }
 
+    /// 当前页顶部过滤输入
+    pub(crate) fn filter(&self) -> &Filter {
+        &self.filter
+    }
+
     /// 取出待执行的挂起任务（由事件循环恢复终端后执行）
     pub(crate) fn take_external_request(&mut self) -> Option<ExternalAction> {
         self.external_request.take()
@@ -1109,8 +1103,8 @@ impl App {
             return;
         }
         match self.mode {
-            Mode::Insert => self.text_input(chord, TextTarget::Console),
-            Mode::Search => self.text_input(chord, TextTarget::Search),
+            Mode::Insert => self.text_input(chord),
+            Mode::Search => self.handle_page_filter(chord),
             Mode::Normal | Mode::Select => self.normal_key(chord),
         }
     }
@@ -1202,29 +1196,56 @@ impl App {
         }
     }
 
-    fn text_input(&mut self, chord: Chord, target: TextTarget) {
-        match chord.code {
-            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
-                self.buffer_mut(target).insert_char(c);
-            }
-            KeyCode::Backspace => self.buffer_mut(target).backspace(),
-            KeyCode::Delete => self.buffer_mut(target).delete(),
-            KeyCode::Left => self.buffer_mut(target).move_left(),
-            KeyCode::Right => self.buffer_mut(target).move_right(),
-            KeyCode::Home => self.buffer_mut(target).move_home(),
-            KeyCode::End => self.buffer_mut(target).move_end(),
-            // 控制台输入用 ↑/↓ 回看历史命令；命令 / 搜索单行输入不动
-            KeyCode::Up if matches!(target, TextTarget::Console) => self.history_prev(),
-            KeyCode::Down if matches!(target, TextTarget::Console) => self.history_next(),
-            KeyCode::Esc => {
-                self.buffer_mut(target).clear();
-                if matches!(target, TextTarget::Console) {
-                    self.history_pos = None;
-                    self.pane = Pane::List;
+    fn handle_page_filter(&mut self, chord: Chord) {
+        if !self.filter.focused() {
+            self.mode = Mode::Normal;
+            self.normal_key(chord);
+            return;
+        }
+        match self.filter.handle_focused(chord) {
+            FilterOutcome::NotHandled => match chord.code {
+                KeyCode::Up => self.on_move(-1, false),
+                KeyCode::Down => self.on_move(1, false),
+                KeyCode::Tab => {
+                    self.filter.reset();
+                    self.mode = Mode::Normal;
+                    self.set_tab(self.tab.step(true));
                 }
+                KeyCode::BackTab => {
+                    self.filter.reset();
+                    self.mode = Mode::Normal;
+                    self.set_tab(self.tab.step(false));
+                }
+                _ => {}
+            },
+            FilterOutcome::Changed => self.select_first_filtered(),
+            FilterOutcome::Handled => {}
+            FilterOutcome::Confirmed | FilterOutcome::Cancelled => {
                 self.mode = Mode::Normal;
             }
-            KeyCode::Enter => self.commit_text(target),
+        }
+    }
+
+    fn text_input(&mut self, chord: Chord) {
+        match chord.code {
+            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
+                self.input.insert_char(c);
+            }
+            KeyCode::Backspace => self.input.backspace(),
+            KeyCode::Delete => self.input.delete(),
+            KeyCode::Left => self.input.move_left(),
+            KeyCode::Right => self.input.move_right(),
+            KeyCode::Home => self.input.move_home(),
+            KeyCode::End => self.input.move_end(),
+            KeyCode::Up => self.history_prev(),
+            KeyCode::Down => self.history_next(),
+            KeyCode::Esc => {
+                self.input.clear();
+                self.history_pos = None;
+                self.pane = Pane::List;
+                self.mode = Mode::Normal;
+            }
+            KeyCode::Enter => self.commit_console(),
             _ => {}
         }
     }
@@ -1258,81 +1279,32 @@ impl App {
         }
     }
 
-    fn buffer_mut(&mut self, target: TextTarget) -> &mut LineEdit {
-        match target {
-            TextTarget::Console => &mut self.input,
-            TextTarget::Search => &mut self.search,
+    fn commit_console(&mut self) {
+        let command = self.input.text().trim().to_owned();
+        self.input.clear();
+        self.history_pos = None;
+        if command.is_empty() {
+            return;
         }
-    }
-
-    fn commit_text(&mut self, target: TextTarget) {
-        match target {
-            TextTarget::Console => {
-                let command = self.input.text().trim().to_owned();
-                self.input.clear();
-                self.history_pos = None;
-                if command.is_empty() {
-                    return;
-                }
-                if self.input_history.last().map(String::as_str) != Some(command.as_str()) {
-                    self.input_history.push(command.clone());
-                }
-                let Some(server) = self.view.current().map(|s| s.name.clone()) else {
-                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
-                    return;
-                };
-                match self.source.send_command(&server, &command) {
-                    Ok(msg) => {
-                        self.console.push(ConsoleLine {
-                            time: String::new(),
-                            level: LogLevel::Other,
-                            text: format!("› {command}"),
-                        });
-                        self.console_scroll.go_bottom();
-                        self.maybe_poll_console();
-                        self.set_toast(msg);
-                    }
-                    Err(err) => self.set_toast(err),
-                }
+        if self.input_history.last().map(String::as_str) != Some(command.as_str()) {
+            self.input_history.push(command.clone());
+        }
+        let Some(server) = self.view.current().map(|s| s.name.clone()) else {
+            self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
+            return;
+        };
+        match self.source.send_command(&server, &command) {
+            Ok(msg) => {
+                self.console.push(ConsoleLine {
+                    time: String::new(),
+                    level: LogLevel::Other,
+                    text: format!("› {command}"),
+                });
+                self.console_scroll.go_bottom();
+                self.maybe_poll_console();
+                self.set_toast(msg);
             }
-            TextTarget::Search => {
-                let query = self.search.text().trim().to_owned();
-                self.mode = Mode::Normal;
-                if query.is_empty() {
-                    let had_filter = !self.filter.is_empty();
-                    self.filter.clear();
-                    self.set_toast(pick(
-                        self.lang,
-                        if had_filter {
-                            "已清除筛选".to_owned()
-                        } else {
-                            "已取消搜索".to_owned()
-                        },
-                        if had_filter {
-                            "filter cleared".to_owned()
-                        } else {
-                            "search cancelled".to_owned()
-                        },
-                    ));
-                    return;
-                }
-                let matches = self.filter_match_count(&query);
-                if matches == 0 {
-                    self.set_toast(pick(
-                        self.lang,
-                        format!("无匹配：{query}"),
-                        format!("no matches: {query}"),
-                    ));
-                    return;
-                }
-                self.filter.clone_from(&query);
-                self.select_first_filtered();
-                self.set_toast(pick(
-                    self.lang,
-                    format!("筛选：{query}（{matches} 项，Ctrl+n/Ctrl+p 切换）"),
-                    format!("filter: {query} ({matches} matches, Ctrl+n/Ctrl+p to cycle)"),
-                ));
-            }
+            Err(err) => self.set_toast(err),
         }
     }
 
@@ -1353,8 +1325,8 @@ impl App {
                         "this tab cannot be filtered",
                     ));
                 } else {
+                    self.filter.focus();
                     self.mode = Mode::Search;
-                    self.search.clear();
                 }
             }
             Action::SearchNext => self.step_search(true),
@@ -1529,7 +1501,10 @@ impl App {
             self.help_open = false;
         } else if self.keymap_open {
             self.keymap_open = false;
-        } else if matches!(self.mode, Mode::Insert | Mode::Search) {
+        } else if self.mode == Mode::Insert {
+            self.mode = Mode::Normal;
+        } else if self.mode == Mode::Search {
+            self.filter.reset();
             self.mode = Mode::Normal;
         } else if self.mode == Mode::Select {
             if self.tab == Tab::Backups && self.backup_pane == BackupPane::Snapshots {
@@ -1552,12 +1527,9 @@ impl App {
         }
     }
 
-    fn matches_filter(query: &str, text: &str) -> bool {
-        text.to_lowercase().contains(&query.to_lowercase())
-    }
-
     fn filter_match_count(&self, query: &str) -> usize {
-        if query.is_empty() {
+        let needle = Filter::normalize(query);
+        if needle.is_empty() {
             return match self.tab {
                 Tab::Servers => self.view.servers.len(),
                 Tab::Backups => {
@@ -1584,11 +1556,16 @@ impl App {
                 .servers
                 .iter()
                 .filter(|s| {
-                    Self::matches_filter(query, &s.name)
-                        || Self::matches_filter(query, &s.version)
-                        || Self::matches_filter(query, &s.variant)
-                        || Self::matches_filter(query, &s.origin)
-                        || Self::matches_filter(query, &s.path)
+                    Filter::matches_lower(
+                        &needle,
+                        &[
+                            s.name.as_str(),
+                            s.version.as_str(),
+                            s.variant.as_str(),
+                            s.origin.as_str(),
+                            s.path.as_str(),
+                        ],
+                    )
                 })
                 .count(),
             Tab::Help => 0,
@@ -1596,11 +1573,14 @@ impl App {
                 .tab_rows
                 .iter()
                 .filter(|r| {
-                    Self::matches_filter(query, &r.title)
-                        || Self::matches_filter(query, &r.detail)
-                        || r.id
-                            .as_deref()
-                            .is_some_and(|id| Self::matches_filter(query, id))
+                    Filter::matches_lower(
+                        &needle,
+                        &[
+                            r.title.as_str(),
+                            r.detail.as_str(),
+                            r.id.as_deref().unwrap_or(""),
+                        ],
+                    )
                 })
                 .count(),
         }
@@ -1608,17 +1588,25 @@ impl App {
 
     /// 当前过滤词下可见的服务器下标（保持原顺序）
     pub(crate) fn visible_server_indices(&self) -> Vec<usize> {
+        let needle = self.filter.needle_lower();
+        if needle.is_empty() {
+            return (0..self.view.servers.len()).collect();
+        }
         self.view
             .servers
             .iter()
             .enumerate()
             .filter(|(_, s)| {
-                self.filter.is_empty()
-                    || Self::matches_filter(&self.filter, &s.name)
-                    || Self::matches_filter(&self.filter, &s.version)
-                    || Self::matches_filter(&self.filter, &s.variant)
-                    || Self::matches_filter(&self.filter, &s.origin)
-                    || Self::matches_filter(&self.filter, &s.path)
+                Filter::matches_lower(
+                    &needle,
+                    &[
+                        s.name.as_str(),
+                        s.version.as_str(),
+                        s.variant.as_str(),
+                        s.origin.as_str(),
+                        s.path.as_str(),
+                    ],
+                )
             })
             .map(|(i, _)| i)
             .collect()
@@ -1629,16 +1617,22 @@ impl App {
         if self.tab == Tab::Backups {
             return self.visible_backup_indices();
         }
+        let needle = self.filter.needle_lower();
+        if needle.is_empty() {
+            return (0..self.tab_rows.len()).collect();
+        }
         self.tab_rows
             .iter()
             .enumerate()
             .filter(|(_, r)| {
-                self.filter.is_empty()
-                    || Self::matches_filter(&self.filter, &r.title)
-                    || Self::matches_filter(&self.filter, &r.detail)
-                    || r.id
-                        .as_deref()
-                        .is_some_and(|id| Self::matches_filter(&self.filter, id))
+                Filter::matches_lower(
+                    &needle,
+                    &[
+                        r.title.as_str(),
+                        r.detail.as_str(),
+                        r.id.as_deref().unwrap_or(""),
+                    ],
+                )
             })
             .map(|(i, _)| i)
             .collect()
@@ -1806,7 +1800,7 @@ impl App {
     }
 
     fn restore_jump(&mut self, target: JumpTarget) {
-        self.filter.clear();
+        self.filter.reset();
         self.tab = target.tab;
         self.row_selected = target.row;
         self.refresh_tab();
@@ -2231,7 +2225,7 @@ impl App {
             self.record_jump();
             self.tab = tab;
             self.prefix.clear();
-            self.filter.clear();
+            self.filter.reset();
             self.row_selected = 0;
             if tab == Tab::Backups {
                 self.backup_pane = BackupPane::Servers;
@@ -2383,15 +2377,15 @@ impl App {
     /// 过滤只作用于当前聚焦的栏位：焦点在服务器栏时快照列表不过滤，
     /// 反之服务器列表保持全量。
     pub(crate) fn visible_backup_indices(&self) -> Vec<usize> {
-        let query = if self.tab == Tab::Backups && self.backup_pane == BackupPane::Servers {
-            ""
+        let needle = if self.tab == Tab::Backups && self.backup_pane == BackupPane::Servers {
+            String::new()
         } else {
-            self.filter.as_str()
+            self.filter.needle_lower()
         };
         self.backup_rows
             .iter()
             .enumerate()
-            .filter(|(_, snap)| self.matches_backup_filter(query, snap))
+            .filter(|(_, snap)| self.matches_backup_filter(&needle, snap))
             .map(|(i, _)| i)
             .collect()
     }
@@ -2405,20 +2399,16 @@ impl App {
         }
     }
 
-    fn matches_backup_filter(&self, query: &str, snap: &SnapshotSummary) -> bool {
-        if query.is_empty() {
-            return true;
-        }
-        Self::matches_filter(query, snap.id.as_str())
-            || snap
-                .label
-                .as_deref()
-                .is_some_and(|label| Self::matches_filter(query, label))
-            || Self::matches_filter(query, super::model::backup_kind_label(snap.kind, self.lang))
-            || Self::matches_filter(
-                query,
+    fn matches_backup_filter(&self, needle_lower: &str, snap: &SnapshotSummary) -> bool {
+        Filter::matches_lower(
+            needle_lower,
+            &[
+                snap.id.as_str(),
+                snap.label.as_deref().unwrap_or(""),
+                super::model::backup_kind_label(snap.kind, self.lang),
                 super::model::backup_status_label(snap.status, self.lang),
-            )
+            ],
+        )
     }
 
     /// 当前备份页选中的快照摘要
@@ -2440,7 +2430,10 @@ impl App {
         } else {
             self.tab_rows = self.source.tab_rows(self.tab, server.as_deref());
         }
-        if !self.filter.is_empty() && self.filter_match_count(&self.filter) == 0 {
+        if !self.filter.is_empty()
+            && !self.filter.focused()
+            && self.filter_match_count(self.filter.text()) == 0
+        {
             self.filter.clear();
         }
         self.clamp_row_selected();
@@ -2504,7 +2497,7 @@ impl App {
         self.row_selected = 0;
         self.mode = Mode::Normal;
         self.prefix.clear();
-        self.filter.clear();
+        self.filter.reset();
         if self.tab == Tab::Mods {
             self.refresh_tab();
             self.request_mods();
@@ -2649,7 +2642,10 @@ impl App {
         let selected = self.view.current().map(|s| s.name.clone());
         self.view = self.source.workspace();
         self.pin_favorites(selected.as_deref());
-        if !self.filter.is_empty() && self.filter_match_count(&self.filter) == 0 {
+        if !self.filter.is_empty()
+            && !self.filter.focused()
+            && self.filter_match_count(self.filter.text()) == 0
+        {
             self.filter.clear();
         }
         self.clamp_server_selected();

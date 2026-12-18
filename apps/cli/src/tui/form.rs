@@ -10,7 +10,7 @@
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
-use super::edit::LineEdit;
+use super::filter::{Filter, FilterOutcome};
 use super::keys::Chord;
 
 /// 内联选择字段允许的最大选项数；超过则回车打开选择列表
@@ -205,14 +205,15 @@ impl Field {
     }
 
     fn matches_filter(&self, needle_lower: &str) -> bool {
-        [
-            self.key.as_str(),
-            self.label.as_str(),
-            self.value.as_str(),
-            self.display_value(),
-        ]
-        .iter()
-        .any(|text| text.to_lowercase().contains(needle_lower))
+        Filter::matches_lower(
+            needle_lower,
+            &[
+                self.key.as_str(),
+                self.label.as_str(),
+                self.value.as_str(),
+                self.display_value(),
+            ],
+        )
     }
 
     fn validate(&self) -> Result<(), FieldIssue> {
@@ -271,10 +272,8 @@ pub(crate) struct Form {
     edit_cursor: usize,
     /// 当前字段的校验错误（编辑确认 / 保存校验失败时展示）
     issue: Option<FieldIssue>,
-    /// 顶部过滤输入缓冲（实时匹配字段键 / 标签 / 值）
-    filter: LineEdit,
-    /// 过滤输入是否聚焦（`/` 或点击输入框进入）
-    filter_focused: bool,
+    /// 顶部过滤输入
+    filter: Filter,
 }
 
 /// 处理一个按键后的结果
@@ -303,8 +302,7 @@ impl Form {
             edit_backup: None,
             edit_cursor: 0,
             issue: None,
-            filter: LineEdit::new(),
-            filter_focused: false,
+            filter: Filter::new(),
         }
     }
 
@@ -325,24 +323,14 @@ impl Form {
             .is_some_and(Field::needs_list)
     }
 
-    /// 过滤输入文本
-    pub(crate) fn filter_text(&self) -> &str {
-        self.filter.text()
-    }
-
-    /// 过滤输入光标（字符下标）
-    pub(crate) fn filter_cursor(&self) -> usize {
-        self.filter.cursor()
-    }
-
-    /// 过滤输入是否聚焦
-    pub(crate) fn filter_focused(&self) -> bool {
-        self.filter_focused
+    /// 过滤输入组件
+    pub(crate) fn filter(&self) -> &Filter {
+        &self.filter
     }
 
     /// 当前过滤词下可见的字段下标（保持原顺序）
     pub(crate) fn visible_indices(&self) -> Vec<usize> {
-        let needle = self.filter.text().trim().to_lowercase();
+        let needle = self.filter.needle_lower();
         if needle.is_empty() {
             return (0..self.fields.len()).collect();
         }
@@ -360,7 +348,7 @@ impl Form {
             self.editing = None;
             self.edit_backup = None;
         }
-        self.filter_focused = true;
+        self.filter.focus();
         self.issue = None;
     }
 
@@ -388,7 +376,7 @@ impl Form {
             self.editing = None;
             self.edit_backup = None;
         }
-        self.filter_focused = false;
+        self.filter.blur();
         self.selected = index;
         self.issue = None;
     }
@@ -401,7 +389,7 @@ impl Form {
         self.editing = Some(self.selected);
         self.edit_backup = Some(field.value.clone());
         self.edit_cursor = field.value.chars().count();
-        self.filter_focused = false;
+        self.filter.blur();
         self.issue = None;
         true
     }
@@ -416,7 +404,7 @@ impl Form {
 
     /// 处理按键
     pub(crate) fn handle(&mut self, chord: Chord) -> FormOutcome {
-        if self.filter_focused {
+        if self.filter.focused() {
             return self.handle_filtering(chord);
         }
         if self.editing.is_some() {
@@ -472,41 +460,27 @@ impl Form {
     }
 
     fn handle_filtering(&mut self, chord: Chord) -> FormOutcome {
-        let mut changed = false;
-        match chord.code {
-            KeyCode::Esc => {
-                self.filter.clear();
-                self.filter_focused = false;
-                self.selected = self.first_visible();
+        match self.filter.handle_focused(chord) {
+            FilterOutcome::NotHandled => match chord.code {
+                KeyCode::Up | KeyCode::BackTab => self.prev(),
+                KeyCode::Down | KeyCode::Tab => self.next(),
+                KeyCode::Char('s') if chord.mods.contains(KeyModifiers::CONTROL) => {
+                    return self.submit_checked();
+                }
+                _ => {}
+            },
+            FilterOutcome::Changed => {
+                self.issue = None;
+                if !self.visible_indices().contains(&self.selected) {
+                    self.selected = self.first_visible();
+                }
+            }
+            FilterOutcome::Handled => {}
+            FilterOutcome::Confirmed => {
                 self.issue = None;
             }
-            KeyCode::Enter => {
-                self.filter_focused = false;
+            FilterOutcome::Cancelled => {
                 self.issue = None;
-            }
-            KeyCode::Up | KeyCode::BackTab => self.prev(),
-            KeyCode::Down | KeyCode::Tab => self.next(),
-            KeyCode::Left => self.filter.move_left(),
-            KeyCode::Right => self.filter.move_right(),
-            KeyCode::Home => self.filter.move_home(),
-            KeyCode::End => self.filter.move_end(),
-            KeyCode::Backspace => {
-                self.filter.backspace();
-                changed = true;
-            }
-            KeyCode::Delete => {
-                self.filter.delete();
-                changed = true;
-            }
-            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
-                self.filter.insert_char(c);
-                changed = true;
-            }
-            _ => {}
-        }
-        if changed {
-            self.issue = None;
-            if !self.visible_indices().contains(&self.selected) {
                 self.selected = self.first_visible();
             }
         }
@@ -673,8 +647,8 @@ pub(crate) struct Picker {
     pub(crate) title: String,
     /// 全部候选项
     pub(crate) items: Vec<String>,
-    /// 过滤文本
-    pub(crate) filter: String,
+    /// 顶部过滤输入
+    filter: Filter,
     /// 当前选中下标（相对过滤后的列表）
     pub(crate) selected: usize,
     /// 是否正在加载候选项
@@ -703,7 +677,7 @@ impl Picker {
         Self {
             title: title.into(),
             items,
-            filter: String::new(),
+            filter: Filter::new(),
             selected: 0,
             loading: false,
             error: None,
@@ -715,7 +689,7 @@ impl Picker {
     pub(crate) fn begin_loading(&mut self, title: impl Into<String>) {
         self.title = title.into();
         self.items.clear();
-        self.filter.clear();
+        self.filter.reset();
         self.selected = 0;
         self.loading = true;
         self.error = None;
@@ -724,7 +698,7 @@ impl Picker {
     /// 加载完成，填入候选项
     pub(crate) fn set_items(&mut self, items: Vec<String>) {
         self.items = items;
-        self.filter.clear();
+        self.filter.reset();
         self.selected = 0;
         self.loading = false;
         self.error = None;
@@ -736,35 +710,87 @@ impl Picker {
         self.error = Some(message.into());
     }
 
+    /// 顶部过滤输入
+    pub(crate) fn filter(&self) -> &Filter {
+        &self.filter
+    }
+
+    /// 聚焦顶部过滤输入
+    pub(crate) fn begin_filter(&mut self) {
+        if !self.loading {
+            self.filter.focus();
+        }
+    }
+
     /// 过滤后的候选项
     pub(crate) fn filtered(&self) -> Vec<&String> {
-        let needle = self.filter.trim().to_lowercase();
+        let needle = self.filter.needle_lower();
         if needle.is_empty() {
             self.items.iter().collect()
         } else {
             self.items
                 .iter()
-                .filter(|item| item.to_lowercase().contains(&needle))
+                .filter(|item| Filter::matches_lower(&needle, &[item.as_str()]))
                 .collect()
         }
     }
 
     /// 处理按键
     pub(crate) fn handle(&mut self, chord: Chord) -> PickerOutcome {
-        // 加载中只允许取消
         if self.loading {
             return match chord.code {
                 KeyCode::Esc => PickerOutcome::Cancel,
                 _ => PickerOutcome::None,
             };
         }
+        if self.filter.focused() {
+            return match self.filter.handle_focused(chord) {
+                FilterOutcome::NotHandled => match chord.code {
+                    KeyCode::Up | KeyCode::BackTab => {
+                        self.move_by(-1);
+                        PickerOutcome::None
+                    }
+                    KeyCode::Down | KeyCode::Tab => {
+                        self.move_by(1);
+                        PickerOutcome::None
+                    }
+                    KeyCode::Home => {
+                        self.selected = 0;
+                        PickerOutcome::None
+                    }
+                    KeyCode::End => {
+                        self.selected = self.filtered().len().saturating_sub(1);
+                        PickerOutcome::None
+                    }
+                    _ => PickerOutcome::None,
+                },
+                FilterOutcome::Changed | FilterOutcome::Cancelled => {
+                    self.selected = 0;
+                    PickerOutcome::None
+                }
+                FilterOutcome::Handled => PickerOutcome::None,
+                FilterOutcome::Confirmed => self.search_if_needed(),
+            };
+        }
         match chord.code {
-            KeyCode::Esc => PickerOutcome::Cancel,
-            KeyCode::Up | KeyCode::BackTab => {
+            KeyCode::Esc => {
+                if self.filter.is_empty() {
+                    PickerOutcome::Cancel
+                } else {
+                    self.filter.clear();
+                    self.selected = 0;
+                    PickerOutcome::None
+                }
+            }
+            KeyCode::Char('/') if !chord.mods.contains(KeyModifiers::CONTROL) => {
+                self.filter.focus();
+                PickerOutcome::None
+            }
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => {
                 self.move_by(-1);
                 PickerOutcome::None
             }
-            KeyCode::Down | KeyCode::Tab => {
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => {
                 self.move_by(1);
                 PickerOutcome::None
             }
@@ -777,28 +803,24 @@ impl Picker {
                 PickerOutcome::None
             }
             KeyCode::Enter => {
-                // 需要远端搜索时，过滤框非空即按它检索；清空过滤后回车才是选中
-                if self.search_on_enter {
-                    let keyword = self.filter.trim();
-                    if !keyword.is_empty() {
-                        return PickerOutcome::Search(keyword.to_owned());
-                    }
+                if let outcome @ PickerOutcome::Search(_) = self.search_if_needed() {
+                    return outcome;
                 }
                 let chosen = self.filtered().get(self.selected).map(|s| (*s).clone());
                 chosen.map_or(PickerOutcome::None, PickerOutcome::Choose)
             }
-            KeyCode::Backspace => {
-                self.filter.pop();
-                self.selected = 0;
-                PickerOutcome::None
-            }
-            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
-                self.filter.push(c);
-                self.selected = 0;
-                PickerOutcome::None
-            }
             _ => PickerOutcome::None,
         }
+    }
+
+    fn search_if_needed(&self) -> PickerOutcome {
+        if self.search_on_enter {
+            let keyword = self.filter.text().trim();
+            if !keyword.is_empty() {
+                return PickerOutcome::Search(keyword.to_owned());
+            }
+        }
+        PickerOutcome::None
     }
 
     fn move_by(&mut self, delta: isize) {
@@ -1100,32 +1122,32 @@ mod tests {
     fn form_slash_focuses_filter_and_filters_fields_live() {
         let mut f = sample();
         f.handle(chord(KeyCode::Char('/')));
-        assert!(f.filter_focused());
+        assert!(f.filter().focused());
         for c in "自启".chars() {
             assert!(matches!(
                 f.handle(chord(KeyCode::Char(c))),
                 FormOutcome::None
             ));
         }
-        assert_eq!(f.filter_text(), "自启");
+        assert_eq!(f.filter().text(), "自启");
         assert_eq!(f.visible_indices(), vec![1]);
         assert_eq!(f.selected, 1);
         // 过滤输入支持光标移动与中间编辑，实时重算可见字段
         f.handle(chord(KeyCode::Left));
         f.handle(chord(KeyCode::Char('x')));
-        assert_eq!(f.filter_text(), "自x启");
+        assert_eq!(f.filter().text(), "自x启");
         assert!(f.visible_indices().is_empty());
         f.handle(chord(KeyCode::Backspace));
-        assert_eq!(f.filter_text(), "自启");
+        assert_eq!(f.filter().text(), "自启");
         assert_eq!(f.visible_indices(), vec![1]);
         assert_eq!(f.selected, 1);
         // Enter 回到字段浏览态并保留过滤词
         f.handle(chord(KeyCode::Enter));
-        assert!(!f.filter_focused());
-        assert_eq!(f.filter_text(), "自启");
+        assert!(!f.filter().focused());
+        assert_eq!(f.filter().text(), "自启");
         // Esc 在浏览态先清过滤，再按一次才取消表单
         assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::None));
-        assert_eq!(f.filter_text(), "");
+        assert_eq!(f.filter().text(), "");
         assert_eq!(f.visible_indices(), vec![0, 1]);
         assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::Cancel));
     }
@@ -1138,8 +1160,8 @@ mod tests {
             f.handle(chord(KeyCode::Char(c)));
         }
         assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::None));
-        assert!(!f.filter_focused());
-        assert_eq!(f.filter_text(), "");
+        assert!(!f.filter().focused());
+        assert_eq!(f.filter().text(), "");
         assert_eq!(f.visible_indices(), vec![0, 1]);
         assert_eq!(f.selected, 0);
     }
@@ -1243,21 +1265,50 @@ mod tests {
     }
 
     #[test]
-    fn picker_filters() {
+    fn picker_filters_after_slash() {
         let mut p = Picker::new("t", vec!["1.20.1".into(), "1.21.1".into()]);
+        p.handle(chord(KeyCode::Char('/')));
         for c in "21".chars() {
             p.handle(chord(KeyCode::Char(c)));
         }
-        assert_eq!(p.filter, "21");
+        assert_eq!(p.filter().text(), "21");
         let filtered = p.filtered();
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0], "1.21.1");
     }
 
     #[test]
+    fn picker_opens_unfocused_and_navigates_with_jk() {
+        let mut p = Picker::new("t", vec!["alpha".into(), "beta".into()]);
+        assert!(!p.filter().focused());
+        p.handle(chord(KeyCode::Char('j')));
+        assert_eq!(p.selected, 1);
+        assert!(p.filter().is_empty());
+        p.handle(chord(KeyCode::Char('k')));
+        assert_eq!(p.selected, 0);
+        p.handle(chord(KeyCode::Char('b')));
+        assert!(p.filter().is_empty());
+        p.handle(chord(KeyCode::Char('/')));
+        assert!(p.filter().focused());
+        p.handle(chord(KeyCode::Char('b')));
+        assert_eq!(p.filter().text(), "b");
+        assert_eq!(p.filtered().len(), 1);
+        p.handle(chord(KeyCode::Enter));
+        assert!(!p.filter().focused());
+        assert_eq!(p.filter().text(), "b");
+        assert!(matches!(p.handle(chord(KeyCode::Esc)), PickerOutcome::None));
+        assert!(p.filter().is_empty());
+        assert!(matches!(
+            p.handle(chord(KeyCode::Esc)),
+            PickerOutcome::Cancel
+        ));
+    }
+
+    #[test]
     fn picker_search_on_enter_uses_filter_until_cleared() {
         let mut p = Picker::new("t", vec![]);
         p.search_on_enter = true;
+        p.handle(chord(KeyCode::Char('/')));
         for c in "opt".chars() {
             p.handle(chord(KeyCode::Char(c)));
         }
@@ -1266,7 +1317,7 @@ mod tests {
             _ => panic!("expected search"),
         }
         // 无输入时回车仍是选中（空列表 → None，不误触发搜索）
-        p.filter.clear();
+        p.filter.reset();
         assert!(matches!(
             p.handle(chord(KeyCode::Enter)),
             PickerOutcome::None

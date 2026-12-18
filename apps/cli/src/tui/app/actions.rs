@@ -376,7 +376,7 @@ impl App {
                 self.backup_selection = ids.into_iter().collect();
                 self.backup_pane = BackupPane::Snapshots;
                 self.backup_selected = full_index + 1;
-                self.filter.clear();
+                self.filter.reset();
                 self.mode = Mode::Select;
                 self.set_toast(pick(
                     self.lang,

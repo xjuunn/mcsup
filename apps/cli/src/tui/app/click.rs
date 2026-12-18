@@ -18,9 +18,17 @@ impl App {
         }
         // 在输入 / 搜索态点击其他区域时先回到 Normal，避免焦点与输入态错位
         if matches!(self.mode, Mode::Insert | Mode::Search)
-            && !matches!(target, ClickTarget::Enter | ClickTarget::Escape)
-            && !matches!(target, ClickTarget::Action(Action::FocusInput))
+            && !matches!(
+                target,
+                ClickTarget::Enter
+                    | ClickTarget::Escape
+                    | ClickTarget::Action(Action::FocusInput)
+                    | ClickTarget::PageFilter
+            )
         {
+            if self.mode == Mode::Search {
+                self.filter.blur();
+            }
             self.mode = Mode::Normal;
         }
         match target {
@@ -100,6 +108,17 @@ impl App {
             ClickTarget::FormFilter => {
                 if let Some(Modal::Form { form, .. }) = self.modal.as_mut() {
                     form.begin_filter();
+                }
+            }
+            ClickTarget::PickerFilter => {
+                if let Some(Modal::Picker { picker, .. }) = self.modal.as_mut() {
+                    picker.begin_filter();
+                }
+            }
+            ClickTarget::PageFilter => {
+                if self.tab != Tab::Help {
+                    self.filter.focus();
+                    self.mode = Mode::Search;
                 }
             }
             ClickTarget::Enter => self.handle_chord(Chord {
