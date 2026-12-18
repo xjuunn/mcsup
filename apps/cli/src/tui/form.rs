@@ -10,6 +10,7 @@
 
 use crossterm::event::{KeyCode, KeyModifiers};
 
+use super::edit::LineEdit;
 use super::keys::Chord;
 
 /// 内联选择字段允许的最大选项数；超过则回车打开选择列表
@@ -203,6 +204,17 @@ impl Field {
         }
     }
 
+    fn matches_filter(&self, needle_lower: &str) -> bool {
+        [
+            self.key.as_str(),
+            self.label.as_str(),
+            self.value.as_str(),
+            self.display_value(),
+        ]
+        .iter()
+        .any(|text| text.to_lowercase().contains(needle_lower))
+    }
+
     fn validate(&self) -> Result<(), FieldIssue> {
         if self.optional && self.value.trim().is_empty() {
             return Ok(());
@@ -259,6 +271,10 @@ pub(crate) struct Form {
     edit_cursor: usize,
     /// 当前字段的校验错误（编辑确认 / 保存校验失败时展示）
     issue: Option<FieldIssue>,
+    /// 顶部过滤输入缓冲（实时匹配字段键 / 标签 / 值）
+    filter: LineEdit,
+    /// 过滤输入是否聚焦（`/` 或点击输入框进入）
+    filter_focused: bool,
 }
 
 /// 处理一个按键后的结果
@@ -287,6 +303,8 @@ impl Form {
             edit_backup: None,
             edit_cursor: 0,
             issue: None,
+            filter: LineEdit::new(),
+            filter_focused: false,
         }
     }
 
@@ -305,6 +323,45 @@ impl Form {
         self.fields
             .get(self.selected)
             .is_some_and(Field::needs_list)
+    }
+
+    /// 过滤输入文本
+    pub(crate) fn filter_text(&self) -> &str {
+        self.filter.text()
+    }
+
+    /// 过滤输入光标（字符下标）
+    pub(crate) fn filter_cursor(&self) -> usize {
+        self.filter.cursor()
+    }
+
+    /// 过滤输入是否聚焦
+    pub(crate) fn filter_focused(&self) -> bool {
+        self.filter_focused
+    }
+
+    /// 当前过滤词下可见的字段下标（保持原顺序）
+    pub(crate) fn visible_indices(&self) -> Vec<usize> {
+        let needle = self.filter.text().trim().to_lowercase();
+        if needle.is_empty() {
+            return (0..self.fields.len()).collect();
+        }
+        self.fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| field.matches_filter(&needle))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// 聚焦顶部过滤输入（结束正在进行的行内编辑，保留当前值）
+    pub(crate) fn begin_filter(&mut self) {
+        if self.editing.is_some() {
+            self.editing = None;
+            self.edit_backup = None;
+        }
+        self.filter_focused = true;
+        self.issue = None;
     }
 
     /// 是否正在行内编辑
@@ -331,6 +388,7 @@ impl Form {
             self.editing = None;
             self.edit_backup = None;
         }
+        self.filter_focused = false;
         self.selected = index;
         self.issue = None;
     }
@@ -343,6 +401,7 @@ impl Form {
         self.editing = Some(self.selected);
         self.edit_backup = Some(field.value.clone());
         self.edit_cursor = field.value.chars().count();
+        self.filter_focused = false;
         self.issue = None;
         true
     }
@@ -357,14 +416,31 @@ impl Form {
 
     /// 处理按键
     pub(crate) fn handle(&mut self, chord: Chord) -> FormOutcome {
+        if self.filter_focused {
+            return self.handle_filtering(chord);
+        }
         if self.editing.is_some() {
             return self.handle_editing(chord);
         }
         match chord.code {
-            KeyCode::Esc => return FormOutcome::Cancel,
+            KeyCode::Esc => {
+                if !self.filter.is_empty() {
+                    self.filter.clear();
+                    self.selected = self.first_visible();
+                    self.issue = None;
+                    return FormOutcome::None;
+                }
+                return FormOutcome::Cancel;
+            }
+            KeyCode::Char('/') if !chord.mods.contains(KeyModifiers::CONTROL) => {
+                self.begin_filter();
+            }
             KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => self.prev(),
             KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => self.next(),
             KeyCode::Enter => {
+                if !self.visible_indices().contains(&self.selected) {
+                    return FormOutcome::None;
+                }
                 if self.selected_needs_list() {
                     return FormOutcome::OpenList {
                         field: self.selected,
@@ -373,28 +449,72 @@ impl Form {
                 self.begin_edit();
             }
             KeyCode::Char('s') if chord.mods.contains(KeyModifiers::CONTROL) => {
-                if let Err((index, issue)) = self.validate_all() {
-                    self.selected = index;
-                    self.begin_edit();
-                    self.issue = Some(issue);
-                    return FormOutcome::None;
-                }
-                self.issue = None;
-                return FormOutcome::Submit(self.collect());
+                return self.submit_checked();
             }
-            KeyCode::Char('S') => {
-                if let Err((index, issue)) = self.validate_all() {
-                    self.selected = index;
-                    self.begin_edit();
-                    self.issue = Some(issue);
-                    return FormOutcome::None;
-                }
-                self.issue = None;
-                return FormOutcome::Submit(self.collect());
-            }
+            KeyCode::Char('S') => return self.submit_checked(),
             _ => {}
         }
         FormOutcome::None
+    }
+
+    fn submit_checked(&mut self) -> FormOutcome {
+        if let Err((index, issue)) = self.validate_all() {
+            if !self.filter.is_empty() && !self.visible_indices().contains(&index) {
+                self.filter.clear();
+            }
+            self.selected = index;
+            self.begin_edit();
+            self.issue = Some(issue);
+            return FormOutcome::None;
+        }
+        self.issue = None;
+        FormOutcome::Submit(self.collect())
+    }
+
+    fn handle_filtering(&mut self, chord: Chord) -> FormOutcome {
+        let mut changed = false;
+        match chord.code {
+            KeyCode::Esc => {
+                self.filter.clear();
+                self.filter_focused = false;
+                self.selected = self.first_visible();
+                self.issue = None;
+            }
+            KeyCode::Enter => {
+                self.filter_focused = false;
+                self.issue = None;
+            }
+            KeyCode::Up | KeyCode::BackTab => self.prev(),
+            KeyCode::Down | KeyCode::Tab => self.next(),
+            KeyCode::Left => self.filter.move_left(),
+            KeyCode::Right => self.filter.move_right(),
+            KeyCode::Home => self.filter.move_home(),
+            KeyCode::End => self.filter.move_end(),
+            KeyCode::Backspace => {
+                self.filter.backspace();
+                changed = true;
+            }
+            KeyCode::Delete => {
+                self.filter.delete();
+                changed = true;
+            }
+            KeyCode::Char(c) if !chord.mods.contains(KeyModifiers::CONTROL) => {
+                self.filter.insert_char(c);
+                changed = true;
+            }
+            _ => {}
+        }
+        if changed {
+            self.issue = None;
+            if !self.visible_indices().contains(&self.selected) {
+                self.selected = self.first_visible();
+            }
+        }
+        FormOutcome::None
+    }
+
+    fn first_visible(&self) -> usize {
+        self.visible_indices().into_iter().next().unwrap_or(0)
     }
 
     fn handle_editing(&mut self, chord: Chord) -> FormOutcome {
@@ -497,19 +617,28 @@ impl Form {
     }
 
     fn next(&mut self) {
-        let n = self.fields.len();
-        if n > 0 {
-            self.selected = (self.selected + 1) % n;
-            self.issue = None;
-        }
+        self.move_visible(1);
     }
 
     fn prev(&mut self) {
-        let n = self.fields.len();
-        if n > 0 {
-            self.selected = (self.selected + n - 1) % n;
-            self.issue = None;
+        self.move_visible(-1);
+    }
+
+    fn move_visible(&mut self, delta: isize) {
+        let visible = self.visible_indices();
+        let n = visible.len();
+        if n == 0 {
+            return;
         }
+        let pos = visible
+            .iter()
+            .position(|&index| index == self.selected)
+            .unwrap_or(0);
+        let next = (pos.cast_signed() + delta)
+            .rem_euclid(n.cast_signed())
+            .cast_unsigned();
+        self.selected = visible[next];
+        self.issue = None;
     }
 }
 
@@ -965,6 +1094,111 @@ mod tests {
         assert_eq!(field.display_value(), "全量");
         cycle_choice(&mut field, 1);
         assert_eq!(field.value, "incremental");
+    }
+
+    #[test]
+    fn form_slash_focuses_filter_and_filters_fields_live() {
+        let mut f = sample();
+        f.handle(chord(KeyCode::Char('/')));
+        assert!(f.filter_focused());
+        for c in "自启".chars() {
+            assert!(matches!(
+                f.handle(chord(KeyCode::Char(c))),
+                FormOutcome::None
+            ));
+        }
+        assert_eq!(f.filter_text(), "自启");
+        assert_eq!(f.visible_indices(), vec![1]);
+        assert_eq!(f.selected, 1);
+        // 过滤输入支持光标移动与中间编辑，实时重算可见字段
+        f.handle(chord(KeyCode::Left));
+        f.handle(chord(KeyCode::Char('x')));
+        assert_eq!(f.filter_text(), "自x启");
+        assert!(f.visible_indices().is_empty());
+        f.handle(chord(KeyCode::Backspace));
+        assert_eq!(f.filter_text(), "自启");
+        assert_eq!(f.visible_indices(), vec![1]);
+        assert_eq!(f.selected, 1);
+        // Enter 回到字段浏览态并保留过滤词
+        f.handle(chord(KeyCode::Enter));
+        assert!(!f.filter_focused());
+        assert_eq!(f.filter_text(), "自启");
+        // Esc 在浏览态先清过滤，再按一次才取消表单
+        assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::None));
+        assert_eq!(f.filter_text(), "");
+        assert_eq!(f.visible_indices(), vec![0, 1]);
+        assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::Cancel));
+    }
+
+    #[test]
+    fn form_filter_input_esc_clears_and_enter_confirms() {
+        let mut f = sample();
+        f.handle(chord(KeyCode::Char('/')));
+        for c in "ram".chars() {
+            f.handle(chord(KeyCode::Char(c)));
+        }
+        assert!(matches!(f.handle(chord(KeyCode::Esc)), FormOutcome::None));
+        assert!(!f.filter_focused());
+        assert_eq!(f.filter_text(), "");
+        assert_eq!(f.visible_indices(), vec![0, 1]);
+        assert_eq!(f.selected, 0);
+    }
+
+    #[test]
+    fn form_filter_navigates_and_edits_visible_fields_only() {
+        let mut f = Form::new(
+            "t",
+            vec![
+                Field::text("server-name", "server-name", "survival"),
+                Field::text("online-mode", "online-mode", "false"),
+                Field::text("motd", "motd", "hello"),
+            ],
+        );
+        f.handle(chord(KeyCode::Char('/')));
+        // 大小写不敏感匹配键名 / 标签
+        for c in "ONLINE".chars() {
+            f.handle(chord(KeyCode::Char(c)));
+        }
+        assert_eq!(f.visible_indices(), vec![1]);
+        assert_eq!(f.selected, 1);
+        // 过滤态上下键只在可见字段间移动
+        f.handle(chord(KeyCode::Down));
+        assert_eq!(f.selected, 1);
+        f.handle(chord(KeyCode::Enter));
+        f.handle(chord(KeyCode::Enter));
+        assert!(f.is_editing());
+        assert_eq!(f.editing(), Some(1));
+        for _ in 0.."false".len() {
+            f.handle(chord(KeyCode::Backspace));
+        }
+        for c in "true".chars() {
+            f.handle(chord(KeyCode::Char(c)));
+        }
+        f.handle(chord(KeyCode::Enter));
+        assert!(!f.is_editing());
+        assert_eq!(f.fields[1].value, "true");
+        assert_eq!(f.fields[0].value, "survival");
+        assert_eq!(f.fields[2].value, "hello");
+    }
+
+    #[test]
+    fn form_filter_matches_values_and_no_match_ignores_enter() {
+        let mut f = sample();
+        f.handle(chord(KeyCode::Char('/')));
+        for c in "2048".chars() {
+            f.handle(chord(KeyCode::Char(c)));
+        }
+        assert_eq!(f.visible_indices(), vec![0]);
+        assert_eq!(f.selected, 0);
+        f.handle(chord(KeyCode::Esc));
+        f.handle(chord(KeyCode::Char('/')));
+        for c in "missing".chars() {
+            f.handle(chord(KeyCode::Char(c)));
+        }
+        assert!(f.visible_indices().is_empty());
+        f.handle(chord(KeyCode::Enter));
+        assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
+        assert!(!f.is_editing());
     }
 
     #[test]

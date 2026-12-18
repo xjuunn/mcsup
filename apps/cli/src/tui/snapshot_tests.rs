@@ -107,6 +107,39 @@ fn console_input_shows_typed_value() {
 }
 
 #[test]
+fn server_props_form_shows_filter_input_and_narrows_rows() {
+    use crate::tui::action_id::ActionId;
+    use crate::tui::keys::{Action, Chord};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::Run(ActionId::ServerProps));
+    let text = render_app(100, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("按/过滤"), "顶部过滤输入框缺失:\n{text}");
+    assert!(text.contains("server-name"), "字段列表缺失:\n{text}");
+    assert!(text.contains("online-mode"), "字段列表缺失:\n{text}");
+
+    app.handle_chord(Chord {
+        code: KeyCode::Char('/'),
+        mods: KeyModifiers::NONE,
+    });
+    for c in "online".chars() {
+        app.handle_chord(Chord {
+            code: KeyCode::Char(c),
+            mods: KeyModifiers::NONE,
+        });
+    }
+    let text = render_app(100, 30, &app).join("\n");
+    assert!(text.contains("online"), "过滤输入文本缺失:\n{text}");
+    assert!(text.contains("online-mode"), "匹配字段缺失:\n{text}");
+    assert!(
+        !text.contains("server-name"),
+        "未匹配字段应隐藏在过滤结果之外:\n{text}"
+    );
+}
+
+#[test]
 fn narrow_tab_bar_scrolls_to_active_tab() {
     use crate::tui::keys::Action;
 

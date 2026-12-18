@@ -226,6 +226,19 @@ fn server_settings_without_source_toasts() {
     assert!(a.toast.is_some());
 }
 
+fn form_filter_target(app: &App) -> ClickTarget {
+    let backend = ratatui::backend::TestBackend::new(100, 30);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    let mut hits = crate::tui::hit::HitMap::new();
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, app, &mut hits))
+        .expect("draw");
+    let (x, y) = hits
+        .first_hit_matching(|t| matches!(t, ClickTarget::FormFilter))
+        .expect("filter input should be clickable");
+    hits.hit(x, y).expect("click filter input")
+}
+
 fn form_arrow_target(app: &App, code: KeyCode) -> ClickTarget {
     let backend = ratatui::backend::TestBackend::new(100, 30);
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
@@ -1368,6 +1381,77 @@ fn server_props_form_edits_and_saves_only_changed_entries() {
             .unwrap_or_default()
             .contains("已写入 1 项属性")
     );
+}
+
+#[test]
+fn server_props_filter_shortcut_narrows_fields_and_edits() {
+    let (mut a, saved) = props_app(vec![
+        ("server-name".to_owned(), "survival".to_owned()),
+        ("online-mode".to_owned(), "false".to_owned()),
+        ("motd".to_owned(), "A server".to_owned()),
+    ]);
+    a.apply(Action::Run(ActionId::ServerProps));
+    // `/` 直接聚焦顶部过滤输入，输入实时过滤
+    a.handle_chord(chord(KeyCode::Char('/')));
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => assert!(form.filter_focused()),
+        _ => panic!("expected server properties form"),
+    }
+    for c in "online".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => {
+            assert_eq!(form.filter_text(), "online");
+            assert_eq!(form.visible_indices(), vec![1]);
+            assert_eq!(form.selected, 1);
+        }
+        _ => panic!("expected server properties form"),
+    }
+    // 确认过滤后，回车编辑过滤出的属性
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(chord(KeyCode::Enter));
+    for _ in 0.."false".len() {
+        a.handle_chord(chord(KeyCode::Backspace));
+    }
+    for c in "true".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(ctrl_s());
+    assert!(a.modal.is_none());
+    assert_eq!(
+        *saved.lock().unwrap(),
+        vec![vec![("online-mode".to_owned(), "true".to_owned())]]
+    );
+}
+
+#[test]
+fn server_props_filter_row_is_clickable_and_focuses_input() {
+    let (mut a, _saved) = props_app(vec![
+        ("server-name".to_owned(), "survival".to_owned()),
+        ("online-mode".to_owned(), "false".to_owned()),
+        ("motd".to_owned(), "A server".to_owned()),
+    ]);
+    a.apply(Action::Run(ActionId::ServerProps));
+    let target = form_filter_target(&a);
+    assert_eq!(target, ClickTarget::FormFilter);
+    a.handle_click(target);
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => assert!(form.filter_focused()),
+        _ => panic!("expected server properties form"),
+    }
+    for c in "motd".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    match &a.modal {
+        Some(Modal::Form { form, .. }) => {
+            assert_eq!(form.filter_text(), "motd");
+            assert_eq!(form.visible_indices(), vec![2]);
+            assert_eq!(form.selected, 2);
+        }
+        _ => panic!("expected server properties form"),
+    }
 }
 
 #[test]

@@ -25,6 +25,8 @@ pub(crate) enum ClickTarget {
     PickerChoose(usize),
     /// 表单弹窗中点击某一字段行
     FormRow(usize),
+    /// 表单弹窗顶部过滤输入框（点击聚焦）
+    FormFilter,
     /// 备份页切换某份快照的多选状态
     BackupToggle(usize),
     /// Mod 页切换某个内部视图

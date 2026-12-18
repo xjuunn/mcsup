@@ -97,6 +97,11 @@ impl App {
                     form.select(index);
                 }
             }
+            ClickTarget::FormFilter => {
+                if let Some(Modal::Form { form, .. }) = self.modal.as_mut() {
+                    form.begin_filter();
+                }
+            }
             ClickTarget::Enter => self.handle_chord(Chord {
                 code: KeyCode::Enter,
                 mods: KeyModifiers::NONE,
