@@ -135,13 +135,22 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 操作 | 键 |
 | --- | --- |
 | 选择字段 | `↑` / `↓` 或 `j` / `k`（也支持 `Tab` / `Shift+Tab`） |
+| 聚焦过滤输入 | `/` 或点击顶部过滤输入框 |
+| 过滤输入 | 字符 / `Backspace` / `Delete` / `←` `→` / `Home` `End`，实时过滤可见字段（匹配键名 / 标签 / 值，大小写不敏感） |
+| 过滤输入中移动字段 | `↑` / `↓`、`Tab` / `Shift+Tab`，在过滤后的可见字段间循环 |
+| 过滤输入确认 | `Enter`（保留过滤词并回到字段浏览态） |
+| 过滤输入取消 / 清除 | `Esc`（清空过滤词并回到字段浏览态） |
 | 进入行内编辑 / 打开选择列表 | `Enter` |
 | 编辑态确认 | `Enter` |
 | 编辑态取消（还原原值） | `Esc` |
 | 文本编辑 | 字符 / `Backspace` / `Delete` / `←` `→` / `Home` `End` |
 | 少量选择项切换 | 编辑态 `←` / `→`、`h` / `l`、`Tab` / `Shift+Tab`、`↑` / `↓`、空格 |
 | 保存全部修改 | `Ctrl+S`（或 `S`） |
-| 取消整个表单 | 浏览态 `Esc` |
+| 取消整个表单 | 浏览态 `Esc`（存在过滤词时先清除过滤，再按一次取消） |
+
+表单顶部固定显示过滤输入框（全部 `Form` 共用）：输入实时收窄字段列表，过滤后导航与
+编辑只作用于可见字段，`Ctrl+S` 仍提交全部字段；校验失败的目标字段被过滤隐藏时自动
+清除过滤并定位过去。
 
 字段校验与动态选项：
 
@@ -180,7 +189,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 
 - 服务设置（`Space S`）：Java 大版本、内存、自启，列表行内编辑后 `Ctrl+S` 保存，经 `ServerSettingsService` 落盘。
 - 服务器属性（`Space e` / 服务器页菜单 `e`）：以 `Form` 列出 `server.properties` 的全部键值，
-  行内编辑后 `Ctrl+S` 只写入相对打开时发生改动的项并提示「重启生效」；无改动时提示未修改。
+  顶部过滤输入框可按属性名 / 值实时筛选，行内编辑后 `Ctrl+S` 只写入相对打开时发生改动的项并提示「重启生效」；无改动时提示未修改。
   读写复用 `commands::props` 的本地 / 远端后端；文件尚未生成时不打开空表单而是提示首次启动后生成。
 - 新建服务器（`Space N` / 服务器页菜单 `N`）：与 CLI 同序 —— `Picker` 选变体（选中后弹窗
   原地转「加载中」）→ 版本就绪后同弹窗 `Picker` 选版本 → `Form` 输入名称 → 后台登记并下载核心。
@@ -282,7 +291,8 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 - 备份页复用 `SelectServer` / `SelectRow` 命中区选择服务器与快照并切换焦点。
 - `ClickTarget`：只描述「点到了什么」——`Action`（页签 / 面板聚焦）、
   `MenuAction`、`OpenMenu`、`SelectServer`、`SelectRow`、`PickerChoose`、
-  `Enter` / `Escape`、`Key(Chord)`（which-key 项）、`DismissNotice`；
+  `Enter` / `Escape`、`Key(Chord)`（which-key 项）、`FormFilter`、
+  `DismissNotice`；
   业务判定与状态迁移仍由 `App::handle_click` 转成既有 `Action` / 模态流程。
 - `run` 持有 `HitMap`，每帧 `ui::draw(frame, &app, &mut hits)` 重建；左键单击
   命中后交给 `App::handle_click`，400ms 内同目标双击交给 `App::handle_double_click`
@@ -291,7 +301,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
   中的全部菜单项、服务器列表行、非 Servers 页行项、备份页快照行与多选复选框、
   左右面板（点击聚焦列表 / 控制台）、
   控制台输入区（聚焦并进入 Insert）、which-key 子菜单项、通知面板（点击关闭当前通知）、
-  表单 / 确认 / 选择器 / 信息浮层按钮与选项。
+  表单顶部过滤输入框（点击聚焦）与表单 / 确认 / 选择器 / 信息浮层按钮与选项。
 - `RenderCtx` 统一携带 `theme` / `lang` / `hits`，组件签名不再逐个追加点击参数；
   行命中统一走 `hit::row_rect` / `hit::span_rect`，与布局同源。
 

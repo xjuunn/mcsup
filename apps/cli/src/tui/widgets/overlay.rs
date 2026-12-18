@@ -474,7 +474,61 @@ pub(crate) fn info_modal(
     );
 }
 
-/// 表格式表单模态：显示全部字段列表，上下/jk 选择，回车进入行内编辑或选择列表
+/// 表单顶部过滤输入框：`/` 或点击聚焦，输入实时过滤字段
+fn render_form_filter(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &mut RenderCtx<'_>,
+    form: &crate::tui::form::Form,
+) {
+    let theme = ctx.theme;
+    let lang = ctx.lang;
+    let focused = form.filter_focused();
+    let row_bg = theme.header_bg;
+    ctx.hits.add(area, ClickTarget::FormFilter);
+    let prompt_style = if focused {
+        Style::default()
+            .fg(theme.accent)
+            .bg(row_bg)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.dim).bg(row_bg)
+    };
+    let prompt_w = 3usize; // " / "
+    let avail = (area.width as usize).saturating_sub(prompt_w);
+    let mut spans = vec![Span::styled(" / ", prompt_style)];
+    if focused {
+        let (shown, caret) =
+            crate::tui::edit::visible_window(form.filter_text(), form.filter_cursor(), avail);
+        spans.push(Span::styled(
+            shown,
+            Style::default().fg(theme.fg).bg(row_bg),
+        ));
+        if avail > 0 && area.height > 0 {
+            let x = area
+                .x
+                .saturating_add(u16::try_from(prompt_w + caret).unwrap_or(u16::MAX))
+                .min(area.right().saturating_sub(1));
+            frame.set_cursor_position(ratatui::layout::Position::new(x, area.y));
+        }
+    } else if form.filter_text().is_empty() {
+        spans.push(Span::styled(
+            pick(lang, "按 / 过滤", "press / to filter"),
+            Style::default().fg(theme.faint).bg(row_bg),
+        ));
+    } else {
+        spans.push(Span::styled(
+            truncate(form.filter_text(), avail),
+            Style::default().fg(theme.fg).bg(row_bg),
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().bg(row_bg)),
+        area,
+    );
+}
+
+/// 表格式表单模态：显示全部字段列表，顶部过滤输入，上下/jk 选择，回车进入行内编辑或选择列表
 #[allow(clippy::too_many_lines)] // 列表、行内编辑、校验提示与按钮布局集中展示更直观
 pub(crate) fn form_modal(
     frame: &mut Frame<'_>,
@@ -487,12 +541,13 @@ pub(crate) fn form_modal(
     let width = area.width.min(72);
     let issue = form.issue();
     let issue_rows = u16::from(issue.is_some());
-    let max_visible = usize::from(area.height.saturating_sub(4 + issue_rows).max(1));
-    let total = form.fields.len();
+    let visible = form.visible_indices();
+    let total = visible.len();
+    let max_visible = usize::from(area.height.saturating_sub(5 + issue_rows).max(1));
     let visible_rows = total.clamp(1, max_visible);
     let height = u16::try_from(visible_rows)
         .unwrap_or(u16::MAX)
-        .saturating_add(3 + issue_rows)
+        .saturating_add(4 + issue_rows)
         .min(area.height);
     let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
     let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
@@ -516,24 +571,32 @@ pub(crate) fn form_modal(
         return;
     }
     let rows = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Min(0),
         Constraint::Length(issue_rows),
         Constraint::Length(1),
     ])
     .split(inner);
-    let content = rows[0];
-    let issue_area = rows[1];
-    let footer = rows[2];
+    let filter_area = rows[0];
+    let content = rows[1];
+    let issue_area = rows[2];
+    let footer = rows[3];
 
-    let offset = if form.selected >= visible_rows {
-        form.selected + 1 - visible_rows
+    render_form_filter(frame, filter_area, ctx, form);
+
+    let selected_pos = visible
+        .iter()
+        .position(|&index| index == form.selected)
+        .unwrap_or(0);
+    let offset = if selected_pos >= visible_rows {
+        selected_pos + 1 - visible_rows
     } else {
         0
     };
     let label_w = max_width(form.fields.iter().map(|f| f.label.as_str()));
     let inner_w = content.width as usize;
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(visible_rows);
-    for i in offset..(offset + visible_rows).min(total) {
+    for (row, &i) in visible.iter().skip(offset).take(visible_rows).enumerate() {
         let Some(field) = form.fields.get(i) else {
             break;
         };
@@ -588,7 +651,7 @@ pub(crate) fn form_modal(
         ]));
         let y = content
             .y
-            .saturating_add(u16::try_from(i - offset).unwrap_or(u16::MAX));
+            .saturating_add(u16::try_from(row).unwrap_or(u16::MAX));
         if y < content.bottom() {
             ctx.hits.add(
                 Rect::new(content.x, y, content.width, 1),
@@ -622,9 +685,14 @@ pub(crate) fn form_modal(
             }
         }
     }
-    if total == 0 {
+    if form.fields.is_empty() {
         lines.push(Line::from(Span::styled(
             pick(lang, "（无可设置项）", "(no settings)"),
+            Style::default().fg(theme.dim),
+        )));
+    } else if total == 0 {
+        lines.push(Line::from(Span::styled(
+            pick(lang, "（无匹配项）", "(no matches)"),
             Style::default().fg(theme.dim),
         )));
     }
