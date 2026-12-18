@@ -1977,6 +1977,22 @@ fn space_m_has_no_hidden_mod_menu() {
 }
 
 #[test]
+fn space_menu_submenu_click_enters_which_key() {
+    let mut a = app();
+    a.handle_click(ClickTarget::OpenMenu);
+    assert!(a.space_menu_open());
+    a.handle_click(ClickTarget::Key(chord(KeyCode::Char('V'))));
+    assert!(!a.space_menu_open());
+    assert_eq!(a.prefix, vec![keys::SPACE, chord(KeyCode::Char('V'))]);
+    assert!(
+        a.which_key()
+            .iter()
+            .any(|(next, _)| *next == chord(KeyCode::Char('t'))),
+        "点击菜单中的 V 应进入视图子菜单"
+    );
+}
+
+#[test]
 fn click_modal_enter_and_escape_use_existing_modal_flow() {
     let mut a = app();
     a.apply(Action::Run(ActionId::ServerRemove));

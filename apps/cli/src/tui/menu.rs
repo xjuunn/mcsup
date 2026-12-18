@@ -29,15 +29,24 @@ const fn item(key: char, zh: &'static str, en: &'static str, action: Action) -> 
     }
 }
 
-/// 菜单面板中的一行（含当前页动作与全局 Space 动作）
+/// 菜单面板项点击后的行为
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PanelAction {
+    /// 直接执行动作
+    Action(Action),
+    /// 进入子菜单前缀
+    Key(Chord),
+}
+
+/// 菜单面板中的一行（含当前页动作与全局 Space 入口）
 #[derive(Debug, Clone)]
 pub(crate) struct PanelItem {
     /// 显示用的按键标签（单键或 `Space` 后的组合键）
     pub(crate) key: String,
     /// 当前语言的说明
     pub(crate) desc: String,
-    /// 点击后执行的动作
-    pub(crate) action: Action,
+    /// 点击后的行为
+    pub(crate) action: PanelAction,
 }
 
 static SERVER_MENU: &[MenuItem] = &[
@@ -362,7 +371,7 @@ pub(crate) fn items_for(
     list
 }
 
-/// 菜单面板项：当前页菜单 + 全部全局 Space 绑定（统一展示，禁止隐藏快捷键）
+/// 菜单面板项：当前页菜单 + 全局 Space 一级入口（子菜单折叠为组键）
 pub(crate) fn panel_items_for(
     tab: Tab,
     backup_has_selection: bool,
@@ -374,18 +383,22 @@ pub(crate) fn panel_items_for(
         .map(|item| PanelItem {
             key: item.key.label(),
             desc: item.desc.get(lang).to_owned(),
-            action: item.action,
+            action: PanelAction::Action(item.action),
         })
         .collect();
-    for (key, desc, action) in keys::space_bindings() {
+    for entry in keys::space_bindings() {
+        let (key, desc, action) = match entry {
+            keys::SpaceEntry::Action { key, desc, action } => {
+                (key, desc.get(lang).to_owned(), PanelAction::Action(action))
+            }
+            keys::SpaceEntry::Submenu { key, desc, chord } => {
+                (key, desc.get(lang).to_owned(), PanelAction::Key(chord))
+            }
+        };
         if list.iter().any(|item| item.key == key) {
             continue;
         }
-        list.push(PanelItem {
-            key,
-            desc: desc.get(lang).to_owned(),
-            action,
-        });
+        list.push(PanelItem { key, desc, action });
     }
     list
 }
@@ -506,9 +519,38 @@ mod tests {
                     item.key.label()
                 );
             }
-            for (key, _, _) in keys::space_bindings() {
-                assert!(keys.contains(&key), "{tab:?} 菜单面板缺少 Space 绑定 {key}");
+            for entry in keys::space_bindings() {
+                let key = match entry {
+                    keys::SpaceEntry::Action { key, .. }
+                    | keys::SpaceEntry::Submenu { key, .. } => key,
+                };
+                assert!(keys.contains(&key), "{tab:?} 菜单面板缺少 Space 入口 {key}");
             }
         }
+    }
+
+    #[test]
+    fn panel_collapses_global_submenus_to_group_key() {
+        let panel = panel_items_for(Tab::Servers, false, false, Lang::Zh);
+        let keys: Vec<&str> = panel.iter().map(|item| item.key.as_str()).collect();
+        assert!(keys.contains(&"V"));
+        for leaf in ["V t", "V s", "V c", "V z", "V h"] {
+            assert!(!keys.contains(&leaf), "菜单面板不应展开二级键 {leaf}");
+        }
+        let view = panel
+            .iter()
+            .find(|item| item.key == "V")
+            .expect("view submenu entry");
+        assert_eq!(view.desc, "视图");
+        assert!(matches!(
+            view.action,
+            PanelAction::Key(chord) if chord == k('V')
+        ));
+        let en = panel_items_for(Tab::Servers, false, false, Lang::En);
+        let view = en
+            .iter()
+            .find(|item| item.key == "V")
+            .expect("view submenu entry");
+        assert_eq!(view.desc, "view");
     }
 }

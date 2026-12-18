@@ -9,7 +9,7 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::super::hit::{ClickTarget, span_rect};
 use super::super::keys::{self, Binding, Chord, Mode};
-use super::super::menu::PanelItem;
+use super::super::menu::{PanelAction, PanelItem};
 use super::super::render::RenderCtx;
 use super::super::theme::Theme;
 use super::{dw, filter_bar, max_width, pad, panel, truncate};
@@ -187,6 +187,10 @@ pub(crate) fn menu_panel(
                 .saturating_add(u16::try_from(c * (cell_w + gutter)).unwrap_or(u16::MAX));
             let y = inner.y.saturating_add(u16::try_from(r).unwrap_or(u16::MAX));
             if y < inner.bottom() {
+                let target = match item.action {
+                    PanelAction::Action(action) => ClickTarget::MenuAction(action),
+                    PanelAction::Key(chord) => ClickTarget::Key(chord),
+                };
                 ctx.hits.add(
                     Rect::new(
                         x,
@@ -194,7 +198,7 @@ pub(crate) fn menu_panel(
                         u16::try_from(cell_w).unwrap_or(u16::MAX).min(inner.width),
                         1,
                     ),
-                    ClickTarget::MenuAction(item.action),
+                    target,
                 );
             }
         }

@@ -104,8 +104,9 @@ Help 页不显示过滤输入框。
 
 ## `Space` 菜单
 
-按 `Space` 打开屏幕中央菜单面板，面板统一展示当前页签的页面动作（见「页面菜单」）
-与全部全局 Space 动作；所有 Space 绑定都必须出现在面板中，禁止隐藏快捷键绑定。
+按 `Space` 打开屏幕中央菜单面板，面板展示当前页签的页面动作与全局 Space 一级入口；
+子菜单只显示组键（如 `V`），不在面板中展开二级键，按组键或点击后进入 which-key
+显示二级动作。所有 Space 绑定仍可通过一级入口进入，禁止隐藏快捷键绑定。
 页面动作只保留在 `menu.rs` 一份表里，旧的重复子菜单（`Space B/m/j/r/w/P/g/C`）
 已移除，对应操作通过当前页菜单完成。
 
@@ -114,13 +115,10 @@ Help 页不显示过滤输入框。
 | 键 | 动作 |
 | --- | --- |
 | `?` | 键位帮助 |
-| `V t` | 视图：切换主题 |
-| `V s` | 视图：切换排序 |
-| `V c` | 视图：列开关 |
-| `V z` | 视图：最大化面板 |
-| `V h` | 视图：隐藏侧栏 |
+| `V` | 视图子菜单：`t` 主题 · `s` 排序 · `c` 列开关 · `z` 最大化面板 · `h` 隐藏侧栏 |
 
-`Space V` 是视图前缀，二级键同时列在菜单面板与 which-key 中；`Esc`/超时取消。
+`Space V` 是视图前缀，菜单面板只显示 `V`；进入 `Space V` 后的 which-key 显示二级键；
+`Esc`/超时取消。
 
 ## 表单 / 选择浮层
 
@@ -276,8 +274,9 @@ Help 页不显示过滤输入框。
 ## 页面菜单
 
 底部栏默认只显示 `Space 菜单` 提示（不显示 NORMAL / INSERT 等模式徽标）；按
-`Space` 后在屏幕中央打开**菜单面板**展示当前页签动作与全部全局 Space 动作（多列网格，
-不挤在底栏里，项全部可见且可点击），未按 `Space` 时二级键不生效，防止误触。
+`Space` 后在屏幕中央打开**菜单面板**展示当前页签动作与全局 Space 一级入口（多列网格，
+不挤在底栏里，项全部可见且可点击；子菜单折叠为组键如 `V`，二级键进入 which-key 后显示），
+未按 `Space` 时二级键不生效，防止误触。
 菜单封装在 `tui/menu.rs`（数据表）与 `widgets::menu_panel`（面板渲染）/ `menu_bar`
 （底栏提示）中，`panel_items_for` 合并页面菜单与 `keys::space_bindings()`；
 `Space` 前缀下优先命中当前页菜单，再交给全局 Space 绑定。`Esc` 或点击面板外关闭菜单。
@@ -309,7 +308,7 @@ Help 页不显示过滤输入框。
 - `ClickTarget`：只描述「点到了什么」——`Action`（页签 / 面板聚焦）、
   `MenuAction`、`OpenMenu`、`SelectServer`、`SelectRow`、`PickerChoose`、
   `BackupToggle`、`ModView`、`ResourceChoose`、`FormFilter`、`PickerFilter`、
-  `PageFilter`、`Enter` / `Escape`、`Key(Chord)`（which-key 项）、`DismissNotice`；
+  `PageFilter`、`Enter` / `Escape`、`Key(Chord)`（菜单子菜单 / which-key 项）、`DismissNotice`；
   业务判定与状态迁移仍由 `App::handle_click` 转成既有 `Action` / 模态流程。
 - `run` 持有 `HitMap`，每帧 `ui::draw(frame, &app, &mut hits)` 重建；左键单击
   命中后交给 `App::handle_click`，400ms 内同目标双击交给 `App::handle_double_click`

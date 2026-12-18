@@ -623,10 +623,14 @@ pub(crate) fn continuations(
 
 /// 某前缀若是子菜单，返回组名
 fn menu_label(mode: Mode, prefix: &[Chord], lang: Lang) -> Option<&'static str> {
+    menu_desc(mode, prefix).map(|desc| desc.get(lang))
+}
+
+fn menu_desc(mode: Mode, prefix: &[Chord]) -> Option<BiText> {
     MENUS
         .iter()
         .find(|(m, keys, _)| *m == mode && *keys == prefix)
-        .map(|(_, _, label)| label.get(lang))
+        .map(|(_, _, label)| *label)
 }
 
 /// 全部绑定（供帮助页按模式列出）
@@ -634,15 +638,60 @@ pub(crate) fn all() -> &'static [Binding] {
     BINDINGS
 }
 
-/// `Space` 菜单中的全局绑定（去掉前导 `Space` 后的按键标签、说明、动作）
-///
-/// 这些项与当前页菜单一起显示在 Space 菜单面板，避免存在隐藏的 Space 快捷键。
-pub(crate) fn space_bindings() -> Vec<(String, BiText, Action)> {
-    BINDINGS
+/// `Space` 菜单中的全局一级入口
+pub(crate) enum SpaceEntry {
+    /// 直接动作（如 `Space ?`）
+    Action {
+        /// 去掉前导 `Space` 后的按键标签
+        key: String,
+        /// 双语说明
+        desc: BiText,
+        /// 动作
+        action: Action,
+    },
+    /// 子菜单入口（如 `Space V`），二级键不展开
+    Submenu {
+        /// 去掉前导 `Space` 后的按键标签
+        key: String,
+        /// 子菜单组名
+        desc: BiText,
+        /// 进入子菜单的下一键
+        chord: Chord,
+    },
+}
+
+/// `Space` 菜单中的全局入口：直接动作与折叠后的子菜单组键
+pub(crate) fn space_bindings() -> Vec<SpaceEntry> {
+    let mut entries = Vec::new();
+    for binding in BINDINGS
         .iter()
         .filter(|b| b.mode == Mode::Normal && b.keys.len() > 1 && b.keys.first() == Some(&SPACE))
-        .map(|b| (keys_label(&b.keys[1..]), b.desc, b.action))
-        .collect()
+    {
+        let rest = &binding.keys[1..];
+        let next = rest[0];
+        let key = next.label();
+        let exists = entries.iter().any(|entry| match entry {
+            SpaceEntry::Action { key: k, .. } | SpaceEntry::Submenu { key: k, .. } => k == &key,
+        });
+        if exists {
+            continue;
+        }
+        if rest.len() == 1 {
+            entries.push(SpaceEntry::Action {
+                key,
+                desc: binding.desc,
+                action: binding.action,
+            });
+        } else {
+            let desc = menu_desc(Mode::Normal, &[SPACE, next]).unwrap_or(binding.desc);
+            entries.push(SpaceEntry::Submenu {
+                key,
+                desc,
+                chord: next,
+            });
+        }
+    }
+    entries
 }
 
 #[cfg(test)]
@@ -695,6 +744,27 @@ mod tests {
         );
         let en = continuations(Mode::Normal, &[SPACE], Lang::En);
         assert!(en.iter().any(|(k, d)| *k == c('V') && *d == "view"));
+    }
+
+    #[test]
+    fn space_bindings_collapse_submenus_to_group_key() {
+        let entries = space_bindings();
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            SpaceEntry::Action { key, action, .. }
+                if key == "?" && *action == Action::ToggleKeymap
+        )));
+        assert!(entries.iter().any(|entry| matches!(
+            entry,
+            SpaceEntry::Submenu { key, desc, chord }
+                if key == "V" && desc.get(Lang::Zh) == "视图" && *chord == c('V')
+        )));
+        for entry in entries {
+            let key = match entry {
+                SpaceEntry::Action { key, .. } | SpaceEntry::Submenu { key, .. } => key,
+            };
+            assert!(!key.contains(' '), "Space 菜单不应展开多键序列：{key}");
+        }
     }
 
     #[test]

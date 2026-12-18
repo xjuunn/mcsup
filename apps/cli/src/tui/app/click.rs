@@ -7,9 +7,13 @@ impl App {
     /// 处理一次命中后的点击目标（坐标 → 语义动作由 UI 层 `HitMap` 解析）
     #[allow(clippy::too_many_lines)]
     pub(crate) fn handle_click(&mut self, target: ClickTarget) {
-        // Space 菜单打开时，点击菜单项执行动作；点击其他任何位置只关闭菜单，
+        // Space 菜单打开时，点击菜单项执行动作或进入子菜单；点击其他任何位置只关闭菜单，
         // 不触发被菜单覆盖的底层元素，避免误触。
         if self.space_menu_open() {
+            if let ClickTarget::Key(chord) = target {
+                self.prefix.push(chord);
+                return;
+            }
             self.prefix.clear();
             if let ClickTarget::MenuAction(action) = target {
                 self.apply(action);

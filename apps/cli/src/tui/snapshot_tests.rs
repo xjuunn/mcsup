@@ -537,6 +537,30 @@ fn bottom_menu_is_page_specific() {
 }
 
 #[test]
+fn space_menu_collapses_submenu_entries() {
+    use crate::tui::keys::Chord;
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.handle_chord(Chord {
+        code: KeyCode::Char(' '),
+        mods: KeyModifiers::NONE,
+    });
+    let text = render_app(160, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("视图"),
+        "菜单应显示视图子菜单入口:\n{text}"
+    );
+    for leaf in ["Vt", "Vs", "Vc", "Vz", "Vh"] {
+        assert!(
+            !compact.contains(leaf),
+            "菜单不应展开二级键 {leaf}:\n{text}"
+        );
+    }
+}
+
+#[test]
 fn mouse_click_hit_map_covers_tabs_menu_and_rows() {
     use crate::tui::action_id::ActionId;
     use crate::tui::hit::{ClickTarget, HitMap};
