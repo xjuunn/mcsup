@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::tui::data::SampleSource;
-use crate::tui::model::{ModFit, ModRisk, ModRow};
+use crate::tui::model::{ModFit, ModRisk, ModRow, UninstalledMod, mod_homepage};
 
 fn app() -> App {
     App::new(Box::new(SampleSource::new()))
@@ -23,6 +23,7 @@ fn mod_row(file: &str, name: &str) -> ModRow {
         missing_deps: Vec::new(),
         dependencies: Vec::new(),
         project: None,
+        homepage: None,
         update: None,
     }
 }
@@ -1169,6 +1170,7 @@ fn mod_disable_and_remove_use_selected_row() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![mod_row("foo.jar", "foo")],
+        uninstalled: Vec::new(),
         error: None,
     })
     .expect("send");
@@ -1183,6 +1185,7 @@ fn mod_disable_and_remove_use_selected_row() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![mod_row("foo.jar", "foo")],
+        uninstalled: Vec::new(),
         error: None,
     })
     .expect("send");
@@ -3376,6 +3379,52 @@ fn server_resources_rejects_multi_server_selection() {
 }
 
 #[test]
+fn mod_page_filter_focuses_on_slash_and_matches_full_fields() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
+    a.open_mods_for("survival".to_owned());
+    let mut foo = mod_row("foo.jar", "Foo");
+    foo.mod_id = Some("alpha-mod".to_owned());
+    foo.project = Some("mod/foo".to_owned());
+    foo.dependencies = vec!["dep-x".to_owned()];
+    let mut bar = mod_row("bar.jar", "Bar");
+    bar.mc = "1.20".to_owned();
+    bar.missing_deps = vec!["dep-y".to_owned()];
+    tx.send(Msg::Mods {
+        server: "survival".to_owned(),
+        rows: vec![foo, bar],
+        uninstalled: Vec::new(),
+        error: None,
+    })
+    .expect("send");
+    a.tick();
+
+    assert!(!a.filter.focused());
+    a.handle_chord(chord(KeyCode::Char('/')));
+    assert!(a.filter.focused());
+    for c in "alpha-mod".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    assert_eq!(a.visible_row_indices(), vec![0]);
+    assert_eq!(a.row_selected, 0);
+
+    a.handle_chord(chord(KeyCode::Esc));
+    assert!(a.filter.is_empty());
+    a.handle_chord(chord(KeyCode::Char('/')));
+    for c in "1.20".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    assert_eq!(a.visible_row_indices(), vec![1]);
+
+    a.handle_chord(chord(KeyCode::Esc));
+    a.handle_chord(chord(KeyCode::Char('/')));
+    for c in "dep-x".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    assert_eq!(a.visible_row_indices(), vec![0]);
+}
+
+#[test]
 fn mod_page_views_filter_rows_and_click_switches_view() {
     use crate::tui::model::ModView;
 
@@ -3392,12 +3441,20 @@ fn mod_page_views_filter_rows_and_click_switches_view() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![foo, bar, baz],
+        uninstalled: vec![UninstalledMod {
+            file: "broken.jar".to_owned(),
+            reason: "invalid zip".to_owned(),
+        }],
         error: None,
     })
     .expect("send");
     a.tick();
     assert_eq!(a.tab_rows.len(), 3);
 
+    a.apply(Action::NextModView);
+    assert_eq!(a.mods_view, ModView::Uninstalled);
+    assert_eq!(a.tab_rows.len(), 1);
+    assert_eq!(a.tab_rows[0].detail, "invalid zip");
     a.apply(Action::NextModView);
     assert_eq!(a.mods_view, ModView::Issues);
     assert_eq!(a.tab_rows.len(), 2);
@@ -3410,6 +3467,51 @@ fn mod_page_views_filter_rows_and_click_switches_view() {
 }
 
 #[test]
+fn mod_homepage_supports_modrinth_and_curseforge() {
+    assert_eq!(
+        mod_homepage(Some("modrinth"), Some("sodium"), "AANobbMI"),
+        Some("https://modrinth.com/mod/sodium".to_owned())
+    );
+    assert_eq!(
+        mod_homepage(Some("curseforge"), Some("jei"), "238222"),
+        Some("https://www.curseforge.com/minecraft/mc-mods/jei".to_owned())
+    );
+    assert_eq!(
+        mod_homepage(None, None, "238222"),
+        Some("https://www.curseforge.com/minecraft/mc-mods/238222".to_owned())
+    );
+    assert_eq!(
+        mod_homepage(None, Some("sodium"), "AANobbMI"),
+        Some("https://modrinth.com/mod/sodium".to_owned())
+    );
+    assert_eq!(mod_homepage(Some("modrinth"), Some("bad slug"), "x"), None);
+}
+
+#[test]
+fn mod_page_homepage_shortcut_opens_browser_request() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
+    a.open_mods_for("survival".to_owned());
+    let mut foo = mod_row("foo.jar", "Foo");
+    foo.homepage = Some("https://modrinth.com/mod/foo".to_owned());
+    tx.send(Msg::Mods {
+        server: "survival".to_owned(),
+        rows: vec![foo],
+        uninstalled: Vec::new(),
+        error: None,
+    })
+    .expect("send");
+    a.tick();
+    a.apply(Action::OpenModHomepage);
+    match a.take_external_request() {
+        Some(ExternalAction::OpenUrl(url)) => {
+            assert_eq!(url, "https://modrinth.com/mod/foo");
+        }
+        _ => panic!("expected OpenUrl external action"),
+    }
+}
+
+#[test]
 fn mod_page_batch_action_uses_fixed_server_and_selected_files() {
     let (tx, rx) = std::sync::mpsc::channel();
     let mut a = App::with_channel(Box::new(SampleSource::new()), rx, Lang::Zh);
@@ -3417,6 +3519,7 @@ fn mod_page_batch_action_uses_fixed_server_and_selected_files() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![mod_row("foo.jar", "Foo"), mod_row("bar.jar", "Bar")],
+        uninstalled: Vec::new(),
         error: None,
     })
     .expect("send");

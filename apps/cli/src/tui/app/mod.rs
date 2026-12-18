@@ -22,7 +22,8 @@ use super::hit::ClickTarget;
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::menu;
 use super::model::{
-    ChoiceItem, ConsoleLine, LogLevel, ModRow, ModView, RowItem, ServerResource, WorkspaceView,
+    ChoiceItem, ConsoleLine, LogLevel, ModRow, ModView, RowItem, ServerResource, UninstalledMod,
+    WorkspaceView,
 };
 use super::msg::{Msg, PluginVerb, StatusUpdate};
 use super::notice::{Level, Notice, NoticeBoard};
@@ -327,6 +328,8 @@ pub(crate) enum ExternalAction {
     ConfigEdit,
     /// 运行插件交互式配置向导
     PluginSetup(String),
+    /// 用系统默认浏览器打开链接
+    OpenUrl(String),
 }
 
 /// 删除服务器时磁盘数据的处理方式
@@ -397,6 +400,8 @@ pub(crate) struct App {
     pub(crate) mods_server: Option<String>,
     /// Mod 页全部已加载行
     pub(crate) mod_rows: Vec<ModRow>,
+    /// Mod 页未安装 / 无法读取的文件与原因
+    pub(crate) uninstalled_mods: Vec<UninstalledMod>,
     /// Mod 页当前内部视图
     pub(crate) mods_view: ModView,
     /// Mod 页多选集合（文件名）
@@ -545,6 +550,7 @@ impl App {
             row_selected: 0,
             mods_server: None,
             mod_rows: Vec::new(),
+            uninstalled_mods: Vec::new(),
             mods_view: ModView::All,
             mod_selection: BTreeSet::new(),
             mods_loading: false,
@@ -843,6 +849,7 @@ impl App {
             Msg::Mods {
                 server,
                 rows,
+                uninstalled,
                 error,
             } => {
                 if self.tab == Tab::Mods && self.mods_server.as_deref() == Some(server.as_str()) {
@@ -850,8 +857,10 @@ impl App {
                     self.mods_error = error;
                     if self.mods_error.is_none() {
                         self.mod_rows = rows;
+                        self.uninstalled_mods = uninstalled;
                     } else {
                         self.mod_rows.clear();
+                        self.uninstalled_mods.clear();
                     }
                     let files: BTreeSet<&str> =
                         self.mod_rows.iter().map(|row| row.file.as_str()).collect();
@@ -1365,6 +1374,7 @@ impl App {
                 self.mode = Mode::Insert;
             }
             Action::OpenServerResources => self.open_server_resources(),
+            Action::OpenModHomepage => self.open_mod_homepage(),
             Action::NextModView => self.cycle_mod_view(true),
             Action::PrevModView => self.cycle_mod_view(false),
             Action::SelectToggle => self.toggle_selection(),
@@ -1569,20 +1579,7 @@ impl App {
                 })
                 .count(),
             Tab::Help => 0,
-            _ => self
-                .tab_rows
-                .iter()
-                .filter(|r| {
-                    Filter::matches_lower(
-                        &needle,
-                        &[
-                            r.title.as_str(),
-                            r.detail.as_str(),
-                            r.id.as_deref().unwrap_or(""),
-                        ],
-                    )
-                })
-                .count(),
+            _ => self.visible_row_indices().len(),
         }
     }
 
@@ -1621,6 +1618,9 @@ impl App {
         if needle.is_empty() {
             return (0..self.tab_rows.len()).collect();
         }
+        if self.tab == Tab::Mods && self.mods_view != ModView::Uninstalled {
+            return self.visible_mod_indices(&needle);
+        }
         self.tab_rows
             .iter()
             .enumerate()
@@ -1636,6 +1636,50 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect()
+    }
+
+    fn visible_mod_indices(&self, needle_lower: &str) -> Vec<usize> {
+        self.tab_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                let Some(file) = row.id.as_deref() else {
+                    return false;
+                };
+                self.mod_rows
+                    .iter()
+                    .find(|entry| entry.file == file)
+                    .is_some_and(|entry| {
+                        Self::mod_row_matches_filter(entry, needle_lower, self.lang)
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    fn mod_row_matches_filter(row: &ModRow, needle_lower: &str, lang: Lang) -> bool {
+        let java = row.java.map(|v| v.to_string()).unwrap_or_default();
+        let summary = row.summary(lang);
+        Filter::matches_lower(
+            needle_lower,
+            &[
+                row.file.as_str(),
+                row.name.as_str(),
+                row.mod_id.as_deref().unwrap_or(""),
+                row.version.as_str(),
+                row.loaders.as_str(),
+                row.mc.as_str(),
+                java.as_str(),
+                row.project.as_deref().unwrap_or(""),
+                row.update.as_deref().unwrap_or(""),
+                summary.as_str(),
+            ],
+        ) || row
+            .fit_issues
+            .iter()
+            .chain(&row.missing_deps)
+            .chain(&row.dependencies)
+            .any(|text| Filter::matches_lower(needle_lower, &[text.as_str()]))
     }
 
     fn select_first_filtered(&mut self) {
@@ -2238,6 +2282,7 @@ impl App {
             }
             if tab == Tab::Mods {
                 self.mod_rows.clear();
+                self.uninstalled_mods.clear();
                 self.tab_rows.clear();
                 self.mods_view = ModView::All;
                 self.mod_selection.clear();
@@ -2448,16 +2493,26 @@ impl App {
             .tab_rows
             .get(self.row_selected)
             .and_then(|row| row.id.clone());
-        self.tab_rows = self
-            .mod_rows
-            .iter()
-            .filter(|row| row.matches_view(self.mods_view))
-            .map(|row| RowItem {
-                title: row.name.clone(),
-                detail: row.summary(self.lang),
-                id: Some(row.file.clone()),
-            })
-            .collect();
+        self.tab_rows = if self.mods_view == ModView::Uninstalled {
+            self.uninstalled_mods
+                .iter()
+                .map(|row| RowItem {
+                    title: row.file.clone(),
+                    detail: row.reason.clone(),
+                    id: Some(row.file.clone()),
+                })
+                .collect()
+        } else {
+            self.mod_rows
+                .iter()
+                .filter(|row| row.matches_view(self.mods_view))
+                .map(|row| RowItem {
+                    title: row.name.clone(),
+                    detail: row.summary(self.lang),
+                    id: Some(row.file.clone()),
+                })
+                .collect()
+        };
         if let Some(file) = selected_file
             && let Some(index) = self
                 .tab_rows
@@ -2489,6 +2544,7 @@ impl App {
     pub(crate) fn open_mods_for(&mut self, server: String) {
         self.mods_server = Some(server);
         self.mod_rows.clear();
+        self.uninstalled_mods.clear();
         self.tab_rows.clear();
         self.mods_view = ModView::All;
         self.mod_selection.clear();
@@ -2504,6 +2560,40 @@ impl App {
         } else {
             self.set_tab(Tab::Mods);
         }
+    }
+
+    /// 打开当前选中 Mod 的项目主页
+    fn open_mod_homepage(&mut self) {
+        if self.tab != Tab::Mods {
+            self.set_toast(pick(
+                self.lang,
+                "请在 Mod 页打开项目主页",
+                "open a mod homepage from the Mods page",
+            ));
+            return;
+        }
+        let Some(file) = self
+            .tab_rows
+            .get(self.row_selected)
+            .and_then(|row| row.id.as_deref())
+        else {
+            self.set_toast(pick(self.lang, "请先选择 Mod", "select a mod first"));
+            return;
+        };
+        let Some(homepage) = self
+            .mod_rows
+            .iter()
+            .find(|row| row.file == file)
+            .and_then(|row| row.homepage.clone())
+        else {
+            self.set_toast(pick(
+                self.lang,
+                "未识别该 Mod 的项目主页",
+                "mod homepage is unknown",
+            ));
+            return;
+        };
+        self.external_request = Some(ExternalAction::OpenUrl(homepage));
     }
 
     /// 打开当前单选服务器的资源菜单（`v`）

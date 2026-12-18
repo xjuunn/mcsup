@@ -193,6 +193,7 @@ impl ContentSource for FakeSource {
             .zip(config.identities.iter())
             .map(|(hash, preset)| ContentIdentity {
                 hash: hash.clone(),
+                source: Some("modrinth".to_owned()),
                 project_id: preset.project.clone(),
                 slug: Some(preset.project.clone()),
                 title: Some(preset.project.clone()),

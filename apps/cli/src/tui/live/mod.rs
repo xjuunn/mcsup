@@ -43,7 +43,8 @@ use tokio::runtime::Handle;
 use super::data::{DataSource, StartResult};
 use super::form::Field;
 use super::model::{
-    ChoiceItem, ConsoleLine, LogLevel, ModFit, ModRisk, ModRow, RowItem, ServerView, WorkspaceView,
+    ChoiceItem, ConsoleLine, LogLevel, ModFit, ModRisk, ModRow, RowItem, ServerView,
+    UninstalledMod, WorkspaceView, mod_homepage,
 };
 use super::msg::{Msg, PluginVerb, StatusUpdate};
 use super::notice::{Level, Notice};
@@ -416,13 +417,47 @@ impl DataSource for LiveSource {
         self.handle.spawn(async move {
             let opts = ListOptions {
                 kind: ContentKind::Mod,
-                identify: false,
+                identify: true,
                 source: None,
                 updates: false,
             };
-            let (rows, error) = match mc.mods.list(&server, opts).await {
-                Ok(list) => (
-                    list.mods
+            let listed = match mc.mods.list(&server, opts).await {
+                Ok(list) => Ok(list),
+                Err(err) => match mc
+                    .mods
+                    .list(
+                        &server,
+                        ListOptions {
+                            kind: ContentKind::Mod,
+                            identify: false,
+                            source: None,
+                            updates: false,
+                        },
+                    )
+                    .await
+                {
+                    Ok(list) => Ok(list),
+                    Err(_) => Err(err),
+                },
+            };
+            let (rows, uninstalled, error) = match listed {
+                Ok(list) => {
+                    let uninstalled = list
+                        .unreadable
+                        .iter()
+                        .map(|(path, reason)| {
+                            let file = Path::new(path).file_name().map_or_else(
+                                || path.clone(),
+                                |name| name.to_string_lossy().into_owned(),
+                            );
+                            UninstalledMod {
+                                file,
+                                reason: reason.clone(),
+                            }
+                        })
+                        .collect();
+                    let rows = list
+                        .mods
                         .into_iter()
                         .map(|entry| {
                             let report = &entry.report;
@@ -486,6 +521,13 @@ impl DataSource for LiveSource {
                                     .or_else(|| identity.slug.clone())
                                     .or_else(|| Some(identity.project_id.clone()))
                             });
+                            let homepage = entry.identity.as_ref().and_then(|identity| {
+                                mod_homepage(
+                                    identity.source.as_deref(),
+                                    identity.slug.as_deref(),
+                                    &identity.project_id,
+                                )
+                            });
                             let update = match &entry.update {
                                 Some(UpdateDecision::Available { version_number, .. }) => {
                                     Some(version_number.clone())
@@ -510,13 +552,15 @@ impl DataSource for LiveSource {
                                 missing_deps: report.missing_deps.clone(),
                                 dependencies,
                                 project,
+                                homepage,
                                 update,
                             }
                         })
-                        .collect(),
-                    None,
-                ),
+                        .collect();
+                    (rows, uninstalled, None)
+                }
                 Err(err) => (
+                    Vec::new(),
                     Vec::new(),
                     Some(pick(
                         lang,
@@ -528,6 +572,7 @@ impl DataSource for LiveSource {
             let _ = tx.send(Msg::Mods {
                 server,
                 rows,
+                uninstalled,
                 error,
             });
         });

@@ -1030,6 +1030,7 @@ mod tests {
             Ok(vec![ContentEntry {
                 identity: Some(ContentIdentity {
                     hash: "sha1".to_owned(),
+                    source: Some("modrinth".to_owned()),
                     project_id: "jei".to_owned(),
                     slug: Some("jei".to_owned()),
                     title: Some("JEI".to_owned()),

@@ -183,6 +183,8 @@ pub(crate) enum Action {
     FocusInput,
     /// 打开当前服务器的资源查看菜单（备份 / Mod / 控制台）
     OpenServerResources,
+    /// 打开当前选中 Mod 的项目主页
+    OpenModHomepage,
     /// Mod 页切换视图（已安装 / 问题 / 可更新）
     NextModView,
     PrevModView,

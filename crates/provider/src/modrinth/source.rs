@@ -163,6 +163,7 @@ impl ContentSource for ModrinthSource {
         for found in self.identify(hashes).await? {
             out.push(ContentIdentity {
                 hash: found.hash,
+                source: Some("modrinth".to_owned()),
                 project_id: found.version.project_id.clone(),
                 slug: found
                     .project

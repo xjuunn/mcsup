@@ -126,6 +126,7 @@ static BACKUP_MENU: &[MenuItem] = &[
 
 static MOD_MENU: &[MenuItem] = &[
     item('t', "切换视图", "switch view", Action::NextModView),
+    item('b', "打开主页", "open homepage", Action::OpenModHomepage),
     item(
         'a',
         "添加 Mod",
@@ -462,6 +463,10 @@ mod tests {
         assert!(matches!(
             resolve(Tab::Mods, k('f')),
             Some(Action::Run(ActionId::ServerModFix))
+        ));
+        assert!(matches!(
+            resolve(Tab::Mods, k('b')),
+            Some(Action::OpenModHomepage)
         ));
         assert!(matches!(
             resolve(Tab::Servers, k('e')),

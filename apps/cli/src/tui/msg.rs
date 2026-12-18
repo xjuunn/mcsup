@@ -4,7 +4,7 @@
 //! 跑，完成后通过 [`std::sync::mpsc`] 发一条 [`Msg`]，主循环每次 `tick` 排空。
 
 use super::data::StartResult;
-use super::model::{ChoiceItem, ConsoleLine, ModRow};
+use super::model::{ChoiceItem, ConsoleLine, ModRow, UninstalledMod};
 use super::notice::{Level, Notice};
 use super::theme::StatusKind;
 use mcsup::domain::backup::{RetentionInput, SnapshotSummary};
@@ -57,6 +57,8 @@ pub(crate) enum Msg {
         server: String,
         /// Mod 行
         rows: Vec<ModRow>,
+        /// 未安装 / 无法读取的文件与原因
+        uninstalled: Vec<UninstalledMod>,
         /// 失败原因
         error: Option<String>,
     },

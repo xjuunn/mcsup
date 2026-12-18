@@ -240,6 +240,8 @@ impl ServerResource {
 pub(crate) enum ModView {
     /// 已安装的全部 Mod
     All,
+    /// 未安装 / 无法读取的文件与原因
+    Uninstalled,
     /// 有风险、缺依赖或与服务器不匹配的 Mod
     Issues,
     /// 有可用更新（已检查）的 Mod
@@ -248,12 +250,14 @@ pub(crate) enum ModView {
 
 impl ModView {
     /// 视图顺序（切换循环 / 点击标签使用）
-    pub(crate) const ALL: [ModView; 3] = [Self::All, Self::Issues, Self::Updates];
+    pub(crate) const ALL: [ModView; 4] =
+        [Self::All, Self::Uninstalled, Self::Issues, Self::Updates];
 
     /// 标签
     pub(crate) const fn label(self, lang: Lang) -> &'static str {
         match self {
             Self::All => crate::i18n::text(lang, "已安装", "installed"),
+            Self::Uninstalled => crate::i18n::text(lang, "未安装", "not installed"),
             Self::Issues => crate::i18n::text(lang, "问题", "issues"),
             Self::Updates => crate::i18n::text(lang, "可更新", "updates"),
         }
@@ -316,6 +320,15 @@ impl ModFit {
     }
 }
 
+/// 未安装 / 无法读取的 Mod 文件
+#[derive(Debug, Clone)]
+pub(crate) struct UninstalledMod {
+    /// 文件名
+    pub(crate) file: String,
+    /// 未安装原因
+    pub(crate) reason: String,
+}
+
 /// Mod 页的一行（固定服务器上下文）
 #[derive(Debug, Clone)]
 pub(crate) struct ModRow {
@@ -345,6 +358,8 @@ pub(crate) struct ModRow {
     pub(crate) dependencies: Vec<String>,
     /// 上游项目标识（识别后）
     pub(crate) project: Option<String>,
+    /// 上游项目主页（`Modrinth` / `CurseForge`）
+    pub(crate) homepage: Option<String>,
     /// 可更新的目标版本
     pub(crate) update: Option<String>,
 }
@@ -361,6 +376,7 @@ impl ModRow {
     pub(crate) fn matches_view(&self, view: ModView) -> bool {
         match view {
             ModView::All => true,
+            ModView::Uninstalled => false,
             ModView::Issues => self.has_issue(),
             ModView::Updates => self.update.is_some(),
         }
@@ -389,6 +405,40 @@ impl ModRow {
             text.push_str(update);
         }
         text
+    }
+}
+
+/// 由上游身份生成 Mod 项目主页 URL（支持 `Modrinth` / `CurseForge`）
+pub(crate) fn mod_homepage(
+    source: Option<&str>,
+    slug: Option<&str>,
+    project_id: &str,
+) -> Option<String> {
+    let key = slug
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .unwrap_or_else(|| project_id.trim());
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    let source = source.unwrap_or_else(|| {
+        if !project_id.trim().is_empty() && project_id.trim().chars().all(|ch| ch.is_ascii_digit())
+        {
+            "curseforge"
+        } else {
+            "modrinth"
+        }
+    });
+    match source {
+        "modrinth" => Some(format!("https://modrinth.com/mod/{key}")),
+        "curseforge" => Some(format!(
+            "https://www.curseforge.com/minecraft/mc-mods/{key}"
+        )),
+        _ => None,
     }
 }
 

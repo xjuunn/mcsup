@@ -337,6 +337,7 @@ impl ContentSource for FakeContentSource {
             .iter()
             .map(|hash| ContentIdentity {
                 hash: hash.clone(),
+                source: Some("modrinth".to_owned()),
                 project_id: "testmod".to_owned(),
                 slug: Some("testmod".to_owned()),
                 title: Some("Test Mod".to_owned()),

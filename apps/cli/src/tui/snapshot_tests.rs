@@ -737,6 +737,110 @@ fn backup_multi_select_shows_count_dynamic_menu_and_clickable_checkbox() {
 }
 
 #[test]
+fn mod_page_top_filter_focuses_with_slash_and_filters_rows() {
+    use crate::tui::keys::Chord;
+    use crate::tui::model::{ModFit, ModRisk, ModRow};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.open_mods_for("survival".to_owned());
+    app.mod_rows = vec![
+        ModRow {
+            file: "foo.jar".to_owned(),
+            name: "Foo".to_owned(),
+            mod_id: Some("foo".to_owned()),
+            version: "1.0".to_owned(),
+            loaders: "fabric".to_owned(),
+            mc: "1.21".to_owned(),
+            java: Some(21),
+            risk: ModRisk::Ok,
+            fit: Some(ModFit::Installable),
+            fit_issues: Vec::new(),
+            missing_deps: Vec::new(),
+            dependencies: Vec::new(),
+            project: Some("mod/foo".to_owned()),
+            homepage: None,
+            update: None,
+        },
+        ModRow {
+            file: "bar.jar".to_owned(),
+            name: "Bar".to_owned(),
+            mod_id: Some("bar".to_owned()),
+            version: "2.0".to_owned(),
+            loaders: "forge".to_owned(),
+            mc: "1.20".to_owned(),
+            java: Some(17),
+            risk: ModRisk::Review,
+            fit: Some(ModFit::Unclear),
+            fit_issues: Vec::new(),
+            missing_deps: Vec::new(),
+            dependencies: Vec::new(),
+            project: None,
+            homepage: None,
+            update: None,
+        },
+    ];
+    app.rebuild_mod_rows();
+
+    let text = render_app(140, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("按/过滤"), "Mod 页顶部过滤框缺失:\n{text}");
+    assert!(
+        text.contains("Foo") && text.contains("Bar"),
+        "Mod 行缺失:\n{text}"
+    );
+
+    app.handle_chord(Chord {
+        code: KeyCode::Char('/'),
+        mods: KeyModifiers::NONE,
+    });
+    assert!(app.filter().focused());
+    for c in "bar".chars() {
+        app.handle_chord(Chord {
+            code: KeyCode::Char(c),
+            mods: KeyModifiers::NONE,
+        });
+    }
+    assert_eq!(app.visible_row_indices(), vec![1]);
+    let text = render_app(140, 30, &app).join("\n");
+    assert!(text.contains("Bar"), "匹配 Mod 缺失:\n{text}");
+    assert!(!text.contains("Foo"), "未匹配 Mod 应隐藏:\n{text}");
+
+    app.handle_chord(Chord {
+        code: KeyCode::Esc,
+        mods: KeyModifiers::NONE,
+    });
+    assert!(app.filter().is_empty());
+    let text = render_app(140, 30, &app).join("\n");
+    assert!(
+        text.contains("Foo") && text.contains("Bar"),
+        "清除过滤后应恢复全部 Mod:\n{text}"
+    );
+}
+
+#[test]
+fn mod_page_uninstalled_view_shows_file_and_reason() {
+    use crate::tui::model::{ModView, UninstalledMod};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.open_mods_for("survival".to_owned());
+    app.uninstalled_mods = vec![UninstalledMod {
+        file: "broken.jar".to_owned(),
+        reason: "invalid zip archive".to_owned(),
+    }];
+    app.mods_view = ModView::Uninstalled;
+    app.rebuild_mod_rows();
+    let text = render_app(140, 30, &app).join("\n");
+    assert!(text.contains("broken.jar"), "未安装文件名缺失:\n{text}");
+    assert!(
+        text.contains("invalid zip archive"),
+        "未安装原因缺失:\n{text}"
+    );
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("未安装1"), "未安装计数缺失:\n{text}");
+}
+
+#[test]
 fn mod_page_renders_views_rows_detail_and_click_targets() {
     use crate::tui::hit::{ClickTarget, HitMap};
     use crate::tui::model::{ModFit, ModRisk, ModRow, ModView};
@@ -758,6 +862,7 @@ fn mod_page_renders_views_rows_detail_and_click_targets() {
             missing_deps: Vec::new(),
             dependencies: vec!["bar".to_owned()],
             project: Some("mod/foo".to_owned()),
+            homepage: None,
             update: Some("2.0".to_owned()),
         },
         ModRow {
@@ -774,6 +879,7 @@ fn mod_page_renders_views_rows_detail_and_click_targets() {
             missing_deps: vec!["dep".to_owned()],
             dependencies: Vec::new(),
             project: None,
+            homepage: None,
             update: None,
         },
     ];
@@ -784,6 +890,11 @@ fn mod_page_renders_views_rows_detail_and_click_targets() {
     assert!(
         compact.contains("Mod·survival"),
         "Mod 页应显示固定服务器:\n{text}"
+    );
+    assert!(compact.contains("未安装0"), "未安装视图标签缺失:\n{text}");
+    assert!(
+        !text.contains("显示 1 / 1"),
+        "列表顶部不应显示已安装计数状态行:\n{text}"
     );
     assert!(compact.contains("已安装2"), "视图计数缺失:\n{text}");
     assert!(compact.contains("问题1"), "问题视图计数缺失:\n{text}");

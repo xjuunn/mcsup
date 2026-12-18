@@ -334,6 +334,8 @@ pub fn rank_candidates(
 pub struct ContentIdentity {
     /// 反查时使用的文件哈希（原样回填，便于调用方按哈希回查结果）
     pub hash: String,
+    /// 来源名（`modrinth` / `curseforge` 等）
+    pub source: Option<String>,
     /// 项目 ID
     pub project_id: String,
     /// 可读标识（可能缺失）
@@ -611,6 +613,7 @@ mod tests {
     fn installed(id: &str, channel: &str, date: &str) -> ContentIdentity {
         ContentIdentity {
             hash: "h".to_owned(),
+            source: None,
             project_id: "P".to_owned(),
             slug: None,
             title: None,

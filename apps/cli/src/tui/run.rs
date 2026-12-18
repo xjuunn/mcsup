@@ -95,6 +95,53 @@ fn terminal_rows() -> u16 {
     crossterm::terminal::size().map_or(24, |(_, rows)| rows.saturating_sub(1).max(10))
 }
 
+fn open_url(url: &str, lang: Lang) -> Result<String, String> {
+    let spawned = {
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open").arg(url).spawn()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            std::process::Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", url])
+                .spawn()
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open").arg(url).spawn()
+        }
+    };
+    spawned
+        .map(|_| crate::i18n::pick(lang, "已打开 Mod 主页", "opened mod homepage"))
+        .map_err(|err| {
+            crate::i18n::pick(
+                lang,
+                format!("打开浏览器失败：{err}"),
+                format!("failed to open browser: {err}"),
+            )
+        })
+}
+
+fn resume_external(
+    app: &mut App,
+    inline: bool,
+    terminal: &mut Terminal<CrosstermBackend<Stdout>>,
+    result: Result<String, String>,
+) -> anyhow::Result<()> {
+    *terminal = setup(inline)?;
+    match result {
+        Ok(msg) => {
+            app.set_toast(msg);
+            app.reload_workspace();
+            app.reload_console();
+            app.refresh_tab();
+        }
+        Err(err) => app.set_toast(err),
+    }
+    Ok(())
+}
+
 /// 主循环
 fn event_loop(
     inline: bool,
@@ -113,22 +160,21 @@ fn event_loop(
             break;
         }
         if let Some(request) = app.take_external_request() {
-            restore(inline);
-            let result = match request {
-                ExternalAction::ConfigEdit => crate::commands::config::edit_for_tui(lang),
+            match request {
+                ExternalAction::OpenUrl(url) => match open_url(&url, lang) {
+                    Ok(msg) => app.set_toast(msg),
+                    Err(err) => app.set_toast(err),
+                },
+                ExternalAction::ConfigEdit => {
+                    restore(inline);
+                    let result = crate::commands::config::edit_for_tui(lang);
+                    resume_external(&mut app, inline, &mut terminal, result)?;
+                }
                 ExternalAction::PluginSetup(id) => {
-                    crate::commands::plugin::setup_for_tui(&id, lang)
+                    restore(inline);
+                    let result = crate::commands::plugin::setup_for_tui(&id, lang);
+                    resume_external(&mut app, inline, &mut terminal, result)?;
                 }
-            };
-            terminal = setup(inline)?;
-            match result {
-                Ok(msg) => {
-                    app.set_toast(msg);
-                    app.reload_workspace();
-                    app.reload_console();
-                    app.refresh_tab();
-                }
-                Err(err) => app.set_toast(err),
             }
         }
         // 轮询：有按键 / 鼠标事件就折算成动作；超时则下一帧重画。

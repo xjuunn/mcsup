@@ -7,7 +7,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Flex, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use crate::i18n::pick;
 use crate::locale::Lang;
@@ -18,10 +18,15 @@ use crate::tui::render::RenderCtx;
 use crate::tui::widgets::{self, truncate};
 
 const MARKER_WIDTH: usize = 2;
-const RISK_WIDTH: usize = 8;
-const FIT_WIDTH: usize = 8;
-const VERSION_WIDTH: usize = 10;
-const LOADERS_WIDTH: usize = 10;
+const NAME_MIN: usize = 8;
+const NAME_MAX: usize = 48;
+const VERSION_MIN: usize = 6;
+const VERSION_MAX: usize = 20;
+const LOADERS_MIN: usize = 6;
+const LOADERS_MAX: usize = 18;
+const RISK_MAX: usize = 12;
+const FIT_MIN: usize = 8;
+const FIT_MAX: usize = 12;
 
 struct ModColumns {
     name: usize,
@@ -31,29 +36,104 @@ struct ModColumns {
     fit: Option<usize>,
 }
 
-fn mod_columns(width: usize, lang: Lang) -> ModColumns {
-    let risk = widgets::dw(crate::i18n::text(lang, "风险", "risk"))
-        .max(RISK_WIDTH.min(widgets::dw("blocking")))
-        .min(width);
-    let mut used = MARKER_WIDTH + 1 + risk;
-    let mut fit = None;
-    let mut version = None;
-    let mut loaders = None;
-    let name_min = 8usize;
-
-    if width >= used + 1 + name_min + 1 + FIT_WIDTH {
-        fit = Some(FIT_WIDTH);
-        used += 1 + FIT_WIDTH;
+#[allow(clippy::too_many_lines)]
+fn mod_columns(width: usize, lang: Lang, name_nat: usize) -> ModColumns {
+    let risk_min = widgets::dw(crate::i18n::text(lang, "风险", "risk"))
+        .max(widgets::dw(crate::i18n::text(lang, "不可用", "blocking")));
+    let header_name = widgets::dw(crate::i18n::text(lang, "名称", "name"));
+    let name_desired = name_nat.max(header_name).clamp(NAME_MIN, NAME_MAX);
+    let mut show_version = true;
+    let mut show_loaders = true;
+    let mut show_fit = true;
+    loop {
+        let optionals =
+            usize::from(show_version) + usize::from(show_loaders) + usize::from(show_fit);
+        let gaps = 2 + optionals;
+        let min_total = MARKER_WIDTH
+            + gaps
+            + NAME_MIN
+            + risk_min
+            + usize::from(show_version) * VERSION_MIN
+            + usize::from(show_loaders) * LOADERS_MIN
+            + usize::from(show_fit) * FIT_MIN;
+        if min_total <= width {
+            break;
+        }
+        if show_fit {
+            show_fit = false;
+        } else if show_loaders {
+            show_loaders = false;
+        } else if show_version {
+            show_version = false;
+        } else {
+            break;
+        }
     }
-    if width >= used + 1 + name_min + 1 + VERSION_WIDTH {
-        version = Some(VERSION_WIDTH);
-        used += 1 + VERSION_WIDTH;
+    let optionals = usize::from(show_version) + usize::from(show_loaders) + usize::from(show_fit);
+    let gaps = 2 + optionals;
+    let avail = width.saturating_sub(MARKER_WIDTH + gaps);
+    let other_mins = risk_min
+        + usize::from(show_version) * VERSION_MIN
+        + usize::from(show_loaders) * LOADERS_MIN
+        + usize::from(show_fit) * FIT_MIN;
+    let name = if avail > other_mins {
+        name_desired.min(avail - other_mins).max(1)
+    } else {
+        1.min(avail)
+    };
+    let remaining = avail.saturating_sub(name);
+    let mut mins = Vec::new();
+    let mut maxs = Vec::new();
+    if show_version {
+        mins.push(VERSION_MIN);
+        maxs.push(VERSION_MAX);
     }
-    if width >= used + 1 + name_min + 1 + LOADERS_WIDTH {
-        loaders = Some(LOADERS_WIDTH);
-        used += 1 + LOADERS_WIDTH;
+    if show_loaders {
+        mins.push(LOADERS_MIN);
+        maxs.push(LOADERS_MAX);
     }
-    let name = width.saturating_sub(used + 1).max(1);
+    mins.push(risk_min);
+    maxs.push(RISK_MAX);
+    if show_fit {
+        mins.push(FIT_MIN);
+        maxs.push(FIT_MAX);
+    }
+    let mut widths = mins.clone();
+    let mut extra = remaining.saturating_sub(mins.iter().sum::<usize>());
+    while extra > 0 {
+        let mut progressed = false;
+        for i in 0..widths.len() {
+            if extra == 0 {
+                break;
+            }
+            if widths[i] < maxs[i] {
+                widths[i] += 1;
+                extra -= 1;
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    let mut idx = 0;
+    let version = if show_version {
+        let width = widths[idx];
+        idx += 1;
+        Some(width)
+    } else {
+        None
+    };
+    let loaders = if show_loaders {
+        let width = widths[idx];
+        idx += 1;
+        Some(width)
+    } else {
+        None
+    };
+    let risk = widths[idx];
+    idx += 1;
+    let fit = if show_fit { Some(widths[idx]) } else { None };
     ModColumns {
         name,
         version,
@@ -96,9 +176,8 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Ren
         return;
     }
 
-    let detail_height = if inner.height >= 11 { 6 } else { 0 };
+    let detail_height = if inner.height >= 10 { 6 } else { 0 };
     let chunks = Layout::vertical([
-        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(detail_height),
@@ -106,10 +185,9 @@ pub(crate) fn render(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Ren
     .split(inner);
 
     render_views(frame, chunks[0], app, ctx);
-    render_status(frame, chunks[1], app, ctx);
-    render_table(frame, chunks[2], app, ctx);
+    render_table(frame, chunks[1], app, ctx);
     if detail_height > 0 {
-        render_detail(frame, chunks[3], app, ctx);
+        render_detail(frame, chunks[2], app, ctx);
     }
 }
 
@@ -119,11 +197,14 @@ fn render_views(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut x = area.x;
     for view in ModView::ALL {
-        let count = app
-            .mod_rows
-            .iter()
-            .filter(|row| row.matches_view(view))
-            .count();
+        let count = match view {
+            ModView::Uninstalled => app.uninstalled_mods.len(),
+            _ => app
+                .mod_rows
+                .iter()
+                .filter(|row| row.matches_view(view))
+                .count(),
+        };
         let text = format!(" {} {count} ", view.label(lang));
         let width = widgets::dw(&text);
         let selected = app.mods_view == view;
@@ -146,47 +227,65 @@ fn render_views(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
         }
         x = x.saturating_add(u16::try_from(width + 1).unwrap_or(u16::MAX));
     }
+    if app.mode == crate::tui::keys::Mode::Select && app.mod_selection_count() > 0 {
+        spans.push(Span::styled(
+            pick(
+                lang,
+                format!(" 已选 {}", app.mod_selection_count()),
+                format!(" {} selected", app.mod_selection_count()),
+            ),
+            Style::default().fg(theme.accent_alt),
+        ));
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn render_status(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx<'_>) {
-    let lang = ctx.lang;
-    let theme = ctx.theme;
-    let (text, style) = if app.mods_loading {
+fn empty_table_hint(
+    app: &App,
+    lang: Lang,
+    theme: crate::tui::theme::Theme,
+    uninstalled: bool,
+    width: usize,
+) -> (String, Style) {
+    if app.mods_loading {
         (
             crate::i18n::text(lang, "加载中…", "loading…").to_owned(),
             Style::default().fg(theme.accent),
         )
     } else if let Some(err) = &app.mods_error {
-        (err.clone(), Style::default().fg(theme.crashed))
-    } else {
-        let shown = app.tab_rows.len();
-        let total = app.mod_rows.len();
-        let mut text = pick(
-            lang,
-            format!("{} · 显示 {shown} / {total}", app.mods_view.label(lang)),
-            format!("{} · showing {shown} / {total}", app.mods_view.label(lang)),
-        );
-        if app.mode == crate::tui::keys::Mode::Select {
-            text.push_str(&pick(
-                lang,
-                format!(" · 已选 {}", app.mod_selection_count()),
-                format!(" · {} selected", app.mod_selection_count()),
-            ));
-        }
-        if app.mods_view == ModView::Updates
-            && shown == 0
-            && app.mod_rows.iter().all(|r| r.update.is_none())
-        {
-            text.push_str(&pick(
+        (truncate(err, width), Style::default().fg(theme.crashed))
+    } else if !app.filter.is_empty() {
+        (
+            crate::i18n::text(lang, "（无匹配）", "(no matches)").to_owned(),
+            Style::default().fg(theme.dim),
+        )
+    } else if uninstalled {
+        (
+            crate::i18n::text(lang, "（没有未安装项）", "(no uninstalled items)").to_owned(),
+            Style::default().fg(theme.dim),
+        )
+    } else if app.mods_view == ModView::Issues {
+        (
+            crate::i18n::text(lang, "（没有问题）", "(no issues)").to_owned(),
+            Style::default().fg(theme.dim),
+        )
+    } else if app.mods_view == ModView::Updates {
+        let text = if app.mod_rows.iter().all(|r| r.update.is_none()) {
+            crate::i18n::text(
                 lang,
                 "（尚无更新信息，按 u 检查更新）",
-                " (no update info yet, press u to check)",
-            ));
-        }
-        (text, Style::default().fg(theme.dim))
-    };
-    frame.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
+                "(no update info yet, press u to check)",
+            )
+        } else {
+            crate::i18n::text(lang, "（没有可更新项）", "(no updates)")
+        };
+        (text.to_owned(), Style::default().fg(theme.dim))
+    } else {
+        (
+            crate::i18n::text(lang, "（无 Mod）", "(no mods)").to_owned(),
+            Style::default().fg(theme.dim),
+        )
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -194,10 +293,20 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
     if area.height == 0 {
         return;
     }
+    let indices = app.visible_row_indices();
+    if app.mods_view == ModView::Uninstalled {
+        render_uninstalled_table(frame, area, app, ctx, &indices);
+        return;
+    }
     let lang = ctx.lang;
     let theme = ctx.theme;
-    let indices = app.visible_row_indices();
-    let cols = mod_columns(area.width as usize, lang);
+    let name_nat = app
+        .mod_rows
+        .iter()
+        .map(|row| widgets::dw(&row.name))
+        .max()
+        .unwrap_or(0);
+    let cols = mod_columns(area.width as usize, lang, name_nat);
     let header_style = Style::default().fg(theme.dim).add_modifier(Modifier::BOLD);
     let mut lines: Vec<Line<'static>> = Vec::new();
 
@@ -256,18 +365,9 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
     };
 
     if indices.is_empty() {
-        let hint = if app.mods_loading {
-            crate::i18n::text(lang, "加载中…", "loading…")
-        } else if app.mods_view == ModView::Issues {
-            crate::i18n::text(lang, "（没有问题）", "(no issues)")
-        } else {
-            crate::i18n::text(lang, "（无 Mod）", "(no mods)")
-        };
+        let (hint, style) = empty_table_hint(app, lang, theme, false, area.width as usize);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                hint,
-                Style::default().fg(theme.dim),
-            ))),
+            Paragraph::new(Line::from(Span::styled(hint, style))),
             Rect::new(area.x, area.y.saturating_add(header_rows), area.width, 1),
         );
         return;
@@ -339,6 +439,137 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+fn render_uninstalled_table(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    ctx: &mut RenderCtx<'_>,
+    indices: &[usize],
+) {
+    let lang = ctx.lang;
+    let theme = ctx.theme;
+    let header_style = Style::default().fg(theme.dim).add_modifier(Modifier::BOLD);
+    let file_nat = indices
+        .iter()
+        .filter_map(|&index| app.tab_rows.get(index))
+        .map(|row| widgets::dw(&row.title))
+        .max()
+        .unwrap_or(0);
+    let header_file = widgets::dw(crate::i18n::text(lang, "文件", "file"));
+    let header_reason = widgets::dw(crate::i18n::text(lang, "原因", "reason"));
+    let avail = (area.width as usize).saturating_sub(MARKER_WIDTH + 2);
+    let file_w = file_nat
+        .max(header_file)
+        .clamp(8, 36)
+        .min(avail.saturating_sub(header_reason.max(8)))
+        .max(1);
+    let reason_w = avail.saturating_sub(file_w);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if area.height >= 2 {
+        let mut spans = Vec::new();
+        push_col(&mut spans, "", MARKER_WIDTH, header_style);
+        push_col(
+            &mut spans,
+            crate::i18n::text(lang, "文件", "file"),
+            file_w,
+            header_style,
+        );
+        push_col(
+            &mut spans,
+            crate::i18n::text(lang, "原因", "reason"),
+            reason_w,
+            header_style,
+        );
+        lines.push(Line::from(spans));
+    }
+    let header_rows = u16::from(area.height >= 2);
+    let visible_h = area.height.saturating_sub(header_rows) as usize;
+    let selected_pos = indices
+        .iter()
+        .position(|&index| index == app.row_selected)
+        .unwrap_or(0);
+    let offset = if visible_h == 0 || selected_pos < visible_h {
+        0
+    } else {
+        selected_pos + 1 - visible_h
+    };
+    if indices.is_empty() {
+        let (hint, style) = empty_table_hint(app, lang, theme, true, area.width as usize);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(hint, style))),
+            Rect::new(area.x, area.y.saturating_add(header_rows), area.width, 1),
+        );
+        return;
+    }
+    for (pos, &actual) in indices.iter().enumerate().skip(offset).take(visible_h) {
+        let Some(row) = app.tab_rows.get(actual) else {
+            continue;
+        };
+        let selected = actual == app.row_selected;
+        let base = if selected {
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        let reason_style = if selected {
+            base
+        } else {
+            Style::default().fg(theme.dim)
+        };
+        let marker = if selected { "▸" } else { " " };
+        let mut spans = Vec::new();
+        push_col(&mut spans, marker, MARKER_WIDTH, base);
+        push_col(&mut spans, &row.title, file_w, base);
+        push_col(&mut spans, &row.detail, reason_w, reason_style);
+        lines.push(Line::from(spans));
+        let line_pos = u16::try_from(pos - offset).unwrap_or(u16::MAX);
+        if let Some(hit_rect) = row_rect(area, usize::from(line_pos), header_rows) {
+            ctx.hits.add(hit_rect, ClickTarget::SelectRow(actual));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn render_uninstalled_detail(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &App,
+    ctx: &mut RenderCtx<'_>,
+    selected_id: Option<&str>,
+) {
+    let lang = ctx.lang;
+    let theme = ctx.theme;
+    let Some(file) = selected_id else {
+        return;
+    };
+    let Some(entry) = app.uninstalled_mods.iter().find(|row| row.file == file) else {
+        return;
+    };
+    let block = widgets::panel(
+        theme,
+        crate::i18n::text(lang, "未安装详情", "not installed details"),
+        false,
+    );
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 {
+        return;
+    }
+    let lines = vec![
+        Line::from(Span::styled(
+            truncate(&entry.file, inner.width as usize),
+            Style::default().fg(theme.fg).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            truncate(&entry.reason, inner.width as usize),
+            Style::default().fg(theme.dim),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
 fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx<'_>) {
     let lang = ctx.lang;
     let theme = ctx.theme;
@@ -346,6 +577,10 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderC
         .tab_rows
         .get(app.row_selected)
         .and_then(|row| row.id.as_deref());
+    if app.mods_view == ModView::Uninstalled {
+        render_uninstalled_detail(frame, area, app, ctx, selected_id);
+        return;
+    }
     let Some(entry) = app
         .mod_rows
         .iter()
@@ -501,4 +736,39 @@ pub(crate) fn render_resource_modal(
         Style::default().fg(theme.dim),
     )));
     frame.render_widget(Paragraph::new(lines).block(block), popup);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn used_width(cols: &ModColumns) -> usize {
+        let optionals = usize::from(cols.version.is_some())
+            + usize::from(cols.loaders.is_some())
+            + usize::from(cols.fit.is_some());
+        let gaps = 2 + optionals;
+        MARKER_WIDTH
+            + gaps
+            + cols.name
+            + cols.version.unwrap_or(0)
+            + cols.loaders.unwrap_or(0)
+            + cols.risk
+            + cols.fit.unwrap_or(0)
+    }
+
+    #[test]
+    fn columns_cap_name_and_share_remaining_width() {
+        let wide = mod_columns(120, Lang::Zh, 100);
+        assert_eq!(wide.name, NAME_MAX);
+        assert!(used_width(&wide) <= 120);
+        assert!(used_width(&wide) >= 110, "宽屏应尽量利用宽度");
+
+        let narrow = mod_columns(60, Lang::Zh, 100);
+        assert!(narrow.name < NAME_MAX, "窄屏应自动缩短名称列");
+        assert!(used_width(&narrow) <= 60);
+
+        let tiny = mod_columns(30, Lang::Zh, 100);
+        assert!(tiny.fit.is_none() && tiny.loaders.is_none());
+        assert!(used_width(&tiny) <= 30);
+    }
 }
