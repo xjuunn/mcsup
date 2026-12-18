@@ -178,7 +178,7 @@ impl App {
             ActionId::ConfigSet | ActionId::ConfigUnset => {
                 self.open_config_key_picker(id == ActionId::ConfigUnset);
             }
-            ActionId::WorkspaceList | ActionId::WorkspaceUse => self.open_workspace_picker(),
+            ActionId::WorkspaceUse => self.open_workspace_picker(),
             ActionId::WorkspaceInit => self.open_workspace_init(),
             ActionId::WorkspaceDoctor => {
                 self.set_toast(pick(self.lang, "正在体检工作区…", "checking workspace…"));
@@ -392,19 +392,6 @@ impl App {
                     self.refresh_tab();
                 }
                 self.set_toast(pick(self.lang, "已刷新备份", "backups refreshed"));
-            }
-            ActionId::ServerModList => {
-                let Some(server) = self.action_server_name() else {
-                    self.set_toast(pick(self.lang, "未选择服务器", "no server selected"));
-                    return true;
-                };
-                if self.tab == Tab::Mods {
-                    self.refresh_tab();
-                    self.request_mods();
-                    self.set_toast(pick(self.lang, "已刷新 Mod 列表", "mod list refreshed"));
-                } else {
-                    self.open_mods_for(server);
-                }
             }
             ActionId::ServerModAdd => self.open_mod_add_form(),
             ActionId::WorkspaceRemove => self.open_workspace_remove_picker(),

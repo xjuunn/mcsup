@@ -5,9 +5,10 @@
 //! 在 [`items`] 加一个分支，无需改动渲染或事件循环。
 
 use super::action_id::ActionId;
-use super::keys::{Action, Chord, k};
+use super::keys::{self, Action, Chord, k};
 use super::tab::Tab;
 use crate::i18n::{BiText, bi};
+use crate::locale::Lang;
 
 /// 一条页面菜单项
 #[derive(Debug, Clone, Copy)]
@@ -26,6 +27,17 @@ const fn item(key: char, zh: &'static str, en: &'static str, action: Action) -> 
         desc: bi(zh, en),
         action,
     }
+}
+
+/// 菜单面板中的一行（含当前页动作与全局 Space 动作）
+#[derive(Debug, Clone)]
+pub(crate) struct PanelItem {
+    /// 显示用的按键标签（单键或 `Space` 后的组合键）
+    pub(crate) key: String,
+    /// 当前语言的说明
+    pub(crate) desc: String,
+    /// 点击后执行的动作
+    pub(crate) action: Action,
 }
 
 static SERVER_MENU: &[MenuItem] = &[
@@ -203,6 +215,12 @@ static PLUGIN_MENU: &[MenuItem] = &[
         Action::Run(ActionId::PluginCall),
     ),
     item(
+        'f',
+        "刷新列表",
+        "refresh",
+        Action::Run(ActionId::PluginList),
+    ),
+    item(
         'S',
         "配置向导",
         "setup plugin",
@@ -300,8 +318,6 @@ static CONFIG_MENU: &[MenuItem] = &[
 ];
 
 static HELP_MENU: &[MenuItem] = &[
-    item('?', "帮助", "help", Action::ToggleHelp),
-    item('K', "键位表", "keymap", Action::ToggleKeymap),
     item('t', "切换主题", "theme", Action::CycleTheme),
     item('s', "切换排序", "sort", Action::CycleSort),
 ];
@@ -346,6 +362,34 @@ pub(crate) fn items_for(
     list
 }
 
+/// 菜单面板项：当前页菜单 + 全部全局 Space 绑定（统一展示，禁止隐藏快捷键）
+pub(crate) fn panel_items_for(
+    tab: Tab,
+    backup_has_selection: bool,
+    mod_has_selection: bool,
+    lang: Lang,
+) -> Vec<PanelItem> {
+    let mut list: Vec<PanelItem> = items_for(tab, backup_has_selection, mod_has_selection)
+        .into_iter()
+        .map(|item| PanelItem {
+            key: item.key.label(),
+            desc: item.desc.get(lang).to_owned(),
+            action: item.action,
+        })
+        .collect();
+    for (key, desc, action) in keys::space_bindings() {
+        if list.iter().any(|item| item.key == key) {
+            continue;
+        }
+        list.push(PanelItem {
+            key,
+            desc: desc.get(lang).to_owned(),
+            action,
+        });
+    }
+    list
+}
+
 /// 解析当前页签的菜单按键；命中返回动作
 pub(crate) fn resolve(tab: Tab, chord: Chord) -> Option<Action> {
     items(tab)
@@ -381,9 +425,7 @@ mod tests {
     fn menu_keys_do_not_conflict_with_global_bindings() {
         for tab in Tab::ALL {
             for item in items(*tab) {
-                if let Resolve::Execute(global) =
-                    super::super::keys::resolve(Mode::Normal, &[], item.key)
-                {
+                if let Resolve::Execute(global) = keys::resolve(Mode::Normal, &[], item.key) {
                     assert_eq!(
                         global, item.action,
                         "{tab:?} 菜单键 {:?} 与全局绑定冲突",
@@ -442,5 +484,31 @@ mod tests {
     fn action_descriptions_are_bilingual() {
         assert_eq!(ActionId::ServerModAdd.desc(Lang::Zh), "Mod：添加");
         assert_eq!(ActionId::ServerModAdd.desc(Lang::En), "mods: add");
+    }
+
+    #[test]
+    fn space_bindings_are_all_visible_in_panel() {
+        for tab in Tab::ALL {
+            let panel = panel_items_for(*tab, false, false, Lang::Zh);
+            let mut keys: Vec<String> = Vec::new();
+            for item in &panel {
+                assert!(
+                    !keys.contains(&item.key),
+                    "{tab:?} 菜单面板存在重复按键：{}",
+                    item.key
+                );
+                keys.push(item.key.clone());
+            }
+            for item in items(*tab) {
+                assert!(
+                    keys.contains(&item.key.label()),
+                    "{tab:?} 菜单面板缺少页面动作 {}",
+                    item.key.label()
+                );
+            }
+            for (key, _, _) in keys::space_bindings() {
+                assert!(keys.contains(&key), "{tab:?} 菜单面板缺少 Space 绑定 {key}");
+            }
+        }
     }
 }

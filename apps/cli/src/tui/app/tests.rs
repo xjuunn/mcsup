@@ -1300,7 +1300,7 @@ fn config_set_and_unset_flow() {
 #[test]
 fn workspace_picker_switches_current() {
     let mut a = app();
-    a.apply(Action::Run(ActionId::WorkspaceList));
+    a.apply(Action::Run(ActionId::WorkspaceUse));
     match &a.modal {
         Some(Modal::Picker { purpose, .. }) => {
             assert!(matches!(purpose, PickerPurpose::WorkspaceUse));
@@ -1902,18 +1902,29 @@ fn click_which_key_chord_and_notice_dismiss() {
 
     let mut a = app();
     a.handle_chord(chord(KeyCode::Char(' ')));
-    a.handle_chord(chord(KeyCode::Char('m')));
+    a.handle_chord(chord(KeyCode::Char('V')));
     assert!(!a.which_key().is_empty());
     a.handle_click(ClickTarget::Key(Chord {
-        code: KeyCode::Char('l'),
+        code: KeyCode::Char('c'),
         mods: KeyModifiers::NONE,
     }));
-    assert_eq!(a.tab, Tab::Mods, "点击 which-key 项应触发对应按键动作");
+    assert!(a.compact_columns, "点击 which-key 项应触发对应按键动作");
 
     a.notice.upsert(Notice::progress("dismiss", "x", "step"));
     assert!(a.notice.active().is_some());
     a.handle_click(ClickTarget::DismissNotice);
     assert!(a.notice.active().is_none(), "点击通知面板应关闭当前通知");
+}
+
+#[test]
+fn space_m_has_no_hidden_mod_menu() {
+    let mut a = app();
+    a.handle_chord(chord(KeyCode::Char(' ')));
+    assert!(a.space_menu_open());
+    a.handle_chord(chord(KeyCode::Char('m')));
+    assert!(a.prefix.is_empty(), "Space m 不应进入隐藏子菜单");
+    assert!(a.which_key().is_empty(), "Space m 不应弹出 which-key");
+    assert_eq!(a.tab, Tab::Servers);
 }
 
 #[test]

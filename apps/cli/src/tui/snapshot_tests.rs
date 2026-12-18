@@ -197,7 +197,7 @@ fn which_key_popup_renders_when_prefix_active() {
     let mut app = App::new(Box::new(SampleSource::new()));
     app.prefix.push(SPACE);
     app.prefix.push(Chord {
-        code: KeyCode::Char('m'),
+        code: KeyCode::Char('V'),
         mods: KeyModifiers::NONE,
     });
     let mut hits = crate::tui::hit::HitMap::new();
@@ -213,7 +213,7 @@ fn which_key_popup_renders_when_prefix_active() {
         text.push('\n');
     }
     assert!(text.contains("which-key"), "which-key 面板缺失:\n{text}");
-    assert!(text.contains("修"), "which-key 候选缺失:\n{text}");
+    assert!(text.contains("主"), "which-key 候选缺失:\n{text}");
 }
 
 #[test]
@@ -481,7 +481,9 @@ fn bottom_menu_is_page_specific() {
 
 #[test]
 fn mouse_click_hit_map_covers_tabs_menu_and_rows() {
+    use crate::tui::action_id::ActionId;
     use crate::tui::hit::{ClickTarget, HitMap};
+    use crate::tui::keys::Action;
     use crate::tui::tab::Tab;
 
     let mut app = App::new(Box::new(SampleSource::new()));
@@ -510,17 +512,23 @@ fn mouse_click_hit_map_covers_tabs_menu_and_rows() {
         .draw(|frame| ui::draw(frame, &app, &mut hits))
         .expect("draw");
     let (x, y) = hits
-        .first_hit_matching(|target| matches!(target, ClickTarget::MenuAction(_)))
-        .expect("菜单面板项应可点击");
+        .first_hit_matching(|target| {
+            matches!(
+                target,
+                ClickTarget::MenuAction(Action::Run(ActionId::ServerBackupCreate))
+            )
+        })
+        .expect("备份页菜单项应可点击");
     let item_hit = hits.hit(x, y).expect("菜单项命中");
     app.handle_click(item_hit);
     assert!(
-        app.toast.as_deref().is_some_and(|t| t.contains("备份")),
-        "点击备份页第一个菜单项应触发创建备份"
+        matches!(app.modal, Some(crate::tui::app::Modal::Form { .. })),
+        "点击备份页菜单项应打开创建备份表单"
     );
+    app.handle_click(ClickTarget::Escape);
 
     // 切回服务器页，点击第二行服务器应选中它
-    app.apply(crate::tui::keys::Action::Tab(1));
+    app.apply(Action::Tab(1));
     terminal
         .draw(|frame| ui::draw(frame, &app, &mut hits))
         .expect("draw");

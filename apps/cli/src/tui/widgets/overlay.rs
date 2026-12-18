@@ -9,7 +9,7 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::super::hit::{ClickTarget, span_rect};
 use super::super::keys::{self, Binding, Chord, Mode};
-use super::super::menu::MenuItem;
+use super::super::menu::PanelItem;
 use super::super::render::RenderCtx;
 use super::super::theme::Theme;
 use super::{dw, max_width, pad, panel, truncate};
@@ -114,16 +114,16 @@ pub(crate) fn menu_panel(
     area: Rect,
     ctx: &mut RenderCtx<'_>,
     title: &str,
-    items: &[MenuItem],
+    items: &[PanelItem],
 ) {
     if items.is_empty() {
         return;
     }
     let theme = ctx.theme;
     let lang = ctx.lang;
-    let labels: Vec<String> = items.iter().map(|item| item.key.label()).collect();
-    let key_w = max_width(labels.iter().map(String::as_str));
-    let desc_w = max_width(items.iter().map(|item| item.desc.get(lang)));
+    let labels: Vec<&str> = items.iter().map(|item| item.key.as_str()).collect();
+    let key_w = max_width(labels.iter().copied());
+    let desc_w = max_width(items.iter().map(|item| item.desc.as_str()));
     let gutter = 3usize;
     let cell_w = key_w + 3 + desc_w;
     let avail = area.width.saturating_sub(4) as usize;
@@ -155,7 +155,7 @@ pub(crate) fn menu_panel(
             }
             let idx = c * rows + r;
             if let Some(item) = items.get(idx) {
-                let key = pad(&item.key.label(), key_w);
+                let key = pad(&item.key, key_w);
                 spans.push(Span::styled(
                     format!(" {key} "),
                     Style::default()
@@ -164,7 +164,7 @@ pub(crate) fn menu_panel(
                         .add_modifier(Modifier::BOLD),
                 ));
                 spans.push(Span::styled(
-                    format!(" {}", pad(item.desc.get(lang), desc_w)),
+                    format!(" {}", pad(&item.desc, desc_w)),
                     Style::default().fg(theme.fg),
                 ));
             } else {

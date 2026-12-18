@@ -50,11 +50,19 @@ pub(crate) fn help_entries(lang: Lang) -> Vec<(&'static str, &'static str)> {
         ),
         (
             "Space",
-            crate::i18n::text(lang, "leader 菜单（which-key）", "leader menu (which-key)"),
+            crate::i18n::text(
+                lang,
+                "菜单（当前页 + 全局动作）",
+                "menu (page + global actions)",
+            ),
         ),
         (
-            "Space s/x/R",
-            crate::i18n::text(lang, "启动 / 停止 / 重启", "start / stop / restart"),
+            "Space ?",
+            crate::i18n::text(lang, "键位帮助", "keymap help"),
+        ),
+        (
+            "Space V",
+            crate::i18n::text(lang, "视图子菜单", "view submenu"),
         ),
         (
             "V",
@@ -103,10 +111,11 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
     if app.space_menu_open() {
         ctx.hits.begin_layer(HitLayer::Overlay);
         ctx.hits.add(area, ClickTarget::Escape);
-        let menu_items = menu::items_for(
+        let menu_items = menu::panel_items_for(
             app.tab,
             app.backup_selection_count() > 0,
             app.mod_selection_count() > 0,
+            lang,
         );
         widgets::menu_panel(frame, rows[2], &mut ctx, app.tab.label(lang), &menu_items);
     }

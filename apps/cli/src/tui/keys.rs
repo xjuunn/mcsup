@@ -492,389 +492,43 @@ pub(crate) static BINDINGS: &[Binding] = &[
         Action::Back,
         bi("清空选择", "clear selection")
     ),
-    // ---- Space leader：高频动作平铺 ----
-    bind!(
-        Normal,
-        [SPACE, k('f')],
-        Action::EnterSearch,
-        bi("过滤/查找", "filter / find")
-    ),
+    // ---- Space 全局动作 ----
     bind!(
         Normal,
         [SPACE, k('?')],
         Action::ToggleKeymap,
         bi("键位帮助", "keymap help")
     ),
-    bind!(Normal, [SPACE, k('q')], Action::Quit, bi("退出", "quit")),
-    // ---- Space 子菜单 ----
-    // 备份
-    bind!(
-        Normal,
-        [SPACE, k('B'), k('c')],
-        Action::Run(ActionId::ServerBackupCreate),
-        bi("备份：创建", "backups: create")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('B'), k('l')],
-        Action::Run(ActionId::ServerBackupList),
-        bi("备份：列表", "backups: list")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('B'), k('r')],
-        Action::Run(ActionId::ServerBackupRestore),
-        bi("备份：恢复", "backups: restore")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('B'), k('d')],
-        Action::Run(ActionId::ServerBackupDelete),
-        bi("备份：删除", "backups: delete")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('B'), k('v')],
-        Action::Run(ActionId::ServerBackupVerify),
-        bi("备份：校验", "backups: verify")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('B'), k('p')],
-        Action::Run(ActionId::ServerBackupPrune),
-        bi("备份：清理", "backups: prune")
-    ),
-    // Mod
-    bind!(
-        Normal,
-        [SPACE, k('m'), k('l')],
-        Action::Run(ActionId::ServerModList),
-        bi("Mod：列表", "mods: list")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('m'), k('a')],
-        Action::Run(ActionId::ServerModAdd),
-        bi("Mod：添加", "mods: add")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('m'), k('r')],
-        Action::Run(ActionId::ServerModRemove),
-        bi("Mod：移除", "mods: remove")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('m'), k('D')],
-        Action::Run(ActionId::ServerModDisable),
-        bi("Mod：停用", "mods: disable")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('m'), k('u')],
-        Action::Run(ActionId::ServerModUpdate),
-        bi("Mod：更新", "mods: update")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('m'), k('o')],
-        Action::Run(ActionId::ServerModOutdated),
-        bi("Mod：过时", "mods: outdated")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('m'), k('f')],
-        Action::Run(ActionId::ServerModFix),
-        bi("Mod：修复", "mods: fix")
-    ),
-    // Java
-    bind!(
-        Normal,
-        [SPACE, k('j'), k('l')],
-        Action::Run(ActionId::JavaList),
-        bi("Java：列表", "java: list")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('j'), k('s')],
-        Action::Run(ActionId::JavaScan),
-        bi("Java：扫描", "java: scan")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('j'), k('i')],
-        Action::Run(ActionId::JavaInstall),
-        bi("Java：安装", "java: install")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('j'), k('u')],
-        Action::Run(ActionId::JavaUninstall),
-        bi("Java：卸载", "java: uninstall")
-    ),
-    // Remote
-    bind!(
-        Normal,
-        [SPACE, k('r'), k('l')],
-        Action::Run(ActionId::RemoteList),
-        bi("远端：列表", "remotes: list")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('r'), k('c')],
-        Action::Run(ActionId::RemoteConnect),
-        bi("远端：连接", "remotes: connect")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('r'), k('s')],
-        Action::Run(ActionId::RemoteStatus),
-        bi("远端：状态", "remotes: status")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('r'), k('p')],
-        Action::Run(ActionId::RemotePing),
-        bi("远端：ping", "remotes: ping")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('r'), k('d')],
-        Action::Run(ActionId::RemoteDisconnect),
-        bi("远端：断开", "remotes: disconnect")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('r'), k('v')],
-        Action::Run(ActionId::RemoteRevoke),
-        bi("远端：撤销", "remotes: revoke")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('r'), k('r')],
-        Action::Run(ActionId::RemoteReconnect),
-        bi("远端：重连", "remotes: reconnect")
-    ),
-    // Workspace
-    bind!(
-        Normal,
-        [SPACE, k('w'), k('i')],
-        Action::Run(ActionId::WorkspaceInit),
-        bi("工作区：初始化", "workspaces: init")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('w'), k('l')],
-        Action::Run(ActionId::WorkspaceList),
-        bi("工作区：列表", "workspaces: list")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('w'), k('u')],
-        Action::Run(ActionId::WorkspaceUse),
-        bi("工作区：切换", "workspaces: use")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('w'), k('r')],
-        Action::Run(ActionId::WorkspaceRemove),
-        bi("工作区：删除", "workspaces: remove")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('w'), k('d')],
-        Action::Run(ActionId::WorkspaceDoctor),
-        bi("工作区：体检", "workspaces: doctor")
-    ),
-    // Plugin（代表性子集，其余按同法扩展）
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('l')],
-        Action::Run(ActionId::PluginList),
-        bi("插件：列表", "plugins: list")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('i')],
-        Action::Run(ActionId::PluginInstall),
-        bi("插件：安装", "plugins: install")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('u')],
-        Action::Run(ActionId::PluginUpdate),
-        bi("插件：更新", "plugins: update")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('k')],
-        Action::Run(ActionId::PluginRollback),
-        bi("插件：回滚", "plugins: rollback")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('e')],
-        Action::Run(ActionId::PluginEnable),
-        bi("插件：启用", "plugins: enable")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('D')],
-        Action::Run(ActionId::PluginDisable),
-        bi("插件：停用", "plugins: disable")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('s')],
-        Action::Run(ActionId::PluginStart),
-        bi("插件：启动", "plugins: start")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('x')],
-        Action::Run(ActionId::PluginStop),
-        bi("插件：停止", "plugins: stop")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('t')],
-        Action::Run(ActionId::PluginStatus),
-        bi("插件：状态", "plugins: status")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('c')],
-        Action::Run(ActionId::PluginCall),
-        bi("插件：调用", "plugins: call")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('S')],
-        Action::Run(ActionId::PluginSetup),
-        bi("插件：配置", "plugins: setup")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('g')],
-        Action::Run(ActionId::PluginGrant),
-        bi("插件：授权", "plugins: grant")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('v')],
-        Action::Run(ActionId::PluginRevoke),
-        bi("插件：撤销", "plugins: revoke")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('V')],
-        Action::Run(ActionId::PluginVerify),
-        bi("插件：校验", "plugins: verify")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('L')],
-        Action::Run(ActionId::PluginLogs),
-        bi("插件：日志", "plugins: logs")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('P'), k('X')],
-        Action::Run(ActionId::PluginRemove),
-        bi("插件：卸载", "plugins: remove")
-    ),
-    // Goto（`g` 前缀同款，两段）
-    bind!(
-        Normal,
-        [SPACE, k('g'), k('s')],
-        Action::Pane(0),
-        bi("跳转：服务器", "goto: servers")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('g'), k('d')],
-        Action::Pane(1),
-        bi("跳转：详情/控制台", "goto: detail/console")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('g'), k('b')],
-        Action::Run(ActionId::ServerBackupList),
-        bi("跳转：备份", "goto: backups")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('g'), k('j')],
-        Action::Run(ActionId::JavaList),
-        bi("跳转：Java", "goto: java")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('g'), k('p')],
-        Action::Run(ActionId::PluginList),
-        bi("跳转：插件", "goto: plugins")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('g'), k('r')],
-        Action::Run(ActionId::RemoteList),
-        bi("跳转：远端", "goto: remotes")
-    ),
     // View
     bind!(
         Normal,
-        [SPACE, k('v'), k('t')],
+        [SPACE, k('V'), k('t')],
         Action::CycleTheme,
         bi("视图：切换主题", "view: cycle theme")
     ),
     bind!(
         Normal,
-        [SPACE, k('v'), k('s')],
+        [SPACE, k('V'), k('s')],
         Action::CycleSort,
         bi("视图：切换排序", "view: cycle sort")
     ),
     bind!(
         Normal,
-        [SPACE, k('v'), k('c')],
+        [SPACE, k('V'), k('c')],
         Action::ToggleColumns,
         bi("视图：列开关", "view: toggle columns")
     ),
     bind!(
         Normal,
-        [SPACE, k('v'), k('z')],
+        [SPACE, k('V'), k('z')],
         Action::ToggleMaximize,
         bi("视图：最大化面板", "view: maximize panel")
     ),
     bind!(
         Normal,
-        [SPACE, k('v'), k('h')],
+        [SPACE, k('V'), k('h')],
         Action::ToggleSidebar,
         bi("视图：隐藏侧栏", "view: hide sidebar")
-    ),
-    // Config
-    bind!(
-        Normal,
-        [SPACE, k('C'), k('s')],
-        Action::Run(ActionId::ConfigShow),
-        bi("配置：查看", "config: show")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('C'), k('e')],
-        Action::Run(ActionId::ConfigSet),
-        bi("配置：设置", "config: set")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('C'), k('u')],
-        Action::Run(ActionId::ConfigUnset),
-        bi("配置：重置", "config: unset")
-    ),
-    bind!(
-        Normal,
-        [SPACE, k('C'), k('E')],
-        Action::Run(ActionId::ConfigEdit),
-        bi("配置：编辑", "config: edit")
     ),
     // 跳转前缀 `g`
     bind!(
@@ -906,15 +560,7 @@ pub(crate) static BINDINGS: &[Binding] = &[
 /// 子菜单前缀 → 组名（供 which-key 标注，leaf 绑定只给具体动作说明）
 static MENUS: &[(Mode, &[Chord], BiText)] = &[
     (Mode::Normal, &[SPACE], bi("Space", "Space")),
-    (Mode::Normal, &[SPACE, k('B')], bi("备份", "backup")),
-    (Mode::Normal, &[SPACE, k('m')], bi("Mod", "Mod")),
-    (Mode::Normal, &[SPACE, k('j')], bi("Java", "Java")),
-    (Mode::Normal, &[SPACE, k('r')], bi("远端", "remotes")),
-    (Mode::Normal, &[SPACE, k('w')], bi("工作区", "workspaces")),
-    (Mode::Normal, &[SPACE, k('P')], bi("插件", "plugins")),
-    (Mode::Normal, &[SPACE, k('g')], bi("跳转", "goto")),
-    (Mode::Normal, &[SPACE, k('v')], bi("视图", "view")),
-    (Mode::Normal, &[SPACE, k('C')], bi("配置", "config")),
+    (Mode::Normal, &[SPACE, k('V')], bi("视图", "view")),
     (Mode::Normal, &[k('g')], bi("跳转", "goto")),
 ];
 
@@ -988,6 +634,17 @@ pub(crate) fn all() -> &'static [Binding] {
     BINDINGS
 }
 
+/// `Space` 菜单中的全局绑定（去掉前导 `Space` 后的按键标签、说明、动作）
+///
+/// 这些项与当前页菜单一起显示在 Space 菜单面板，避免存在隐藏的 Space 快捷键。
+pub(crate) fn space_bindings() -> Vec<(String, BiText, Action)> {
+    BINDINGS
+        .iter()
+        .filter(|b| b.mode == Mode::Normal && b.keys.len() > 1 && b.keys.first() == Some(&SPACE))
+        .map(|b| (keys_label(&b.keys[1..]), b.desc, b.action))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1009,13 +666,15 @@ mod tests {
     fn leader_sequence_pends_then_executes() {
         // Space 是前缀
         assert_eq!(resolve(Mode::Normal, &[], SPACE), Resolve::Pending);
-        // Space m 仍是前缀
-        assert_eq!(resolve(Mode::Normal, &[SPACE], c('m')), Resolve::Pending);
-        // Space m l 命中
+        // Space V 仍是前缀
+        assert_eq!(resolve(Mode::Normal, &[SPACE], c('V')), Resolve::Pending);
+        // Space V t 命中
         assert_eq!(
-            resolve(Mode::Normal, &[SPACE, c('m')], c('l')),
-            Resolve::Execute(Action::Run(ActionId::ServerModList))
+            resolve(Mode::Normal, &[SPACE, c('V')], c('t')),
+            Resolve::Execute(Action::CycleTheme)
         );
+        // 旧的隐藏子菜单已移除
+        assert_eq!(resolve(Mode::Normal, &[SPACE], c('m')), Resolve::None);
     }
 
     #[test]
@@ -1026,10 +685,16 @@ mod tests {
     #[test]
     fn which_key_lists_continuations() {
         let items = continuations(Mode::Normal, &[SPACE], Lang::Zh);
-        assert!(items.iter().any(|(k, d)| *k == c('m') && *d == "Mod"));
-        assert!(items.iter().any(|(k, d)| *k == c('B') && *d == "备份"));
+        assert!(items.iter().any(|(k, d)| *k == c('?') && *d == "键位帮助"));
+        assert!(items.iter().any(|(k, d)| *k == c('V') && *d == "视图"));
+        assert!(!items.iter().any(|(k, _)| *k == c('m')));
+        let view = continuations(Mode::Normal, &[SPACE, c('V')], Lang::Zh);
+        assert!(
+            view.iter()
+                .any(|(k, d)| *k == c('t') && *d == "视图：切换主题")
+        );
         let en = continuations(Mode::Normal, &[SPACE], Lang::En);
-        assert!(en.iter().any(|(k, d)| *k == c('m') && *d == "Mod"));
+        assert!(en.iter().any(|(k, d)| *k == c('V') && *d == "view"));
     }
 
     #[test]

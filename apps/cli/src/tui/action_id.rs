@@ -96,8 +96,6 @@ pub(crate) enum ActionId {
     ServerModDisable,
     /// Mod：修复
     ServerModFix,
-    /// Mod：列表
-    ServerModList,
     /// Mod：可更新项
     ServerModOutdated,
     /// Mod：移除
@@ -120,8 +118,6 @@ pub(crate) enum ActionId {
     WorkspaceDoctor,
     /// 工作区：初始化
     WorkspaceInit,
-    /// 工作区：列表
-    WorkspaceList,
     /// 工作区：删除
     WorkspaceRemove,
     /// 工作区：切换
@@ -176,7 +172,6 @@ impl ActionId {
             Self::ServerModAdd => bi("Mod：添加", "mods: add"),
             Self::ServerModDisable => bi("Mod：停用", "mods: disable"),
             Self::ServerModFix => bi("Mod：修复", "mods: fix"),
-            Self::ServerModList => bi("Mod：列表", "mods: list"),
             Self::ServerModOutdated => bi("Mod：可更新", "mods: outdated"),
             Self::ServerModRemove => bi("Mod：移除", "mods: remove"),
             Self::ServerModUpdate => bi("Mod：更新", "mods: update"),
@@ -188,7 +183,6 @@ impl ActionId {
             Self::ServerStop => bi("停止", "stop"),
             Self::WorkspaceDoctor => bi("工作区：体检", "workspaces: doctor"),
             Self::WorkspaceInit => bi("工作区：初始化", "workspaces: init"),
-            Self::WorkspaceList => bi("工作区：列表", "workspaces: list"),
             Self::WorkspaceRemove => bi("工作区：删除", "workspaces: remove"),
             Self::WorkspaceUse => bi("工作区：切换", "workspaces: use"),
         };

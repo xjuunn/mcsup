@@ -14,10 +14,10 @@
 | 模式化（Normal / Insert / Select） | Normal 导航操作、Insert 输入、Select 多选服务器 |
 | 选择先行 | 先选中服务器（可多选），`Space` 动作作用于选区 |
 | 不依赖 Ctrl | 主键位不用 Ctrl；`Ctrl+d/u` 半页、`Ctrl+o/i` 跳转历史作为可选加速 |
-| `Space` leader + which-key | 按前缀弹候选，逐层收窄，状态栏实时预览 |
+| `Space` 菜单 + which-key | 按前缀弹候选，逐层收窄，状态栏实时预览 |
 | `g` 两段 goto、`G` 到底 | `g g` 顶、`G` 底；`g` 前缀统一跳转 |
 | 计数前缀 | `3 j` 下移 3 行 |
-| 页面菜单 | 底部默认只提示 `Space` 菜单；按 `Space` 展开当前页签二级动作，宽度不足自动收起 |
+| 页面菜单 | 底部默认只提示 `Space` 菜单；按 `Space` 展开当前页签动作与全局 Space 动作 |
 | 多选区 | Select 模式选多台服务器，批量操作 |
 | jumplist / 搜索 | `Ctrl-o`/`Ctrl-i`；`/` 搜索 + `Ctrl+n`/`Ctrl+p` 循环匹配 |
 
@@ -53,7 +53,7 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
 
 | 键 | 作用 |
 | --- | --- |
-| `Space` | 打开当前页菜单（展开二级动作）；未命中页菜单时进入 leader 子菜单 |
+| `Space` | 打开菜单面板（当前页动作 + 全局 Space 动作） |
 | `?` | 帮助浮层 |
 | `Esc` | 回退一级：浮层→Insert→Select→Normal；清 pending 前缀 |
 | `Tab` / `Shift+Tab` / `[` `]` | 下一 / 上一页签（窄屏页签栏自动滚动保持当前页签可见，两端显示 `‹`/`›`） |
@@ -96,33 +96,25 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
 | `Space …` | 对全部选中批量执行 |
 | `Esc` | 清空回 Normal |
 
-## `Space` leader 菜单（which-key）
+## `Space` 菜单
 
-顶层 `Space` 先打开当前页菜单（见「页面菜单」）；未命中页菜单时继续走全局
-leader 动作与子菜单。页面动作只保留在 `menu.rs` 一份表里（`keys.rs` 不再重复
-定义 `Space s/x/R/...`）：
+按 `Space` 打开屏幕中央菜单面板，面板统一展示当前页签的页面动作（见「页面菜单」）
+与全部全局 Space 动作；所有 Space 绑定都必须出现在面板中，禁止隐藏快捷键绑定。
+页面动作只保留在 `menu.rs` 一份表里，旧的重复子菜单（`Space B/m/j/r/w/P/g/C`）
+已移除，对应操作通过当前页菜单完成。
 
-| 键 | 动作 | 键 | 动作 |
-| --- | --- | --- | --- |
-| `f` | 过滤/查找选择器 | `?` | 键位帮助 |
-| `q` | 退出 |  |  |
+全局 Space 动作：
 
-子菜单（`Space` + 组键 → 二级键）：
+| 键 | 动作 |
+| --- | --- |
+| `?` | 键位帮助 |
+| `V t` | 视图：切换主题 |
+| `V s` | 视图：切换排序 |
+| `V c` | 视图：列开关 |
+| `V z` | 视图：最大化面板 |
+| `V h` | 视图：隐藏侧栏 |
 
-| 组 | 前缀 | 二级动作 |
-| --- | --- | --- |
-| Backup | `Space B` | `c` create · `l` list · `r` restore · `d` delete · `v` verify · `p` prune |
-| Mod | `Space m` | `l` list · `a` add · `r` remove · `D` disable · `u` update · `o` outdated · `f` fix |
-| Java | `Space j` | `l` list · `s` scan · `i` install · `u` uninstall |
-| Remote | `Space r` | `l` list · `c` connect · `r` reconnect · `s` status · `p` ping · `d` disconnect · `v` revoke |
-| Workspace | `Space w` | `i` init · `l` list · `u` use · `r` remove · `d` doctor |
-| Plugin | `Space P` | `l` list · `i` install · `u` update · `k` rollback · `e` enable · `D` disable · `s` start · `x` stop · `t` status · `c` call · `S` setup · `g` grant · `v` revoke · `V` verify · `L` logs · `X` remove |
-| Goto | `Space g` | `s` 服务器 · `b` 备份 · `p` 插件 · `j` Java · `r` 远端 · `d` 详情 |
-| View | `Space v` | `t` 主题 · `s` 排序 · `c` 列开关 · `z` 最大化面板 · `h` 隐藏侧栏 |
-| Config | `Space C` | `s` show · `e` set · `u` unset · `E` edit |
-| Theme | `Space t` | 主题选择器（dark / light / high-contrast …） |
-
-which-key：按 `Space` 立即在底部列出可续键；再按组键列出二级；`Esc`/超时取消。
+`Space V` 是视图前缀，二级键同时列在菜单面板与 which-key 中；`Esc`/超时取消。
 
 ## 表单 / 选择浮层
 
@@ -191,26 +183,26 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 
 ### 使用位置
 
-- 服务设置（`Space S`）：Java 大版本、内存、自启，列表行内编辑后 `Ctrl+S` 保存，经 `ServerSettingsService` 落盘。
-- 服务器属性（`Space e` / 服务器页菜单 `e`）：以 `Form` 列出 `server.properties` 的全部键值，
+- 服务设置（服务器页菜单 `S`）：Java 大版本、内存、自启，列表行内编辑后 `Ctrl+S` 保存，经 `ServerSettingsService` 落盘。
+- 服务器属性（服务器页菜单 `e`）：以 `Form` 列出 `server.properties` 的全部键值，
   顶部过滤输入框可按属性名 / 值实时筛选，行内编辑后 `Ctrl+S` 只写入相对打开时发生改动的项并提示「重启生效」；无改动时提示未修改。
   读写复用 `commands::props` 的本地 / 远端后端；文件尚未生成时不打开空表单而是提示首次启动后生成。
-- 新建服务器（`Space N` / 服务器页菜单 `N`）：与 CLI 同序 —— `Picker` 选变体（选中后弹窗
+- 新建服务器（服务器页菜单 `N`）：与 CLI 同序 —— `Picker` 选变体（选中后弹窗
   原地转「加载中」）→ 版本就绪后同弹窗 `Picker` 选版本 → `Form` 输入名称 → 后台登记并下载核心。
   选中的变体若为整合包（`modrinth` / `curseforge`），改为：`Picker` 搜索整合包项目（可回车
   换关键词）→ `Picker` 选版本 → `Form` 输入名称，后台先按清单登记并装固定版本加载器，再铺文件。
-- 删除服务器（`Space d` / 服务器页菜单 `d`）：`Picker` 选「仅注销」或「注销并删除磁盘数据」
+- 删除服务器（服务器页菜单 `d`）：`Picker` 选「仅注销」或「注销并删除磁盘数据」
   → `Confirm` 输入服务器名确认 → 同步执行；运行中的服务器由 service 拒绝删除。
-- Mod 修复（`Space m f` / Mod 页菜单 `f`）：`Picker` 选「按元数据检查」或「按启动日志归因」
+- Mod 修复（Mod 页菜单 `f`）：`Picker` 选「按元数据检查」或「按启动日志归因」
   → 后台分析 → `Confirm` 展示计划摘要 → 后台执行（计划含 Java 切换时先安装并绑定 Java）。
-- 插件安装 / 更新 / 回滚（`Space P i` / `u` / `k`）：安装经 `Form` 输入来源（GitHub 链接 / URL /
+- 插件安装 / 更新 / 回滚（插件页菜单 `I` / `u` / `K`）：安装经 `Form` 输入来源（GitHub 链接 / URL /
   本地路径）并确认后后台安装；更新按记录里的安装来源重新拉取；回滚切到上一版本。安装 / 更新后
   若申请了需授权能力，弹 `Confirm` 列出能力并一次性授权；TUI 不自动启动界面向导。
-- 插件配置向导（`Space P S` / 插件页菜单 `S`）：挂起 TUI 并恢复终端，复用 CLI 的交互式
+- 插件配置向导（插件页菜单 `S`）：挂起 TUI 并恢复终端，复用 CLI 的交互式
   `plugin setup` 向导，退出后重建 TUI 并用短暂提示报告结果；安装向导里的配置字段在此时补全。
-- 插件调用（`Space P c` / 插件页菜单 `c`）：`Form` 填操作名与 JSON 输入（默认 `{}`），后台调用
+- 插件调用（插件页菜单 `c`）：`Form` 填操作名与 JSON 输入（默认 `{}`），后台调用
   `plugins.call`，结果以只读信息浮层展示。
-- 远端连接（`Space r c` / 远端页菜单 `c`）：`Form` 填地址 `host[:port]`、名称（可留空自动命名）、
+- 远端连接（远端页菜单 `c`）：`Form` 填地址 `host[:port]`、名称（可留空自动命名）、
   配对码与是否只读 → 后台探测 → `Confirm` 展示对端信息与证书指纹 → 后台配对、保存凭证与配置并
   预热缓存（TUI 仅支持直连，SSH 目标请用 CLI）。
 - 服务器属性：`server.props` 打开交互式属性设置表单（`Form`），按需保存改动项；核心安装 /
@@ -218,23 +210,23 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 - 服务器资源菜单（服务器页 `v`）：`Modal::ServerResources` 列出「控制台 / 备份 / Mod」
   （快捷 `c` / `b` / `m`，`j`/`k` 或 `↑↓` 选择，`Enter` 打开，`Esc` 关闭；项可点击）。
   仅当恰好选中一台服务器时可用，多选时提示先单选；`v` 是服务器页菜单项，因此会
-  优先于全局 `Space v` 视图菜单。
+  优先于全局 `Space V` 视图菜单。
 - Mod 页（固定进入时的服务器上下文，`Esc` 返回服务器页）：顶部为可点击的内部视图标签
   「已安装 / 问题 / 可更新」，`←`/`→` 或页菜单 `t` 循环切换；问题视图包含风险、
   缺依赖或适配非可用项，更新视图依赖更新检查结果。列表支持 `V` 多选（`j`/`k` 扩展、
   `x` 切换、`%` 全选、`;` 收起、`Esc` 清空），停用 / 移除对全部选中文件批量执行，
-  移除先确认再移入回收站；`server.mod.add`（`Space m a` / Mod 页菜单 `a`）
+  移除先确认再移入回收站；`server.mod.add`（Mod 页菜单 `a`）
   用 `Form` 填项目与可选版本 → 后台 `mods.plan_install` → 展示摘要并确认 → `mods.install`；
   `server.mod.disable` 停用（移入停用目录）、`server.mod.remove` 确认后移入回收站、
   `server.mod.update` 检查更新 → 确认计划 → 执行、`server.mod.outdated` 仅提示可更新项。
 - 插件管理（插件页选中行）：`plugin.remove` 输入插件 id 确认后卸载；`plugin.grant` / `plugin.revoke`
   用 `Picker` 选能力并确认授予 / 撤销。
 - `config.show` 切到配置页；`config.set` / `config.unset` 用 `Picker` 选配置键 → `Form` 填值 / `Confirm` 重置；
-  `config.edit`（`Space C E` / 配置页菜单 `e`）挂起 TUI 打开编辑器，退出后校验配置可解析并恢复界面，
+  `config.edit`（配置页菜单 `e`）挂起 TUI 打开编辑器，退出后校验配置可解析并恢复界面，
   与 CLI `config edit` 共用写入与校验口径。
 - `server.set` 打开服务设置表单；`server.link` 经 `Form` 填目录路径与名称后注册外部目录。
 - `workspace.list` / `workspace.use` 用 `Picker` 列出工作区并切换当前工作区；`workspace.remove`
-  （`Space w r` / 配置页菜单 `x`）先用 `Picker` 选工作区，再选仅注销或连同磁盘目录删除，最后输入
+  （配置页菜单 `x`）先用 `Picker` 选工作区，再选仅注销或连同磁盘目录删除，最后输入
   工作区名确认，经 `WorkspaceService::remove` 执行。
 - `plugin.verify` 后台校验选中插件产物；`plugin.logs` 后台读取日志并用只读信息浮层展示；
   `remote.ping` 后台 ping、`remote.reconnect` 后台重连远端页选中远端。
@@ -256,7 +248,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
   全局启用鼠标捕获，终端自身不再滚动缓冲区——滚轮只会驱动 TUI 内部滚动区，不会翻出进入
   TUI 前的命令行历史。
 - 搜索与过滤：`/` 进入搜索并输入关键词，`Enter` 确认后只显示匹配项，标题显示「匹配数/总数 · 关键词」；`Ctrl+n`/`Ctrl+p` 在可见匹配间循环，`Esc` 清除过滤。过滤仅作用于当前页签，切换页签自动清除；Help 页提示不可筛选。
-- 视图开关：`Space v c` 在完整列与「仅状态/名称」紧凑列间切换；`Space v z` 最大化当前聚焦面板；`Space v h` 隐藏左侧栏并聚焦控制台，再按恢复列表。
+- 视图开关：`Space V c` 在完整列与「仅状态/名称」紧凑列间切换；`Space V z` 最大化当前聚焦面板；`Space V h` 隐藏左侧栏并聚焦控制台，再按恢复列表。
 - 收藏与跳转：`m` 切换当前服务器收藏并在名称前显示 `★`、置顶收藏项；`'` 跳到下一个收藏。`Ctrl+o`/`Ctrl+i` 在页签、服务器与行选中变化间前后跳转。
 - 响应式布局组件（`tui/ui/panes.rs`）：所有页面统一使用终端宽度 >= 120 列并排显示列表 + 详情；低于 120 列只显示当前聚焦的一栏。
   Servers 页默认只显示服务器列表，列表项回车后只显示控制台（自动聚焦输入），`Esc` 回到列表；
@@ -271,11 +263,11 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 ## 页面菜单
 
 底部栏默认只显示 `Space 菜单` 提示（不显示 NORMAL / INSERT 等模式徽标）；按
-`Space` 后在屏幕中央打开**菜单面板**展示当前页签的全部二级动作（多列网格，
+`Space` 后在屏幕中央打开**菜单面板**展示当前页签动作与全部全局 Space 动作（多列网格，
 不挤在底栏里，项全部可见且可点击），未按 `Space` 时二级键不生效，防止误触。
 菜单封装在 `tui/menu.rs`（数据表）与 `widgets::menu_panel`（面板渲染）/ `menu_bar`
-（底栏提示）中，`Space` 前缀下优先命中当前页菜单，未命中再交给全局 leader/子菜单。
-`Esc` 或点击面板外关闭菜单。
+（底栏提示）中，`panel_items_for` 合并页面菜单与 `keys::space_bindings()`；
+`Space` 前缀下优先命中当前页菜单，再交给全局 Space 绑定。`Esc` 或点击面板外关闭菜单。
 
 | 页签 | 菜单键与动作 |
 | --- | --- |
@@ -284,9 +276,9 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | Mod | `t` 切换视图 · `a` 添加 Mod · `u` 更新 Mod · `f` 修复 Mod · `d` 停用 Mod · `r` 移除 Mod · `O` 可更新项 |
 | Java | `s` 扫描 Java · `I` 安装 Java · `u` 卸载 Java · `f` 刷新列表 |
 | 远端 | `c` 连接远端 · `s` 远端状态 · `P` ping 远端 · `r` 重连远端 · `d` 断开远端 · `X` 撤销客户端 · `f` 刷新列表 |
-| 插件 | `c` 调用插件 · `S` 配置向导 · `I` 安装 · `u` 更新 · `K` 回滚 · `e` 启用 · `D` 停用 · `s` 启动 · `x` 停止 · `t` 状态 · `C` 校验 · `L` 日志 · `A` 授权 · `R` 撤销能力 · `X` 卸载 |
+| 插件 | `f` 刷新列表 · `c` 调用插件 · `S` 配置向导 · `I` 安装 · `u` 更新 · `K` 回滚 · `e` 启用 · `D` 停用 · `s` 启动 · `x` 停止 · `t` 状态 · `C` 校验 · `L` 日志 · `A` 授权 · `R` 撤销能力 · `X` 卸载 |
 | 配置 | `L` 查看配置 · `s` 设置配置 · `u` 重置配置 · `e` 编辑配置 · `n` 初始化工作区 · `w` 切换工作区 · `x` 删除工作区 · `d` 工作区体检 |
-| 帮助 | `?` 帮助 · `K` 键位表 · `t` 切换主题 · `s` 切换排序 |
+| 帮助 | `t` 切换主题 · `s` 切换排序 |
 
 扩展方式：在 `menu.rs` 对应页签的 `MenuItem` 表里加一行（按键、双语说明、动作）；
 新增页签在 `items()` 加一个分支即可，渲染与按键分派自动生效。菜单键由
@@ -367,7 +359,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 | 多选 | Select 批量操作；过滤时 `%` 只选中可见服务器 |
 | which-key | 前缀键后底部列出可续键 |
 | 命令历史 | `:` 里 `↑`/`↓` 或 `:history` |
-| 底栏 | 左：`Space 菜单` 提示 / 展开后的二级动作（Insert 显示 Enter/Esc 提示）；右：toast/进度 |
+| 底栏 | 左：`Space 菜单` 提示（Insert 显示 Enter/Esc 提示）；右：toast/进度 |
 | 角落通知组件 | 右下角统一承载进度条 / 加载态 / 提示 / 状态，见下节「右下角提示 / 状态 / 进度组件」 |
 | 列对齐 | 浮层 / 列表的多列按**显示宽度**对齐（CJK 记 2 列，`unicode-width`）；列间统一间距，键位列右补空格到最宽项 |
 | 浮层背景 | 帮助 / 键位浏览器清空主体区再绘制（模态）；which-key 与表单 / 确认浮层叠加于内容之上 |
@@ -482,7 +474,7 @@ which-key：按 `Space` 立即在底部列出可续键；再按组键列出二�
 - **`Chord`**：把 `crossterm::KeyEvent` 归一化成 `(KeyCode, KeyModifiers)`，忽略
   平台差异（Release/Repeat、Shift 大小写）。所有匹配只认 `Chord`。
 - **序列绑定**：`Binding { mode, keys: &[Chord], action, desc }`。`keys` 可以是
-  多键（`Space s`、`g g`、`Space m l`），天然支持 leader 与 `g` 前缀，无需为
+  多键（`Space s`、`g g`、`Space V t`），天然支持 leader 与 `g` 前缀，无需为
   每层写专门代码。
 - **`resolve(mode, prefix, chord)`**：在所有绑定里找「以 `prefix+chord` 开头」的
   项。恰好命中一个完整序列 → `Execute(action)`；还有更长的 → `Pending(新前缀)`
@@ -559,7 +551,7 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   原子写盘）、编辑配置（挂起终端打开编辑器并校验解析）；工作区列表、切换、初始化、删除
   （仅注销或连同磁盘目录，输入工作区名确认）与体检（`workspaces.list` / `set_current` / `init` /
   `remove`、`DoctorService::run`）。
-- 本地交互：主题（`Space v t`）、排序（`Space v s`）、which-key、多选、帮助 / 键位浏览器、
+- 本地交互：主题（`Space V t`）、排序（`Space V s`）、which-key、多选、帮助 / 键位浏览器、
   鼠标左键点击（页签 / 列表项 / 菜单 / 面板聚焦 / 模态按钮，统一 `HitMap` 命中区）。
 
 **异步桥**：TUI 事件循环是阻塞的；`mods.list` 等异步读在后台 tokio 任务里跑，
