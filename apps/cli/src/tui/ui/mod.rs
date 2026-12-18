@@ -112,6 +112,7 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
             &mut ctx,
             app.filter(),
             ClickTarget::PageFilter,
+            None,
         );
         chunks[1]
     };

@@ -197,6 +197,60 @@ fn picker_shows_filter_placeholder_and_does_not_autofocus() {
 }
 
 #[test]
+fn confirm_typed_input_is_visible_for_long_message() {
+    use crate::tui::action_id::ActionId;
+    use crate::tui::keys::{Action, Chord};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::Run(ActionId::ServerRemove));
+    app.handle_chord(Chord {
+        code: KeyCode::Down,
+        mods: KeyModifiers::NONE,
+    });
+    app.handle_chord(Chord {
+        code: KeyCode::Enter,
+        mods: KeyModifiers::NONE,
+    });
+    for c in "surv".chars() {
+        app.handle_chord(Chord {
+            code: KeyCode::Char(c),
+            mods: KeyModifiers::NONE,
+        });
+    }
+    let text = render_app(80, 24, &app).join("\n");
+    assert!(text.contains("> surv"), "确认输入行未显示输入内容:\n{text}");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("输入survival确认"),
+        "确认提示缺失:\n{text}"
+    );
+}
+
+#[test]
+fn modpack_search_picker_placeholder_says_search() {
+    use crate::tui::action_id::ActionId;
+    use crate::tui::keys::{Action, Chord};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::Run(ActionId::ServerCreate));
+    for _ in 0..3 {
+        app.handle_chord(Chord {
+            code: KeyCode::Down,
+            mods: KeyModifiers::NONE,
+        });
+    }
+    app.handle_chord(Chord {
+        code: KeyCode::Enter,
+        mods: KeyModifiers::NONE,
+    });
+    let text = render_app(100, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("/搜索"), "搜索占位提示缺失:\n{text}");
+}
+
+#[test]
 fn narrow_tab_bar_scrolls_to_active_tab() {
     use crate::tui::keys::Action;
 

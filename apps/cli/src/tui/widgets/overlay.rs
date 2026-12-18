@@ -321,6 +321,24 @@ pub(crate) fn keymap_overlay(
 }
 
 /// 危险操作确认浮层：标题 + 说明 +（可选）输入确认文本 + 可点击按钮
+fn wrapped_rows(text: &str, width: usize) -> u16 {
+    if width == 0 {
+        return 1;
+    }
+    let rows: usize = text
+        .split('\n')
+        .map(|line| {
+            let line_width = dw(line);
+            if line_width == 0 {
+                1
+            } else {
+                line_width.div_ceil(width)
+            }
+        })
+        .sum();
+    u16::try_from(rows.max(1)).unwrap_or(u16::MAX)
+}
+
 #[allow(clippy::too_many_lines)] // 确认弹窗内容与按钮布局集中展示更直观
 pub(crate) fn confirm_modal(
     frame: &mut Frame<'_>,
@@ -330,36 +348,22 @@ pub(crate) fn confirm_modal(
 ) {
     let width = area.width.min(56);
     let typed = dialog.expect.is_some();
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(4);
-    for seg in dialog.message.split('\n') {
-        lines.push(Line::from(Span::styled(
-            seg.to_owned(),
-            Style::default().fg(ctx.theme.fg),
-        )));
-    }
-    if let Some(expect) = &dialog.expect {
-        lines.push(Line::from(vec![
-            Span::styled(
-                pick(ctx.lang, "输入 ", "type "),
-                Style::default().fg(ctx.theme.dim),
-            ),
-            Span::styled(
-                expect.clone(),
-                Style::default()
-                    .fg(ctx.theme.accent_alt)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                pick(ctx.lang, " 确认：", " to confirm: "),
-                Style::default().fg(ctx.theme.dim),
-            ),
-            Span::styled(
-                format!("{}▏", dialog.input),
-                Style::default().fg(ctx.theme.fg),
-            ),
-        ]));
-    }
-    let content_rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let content_w = usize::from(width.saturating_sub(4)).max(1);
+    let message_rows = wrapped_rows(&dialog.message, content_w);
+    let prompt = dialog.expect.as_ref().map(|expect| {
+        pick(
+            ctx.lang,
+            format!("输入 {expect} 确认："),
+            format!("type {expect} to confirm:"),
+        )
+    });
+    let prompt_rows = prompt
+        .as_deref()
+        .map_or(0, |text| wrapped_rows(text, content_w));
+    let input_rows = u16::from(typed);
+    let content_rows = message_rows
+        .saturating_add(prompt_rows)
+        .saturating_add(input_rows);
     let height = content_rows
         .saturating_add(1)
         .saturating_add(2)
@@ -377,8 +381,62 @@ pub(crate) fn confirm_modal(
     if inner.height == 0 {
         return;
     }
-    let rows = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).split(inner);
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), rows[0]);
+    let footer = Rect::new(
+        inner.x,
+        inner.y.saturating_add(inner.height.saturating_sub(1)),
+        inner.width,
+        1,
+    );
+    let content = Rect::new(
+        inner.x,
+        inner.y,
+        inner.width,
+        inner.height.saturating_sub(1),
+    );
+    let mut constraints = vec![Constraint::Length(message_rows)];
+    if typed {
+        constraints.push(Constraint::Length(prompt_rows));
+        constraints.push(Constraint::Length(1));
+    }
+    constraints.push(Constraint::Min(0));
+    let sections = Layout::vertical(constraints).split(content);
+    let mut index = 0;
+    frame.render_widget(
+        Paragraph::new(dialog.message.clone()).wrap(Wrap { trim: false }),
+        sections[index],
+    );
+    index += 1;
+    if let Some(prompt) = prompt {
+        frame.render_widget(
+            Paragraph::new(prompt)
+                .style(Style::default().fg(ctx.theme.dim))
+                .wrap(Wrap { trim: false }),
+            sections[index],
+        );
+        index += 1;
+        let avail = usize::from(sections[index].width).saturating_sub(2);
+        let (shown, caret) =
+            crate::tui::edit::visible_window(&dialog.input, dialog.input.chars().count(), avail);
+        if avail > 0 {
+            let x = sections[index]
+                .x
+                .saturating_add(2)
+                .saturating_add(u16::try_from(caret).unwrap_or(u16::MAX))
+                .min(sections[index].right().saturating_sub(1));
+            frame.set_cursor_position(ratatui::layout::Position::new(x, sections[index].y));
+        }
+        let input_line = Line::from(vec![
+            Span::styled(
+                "> ",
+                Style::default()
+                    .fg(ctx.theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(shown, Style::default().fg(ctx.theme.fg)),
+            Span::styled("▏", Style::default().fg(ctx.theme.accent)),
+        ]);
+        frame.render_widget(Paragraph::new(input_line), sections[index]);
+    }
 
     let confirm_key = if typed { "Enter" } else { "y" };
     let cancel_key = if typed { "Esc" } else { "n" };
@@ -388,22 +446,22 @@ pub(crate) fn confirm_modal(
     let cancel_chip = format!(" {cancel_key} ");
     let confirm_w = dw(&confirm_chip) + 1 + dw(&confirm_label);
     let cancel_w = dw(&cancel_chip) + 1 + dw(&cancel_label);
-    let bx = rows[1].x;
+    let bx = footer.x;
     let confirm_rect = Rect::new(
         bx,
-        rows[1].y,
+        footer.y,
         u16::try_from(confirm_w)
             .unwrap_or(u16::MAX)
-            .min(rows[1].width),
+            .min(footer.width),
         1,
     );
     let cancel_x = bx.saturating_add(u16::try_from(confirm_w + 3).unwrap_or(u16::MAX));
     let cancel_rect = Rect::new(
         cancel_x,
-        rows[1].y,
+        footer.y,
         u16::try_from(cancel_w)
             .unwrap_or(u16::MAX)
-            .min(rows[1].width),
+            .min(footer.width),
         1,
     );
     ctx.hits.add(confirm_rect, ClickTarget::Enter);
@@ -434,7 +492,7 @@ pub(crate) fn confirm_modal(
                 Style::default().fg(ctx.theme.dim),
             ),
         ])),
-        rows[1],
+        footer,
     );
 }
 
@@ -538,6 +596,7 @@ pub(crate) fn form_modal(
         ctx,
         form.filter(),
         ClickTarget::FormFilter,
+        None,
     );
 
     let selected_pos = visible
@@ -793,12 +852,18 @@ pub(crate) fn picker_modal(
         return;
     }
     let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(inner);
+    let placeholder = if picker.search_on_enter {
+        Some(("搜索", "search"))
+    } else {
+        None
+    };
     filter_bar(
         frame,
         rows[0],
         ctx,
         picker.filter(),
         ClickTarget::PickerFilter,
+        placeholder,
     );
     let content = rows[1];
 

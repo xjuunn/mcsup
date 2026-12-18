@@ -17,6 +17,7 @@ pub(crate) fn filter_bar(
     ctx: &mut RenderCtx<'_>,
     filter: &Filter,
     target: ClickTarget,
+    placeholder: Option<(&'static str, &'static str)>,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -51,8 +52,9 @@ pub(crate) fn filter_bar(
             frame.set_cursor_position(ratatui::layout::Position::new(x, area.y));
         }
     } else if filter.is_empty() {
+        let (zh, en) = placeholder.unwrap_or(("按 / 过滤", "press / to filter"));
         spans.push(Span::styled(
-            pick(lang, "按 / 过滤", "press / to filter"),
+            pick(lang, zh, en),
             Style::default().fg(theme.faint).bg(row_bg),
         ));
     } else {
