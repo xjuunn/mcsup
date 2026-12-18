@@ -226,7 +226,7 @@ fn server_settings_without_source_toasts() {
     assert!(a.toast.is_some());
 }
 
-fn form_filter_target(app: &App) -> ClickTarget {
+fn clickable_target(app: &App, wanted: ClickTarget) -> ClickTarget {
     let backend = ratatui::backend::TestBackend::new(100, 30);
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
     let mut hits = crate::tui::hit::HitMap::new();
@@ -234,9 +234,13 @@ fn form_filter_target(app: &App) -> ClickTarget {
         .draw(|frame| crate::tui::ui::draw(frame, app, &mut hits))
         .expect("draw");
     let (x, y) = hits
-        .first_hit_matching(|t| matches!(t, ClickTarget::FormFilter))
-        .expect("filter input should be clickable");
-    hits.hit(x, y).expect("click filter input")
+        .first_hit_matching(|target| target == wanted)
+        .unwrap_or_else(|| panic!("{wanted:?} should be clickable"));
+    hits.hit(x, y).expect("click target")
+}
+
+fn form_filter_target(app: &App) -> ClickTarget {
+    clickable_target(app, ClickTarget::FormFilter)
 }
 
 fn form_arrow_target(app: &App, code: KeyCode) -> ClickTarget {
@@ -886,6 +890,7 @@ fn modpack_project_enter_with_filter_searches() {
         }],
         None,
     );
+    a.handle_chord(chord(KeyCode::Char('/')));
     for c in "opt".chars() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
@@ -898,6 +903,50 @@ fn modpack_project_enter_with_filter_searches() {
         }
         _ => panic!("expected modpack project picker"),
     }
+}
+
+#[test]
+fn picker_opens_unfocused_and_jk_navigates_until_slash() {
+    let mut a = app();
+    a.apply(Action::Run(ActionId::ServerCreate));
+    match &a.modal {
+        Some(Modal::Picker { picker, .. }) => {
+            assert!(!picker.filter().focused());
+            assert_eq!(picker.selected, 0);
+        }
+        _ => panic!("expected server create picker"),
+    }
+    a.handle_chord(chord(KeyCode::Char('j')));
+    match &a.modal {
+        Some(Modal::Picker { picker, .. }) => {
+            assert_eq!(picker.selected, 1);
+            assert!(picker.filter().is_empty());
+            assert!(!picker.filter().focused());
+        }
+        _ => panic!("expected server create picker"),
+    }
+    a.handle_chord(chord(KeyCode::Char('/')));
+    match &a.modal {
+        Some(Modal::Picker { picker, .. }) => assert!(picker.filter().focused()),
+        _ => panic!("expected server create picker"),
+    }
+    a.handle_chord(chord(KeyCode::Char('p')));
+    match &a.modal {
+        Some(Modal::Picker { picker, .. }) => {
+            assert_eq!(picker.filter().text(), "p");
+        }
+        _ => panic!("expected server create picker"),
+    }
+    a.handle_chord(chord(KeyCode::Esc));
+    match &a.modal {
+        Some(Modal::Picker { picker, .. }) => {
+            assert!(!picker.filter().focused());
+            assert!(picker.filter().is_empty());
+        }
+        _ => panic!("expected server create picker to stay open"),
+    }
+    a.handle_chord(chord(KeyCode::Esc));
+    assert!(a.modal.is_none());
 }
 
 #[test]
@@ -1394,7 +1443,7 @@ fn server_props_filter_shortcut_narrows_fields_and_edits() {
     // `/` 直接聚焦顶部过滤输入，输入实时过滤
     a.handle_chord(chord(KeyCode::Char('/')));
     match &a.modal {
-        Some(Modal::Form { form, .. }) => assert!(form.filter_focused()),
+        Some(Modal::Form { form, .. }) => assert!(form.filter().focused()),
         _ => panic!("expected server properties form"),
     }
     for c in "online".chars() {
@@ -1402,7 +1451,7 @@ fn server_props_filter_shortcut_narrows_fields_and_edits() {
     }
     match &a.modal {
         Some(Modal::Form { form, .. }) => {
-            assert_eq!(form.filter_text(), "online");
+            assert_eq!(form.filter().text(), "online");
             assert_eq!(form.visible_indices(), vec![1]);
             assert_eq!(form.selected, 1);
         }
@@ -1438,7 +1487,7 @@ fn server_props_filter_row_is_clickable_and_focuses_input() {
     assert_eq!(target, ClickTarget::FormFilter);
     a.handle_click(target);
     match &a.modal {
-        Some(Modal::Form { form, .. }) => assert!(form.filter_focused()),
+        Some(Modal::Form { form, .. }) => assert!(form.filter().focused()),
         _ => panic!("expected server properties form"),
     }
     for c in "motd".chars() {
@@ -1446,7 +1495,7 @@ fn server_props_filter_row_is_clickable_and_focuses_input() {
     }
     match &a.modal {
         Some(Modal::Form { form, .. }) => {
-            assert_eq!(form.filter_text(), "motd");
+            assert_eq!(form.filter().text(), "motd");
             assert_eq!(form.visible_indices(), vec![2]);
             assert_eq!(form.selected, 2);
         }
@@ -2750,7 +2799,7 @@ fn search_filters_cycles_visible_servers_and_selects_visible_only() {
     }
     a.handle_chord(chord(KeyCode::Enter));
     assert_eq!(a.mode, Mode::Normal);
-    assert_eq!(a.filter, "1.20.1");
+    assert_eq!(a.filter.text(), "1.20.1");
     assert_eq!(a.visible_server_indices(), vec![0, 2, 4]);
     assert_eq!(a.view.selected, 0);
 
@@ -2788,6 +2837,52 @@ fn help_tab_rejects_search() {
             .as_deref()
             .is_some_and(|t| t.contains("不可筛选") || t.contains("cannot be filtered"))
     );
+}
+
+#[test]
+fn page_filter_is_unfocused_until_slash_and_jk_navigates() {
+    let mut a = app();
+    assert!(!a.filter.focused());
+    assert_eq!(a.mode, Mode::Normal);
+    a.handle_chord(chord(KeyCode::Char('j')));
+    assert_eq!(a.view.current().unwrap().name, "creative");
+    assert!(a.filter.is_empty());
+    a.handle_chord(chord(KeyCode::Char('/')));
+    assert_eq!(a.mode, Mode::Search);
+    assert!(a.filter.focused());
+    for c in "creative".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    assert_eq!(a.filter.text(), "creative");
+    assert_eq!(a.visible_server_indices(), vec![1]);
+    assert_eq!(a.view.selected, 1);
+    a.handle_chord(chord(KeyCode::Enter));
+    assert_eq!(a.mode, Mode::Normal);
+    assert_eq!(a.filter.text(), "creative");
+    a.handle_chord(chord(KeyCode::Esc));
+    assert!(a.filter.is_empty());
+    assert_eq!(a.visible_server_indices().len(), 6);
+}
+
+#[test]
+fn page_filter_row_is_clickable_and_focuses_input() {
+    let mut a = app();
+    let target = clickable_target(&a, ClickTarget::PageFilter);
+    a.handle_click(target);
+    assert_eq!(a.mode, Mode::Search);
+    assert!(a.filter.focused());
+}
+
+#[test]
+fn picker_filter_row_is_clickable_and_focuses_input() {
+    let mut a = app();
+    a.apply(Action::Run(ActionId::ServerCreate));
+    let target = clickable_target(&a, ClickTarget::PickerFilter);
+    a.handle_click(target);
+    match &a.modal {
+        Some(Modal::Picker { picker, .. }) => assert!(picker.filter().focused()),
+        _ => panic!("expected server create picker"),
+    }
 }
 
 #[test]
@@ -3021,12 +3116,12 @@ fn backup_page_loads_selected_server_and_copies_snapshot_id() {
 fn backup_filter_branches_by_focused_pane() {
     let (mut a, _calls) = backup_app();
     a.apply(Action::Tab(2));
-    a.filter = "creative".to_owned();
+    a.filter.set_text("creative");
     assert_eq!(a.visible_backup_server_indices(), vec![1]);
     assert_eq!(a.visible_backup_indices(), vec![0, 1, 2]);
     a.backup_pane = BackupPane::Snapshots;
     assert_eq!(a.visible_backup_server_indices(), vec![0, 1, 2, 3, 4, 5]);
-    a.filter = "失败".to_owned();
+    a.filter.set_text("失败");
     assert_eq!(a.visible_backup_indices(), vec![2]);
 }
 

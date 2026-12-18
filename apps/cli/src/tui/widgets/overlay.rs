@@ -12,7 +12,7 @@ use super::super::keys::{self, Binding, Chord, Mode};
 use super::super::menu::PanelItem;
 use super::super::render::RenderCtx;
 use super::super::theme::Theme;
-use super::{dw, max_width, pad, panel, truncate};
+use super::{dw, filter_bar, max_width, pad, panel, truncate};
 use crate::i18n::pick;
 use crate::locale::Lang;
 
@@ -474,60 +474,6 @@ pub(crate) fn info_modal(
     );
 }
 
-/// 表单顶部过滤输入框：`/` 或点击聚焦，输入实时过滤字段
-fn render_form_filter(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    ctx: &mut RenderCtx<'_>,
-    form: &crate::tui::form::Form,
-) {
-    let theme = ctx.theme;
-    let lang = ctx.lang;
-    let focused = form.filter_focused();
-    let row_bg = theme.header_bg;
-    ctx.hits.add(area, ClickTarget::FormFilter);
-    let prompt_style = if focused {
-        Style::default()
-            .fg(theme.accent)
-            .bg(row_bg)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(theme.dim).bg(row_bg)
-    };
-    let prompt_w = 3usize; // " / "
-    let avail = (area.width as usize).saturating_sub(prompt_w);
-    let mut spans = vec![Span::styled(" / ", prompt_style)];
-    if focused {
-        let (shown, caret) =
-            crate::tui::edit::visible_window(form.filter_text(), form.filter_cursor(), avail);
-        spans.push(Span::styled(
-            shown,
-            Style::default().fg(theme.fg).bg(row_bg),
-        ));
-        if avail > 0 && area.height > 0 {
-            let x = area
-                .x
-                .saturating_add(u16::try_from(prompt_w + caret).unwrap_or(u16::MAX))
-                .min(area.right().saturating_sub(1));
-            frame.set_cursor_position(ratatui::layout::Position::new(x, area.y));
-        }
-    } else if form.filter_text().is_empty() {
-        spans.push(Span::styled(
-            pick(lang, "按 / 过滤", "press / to filter"),
-            Style::default().fg(theme.faint).bg(row_bg),
-        ));
-    } else {
-        spans.push(Span::styled(
-            truncate(form.filter_text(), avail),
-            Style::default().fg(theme.fg).bg(row_bg),
-        ));
-    }
-    frame.render_widget(
-        Paragraph::new(Line::from(spans)).style(Style::default().bg(row_bg)),
-        area,
-    );
-}
-
 /// 表格式表单模态：显示全部字段列表，顶部过滤输入，上下/jk 选择，回车进入行内编辑或选择列表
 #[allow(clippy::too_many_lines)] // 列表、行内编辑、校验提示与按钮布局集中展示更直观
 pub(crate) fn form_modal(
@@ -582,7 +528,13 @@ pub(crate) fn form_modal(
     let issue_area = rows[2];
     let footer = rows[3];
 
-    render_form_filter(frame, filter_area, ctx, form);
+    filter_bar(
+        frame,
+        filter_area,
+        ctx,
+        form.filter(),
+        ClickTarget::FormFilter,
+    );
 
     let selected_pos = visible
         .iter()
@@ -832,62 +784,73 @@ pub(crate) fn picker_modal(
     frame.render_widget(Clear, popup);
     let block = panel(ctx.theme, &picker.title, true);
     let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height == 0 {
+        return;
+    }
+    let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).split(inner);
+    filter_bar(
+        frame,
+        rows[0],
+        ctx,
+        picker.filter(),
+        ClickTarget::PickerFilter,
+    );
+    let content = rows[1];
 
-    let mut lines: Vec<Line<'_>> = Vec::with_capacity(1 + content_rows);
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(content_rows);
     if picker.loading {
         lines.push(Line::from(Span::styled(
             crate::i18n::text(ctx.lang, "加载中…", "loading…"),
             ctx.theme.accent_style(),
         )));
+    } else if let Some(err) = &picker.error {
+        lines.push(Line::from(Span::styled(
+            err.clone(),
+            Style::default().fg(ctx.theme.crashed),
+        )));
+    } else if filtered.is_empty() {
+        lines.push(Line::from(Span::styled(
+            crate::i18n::text(ctx.lang, "（无匹配）", "(no matches)"),
+            Style::default().fg(ctx.theme.dim),
+        )));
     } else {
-        lines.push(Line::from(vec![
-            Span::styled("/ ", Style::default().fg(ctx.theme.accent)),
-            Span::styled(picker.filter.clone(), Style::default().fg(ctx.theme.fg)),
-            Span::styled("▏", Style::default().fg(ctx.theme.accent)),
-        ]));
-        if let Some(err) = &picker.error {
-            lines.push(Line::from(Span::styled(
-                err.clone(),
-                Style::default().fg(ctx.theme.crashed),
-            )));
-        } else if filtered.is_empty() {
-            lines.push(Line::from(Span::styled(
-                crate::i18n::text(ctx.lang, "（无匹配）", "(no matches)"),
-                Style::default().fg(ctx.theme.dim),
-            )));
+        let visible = content_rows;
+        let offset = if picker.selected >= visible {
+            picker.selected + 1 - visible
         } else {
-            let visible = content_rows;
-            let offset = if picker.selected >= visible {
-                picker.selected + 1 - visible
-            } else {
-                0
-            };
-            for (i, item) in filtered.iter().enumerate().skip(offset).take(visible) {
-                let line_index = 1 + (i - offset);
-                let y = inner
-                    .y
-                    .saturating_add(u16::try_from(line_index).unwrap_or(u16::MAX));
-                if y < inner.bottom() {
-                    ctx.hits.add(
-                        Rect::new(inner.x, y, inner.width, 1),
-                        ClickTarget::PickerChoose(i),
-                    );
-                }
-                let selected = i == picker.selected;
-                let (marker, style) = if selected {
-                    (
-                        "▸ ",
-                        Style::default()
-                            .fg(ctx.theme.bg)
-                            .bg(ctx.theme.accent)
-                            .add_modifier(Modifier::BOLD),
-                    )
-                } else {
-                    ("  ", Style::default().fg(ctx.theme.fg))
-                };
-                lines.push(Line::from(Span::styled(format!("{marker}{item}"), style)));
+            0
+        };
+        for (row, (i, item)) in filtered
+            .iter()
+            .enumerate()
+            .skip(offset)
+            .take(visible)
+            .enumerate()
+        {
+            let y = content
+                .y
+                .saturating_add(u16::try_from(row).unwrap_or(u16::MAX));
+            if y < content.bottom() {
+                ctx.hits.add(
+                    Rect::new(content.x, y, content.width, 1),
+                    ClickTarget::PickerChoose(i),
+                );
             }
+            let selected = i == picker.selected;
+            let (marker, style) = if selected {
+                (
+                    "▸ ",
+                    Style::default()
+                        .fg(ctx.theme.bg)
+                        .bg(ctx.theme.accent)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                ("  ", Style::default().fg(ctx.theme.fg))
+            };
+            lines.push(Line::from(Span::styled(format!("{marker}{item}"), style)));
         }
     }
-    frame.render_widget(Paragraph::new(lines).block(block), popup);
+    frame.render_widget(Paragraph::new(lines), content);
 }

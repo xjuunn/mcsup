@@ -28,7 +28,7 @@
 | Normal | 默认 | 导航、选择、页面菜单、leader、搜索 | `Esc` 到顶层 / `q` |
 | Insert | 控制台 `i`/`Enter` | 字符进输入缓冲，`Enter` 提交 | `Esc` |
 | Select | `V` | 服务器 / Mod / 快照列表多选，动作作用于全部选中 | `Esc` 清空 |
-| Search | `/` | 过滤当前列表页（Help 不支持） | `Enter` 确认，`Esc` 取消 |
+| Search | `/` | 聚焦当前页顶部过滤输入并实时过滤（Help 不支持） | `Enter` 确认，`Esc` 清除并退出 |
 | Leader pending | `Space` / `g` | 等待下一键，超时 1.5s 或 `Esc` 取消 | 选完执行 |
 | Overlay | `?` / 危险操作 | 模态：帮助、which-key、确认 | `Esc` / `y`·`n` |
 
@@ -59,7 +59,7 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
 | `Tab` / `Shift+Tab` / `[` `]` | 下一 / 上一页签（窄屏页签栏自动滚动保持当前页签可见，两端显示 `‹`/`›`） |
 | `1`…`7` | 直达第 N 个页签 |
 | `h` / `l` | 聚焦列表 / 控制台（Servers 页）；备份页聚焦服务器 / 快照栏 |
-| `/` | 搜索当前列表页；`Ctrl+n`/`Ctrl+p` 下一个/上一个命中（过滤中按 `Esc` 清除） |
+| `/` | 聚焦当前页顶部过滤输入并实时过滤列表（Help 不支持）；`Ctrl+n`/`Ctrl+p` 下一个/上一个命中（过滤中按 `Esc` 清除） |
 | `q` | 关闭当前浮层/面板；顶层再按退出 |
 | `Ctrl+C` | 强制退出（Insert 里先清空输入） |
 | `Ctrl+o` / `Ctrl+i` | 跳转历史后退 / 前进 |
@@ -84,6 +84,12 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
 | `i` | 聚焦控制台输入（Insert） |
 | `g s` / `g b` / `g p` / `g j` / `g r` | 跳到 服务器/备份/插件/Java/远端 选择器 |
 | `Space` | leader |
+
+页面顶部固定过滤输入框（Servers / Backups / Mods / Java / Remote / Plugins / Config 共用）：
+打开页面时不自动聚焦，`j`/`k`/`↑`/`↓` 正常移动列表；按 `/` 或点击输入框才聚焦并实时过滤当前列表。
+过滤输入中字符进入输入框（含 `j`/`k`），`↑`/`↓` 在过滤后的可见项间移动，`Tab`/`Shift+Tab` 切换页签并清除过滤，
+`Enter` 确认保留过滤并回到 Normal，`Esc` 清空过滤并回到 Normal；浏览态存在过滤词时 `Esc` 先清除过滤。
+Help 页不显示过滤输入框。
 
 ## Select 模式（多选）
 
@@ -121,6 +127,9 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
 浮层组件统一封装在 `form.rs`，供后续复用：`Form`（列表 + 行内编辑表单）、`Picker`
 （带过滤的列表选择，可显示加载中）、`Confirm`（危险操作 / EULA 确认）。
 
+过滤输入统一封装在 `filter.rs`（状态 / 编辑 / 匹配）与 `widgets/filter.rs`（渲染 / 点击），
+页面、`Form`、`Picker` 共用；打开时不自动聚焦，仅 `/` 或点击输入框聚焦。
+
 ### `Form`：列表 + 行内编辑
 
 一次显示**全部字段列表**：浏览态左侧显示 label、右侧显示当前值，选中行高亮；
@@ -144,7 +153,7 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
 | 保存全部修改 | `Ctrl+S`（或 `S`） |
 | 取消整个表单 | 浏览态 `Esc`（存在过滤词时先清除过滤，再按一次取消） |
 
-表单顶部固定显示过滤输入框（全部 `Form` 共用）：输入实时收窄字段列表，过滤后导航与
+表单顶部固定显示过滤输入框（与页面 / `Picker` 共用同一过滤组件）：输入实时收窄字段列表，过滤后导航与
 编辑只作用于可见字段，`Ctrl+S` 仍提交全部字段；校验失败的目标字段被过滤隐藏时自动
 清除过滤并定位过去。
 
@@ -164,16 +173,20 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
 
 ### `Picker`：带过滤的列表选择
 
-顶部固定过滤输入行（自动聚焦），下方为候选列表，列表高度有上限、超长滚动。
+顶部固定过滤输入行（打开时不自动聚焦，`/` 或点击聚焦），下方为候选列表，列表高度有上限、超长滚动。
 
 | 操作 | 键 |
 | --- | --- |
-| 输入过滤 | 任意字符 / `Backspace` |
-| 上下移动选中 | `↓` / `↑`（或 `Tab` / `Shift+Tab`） |
-| 跳到首 / 末 | `Home` / `End` |
-| 选中 | `Enter` |
+| 选择候选项 | `↑` / `↓` 或 `j` / `k`（也支持 `Tab` / `Shift+Tab`） |
+| 跳到首 / 末（列表选中） | 浏览态 `Home` / `End` |
+| 聚焦过滤输入 | `/` 或点击顶部过滤输入框 |
+| 过滤输入 | 字符 / `Backspace` / `Delete` / `←` `→` / `Home` `End`，实时过滤候选项 |
+| 过滤输入中移动选中 | `↑` / `↓`、`Tab` / `Shift+Tab`，在过滤后的可见候选项间循环 |
+| 过滤输入确认 | `Enter`（保留过滤词并回到列表浏览态；整合包项目列表过滤非空时直接触发远端搜索） |
+| 过滤输入取消 / 清除 | `Esc`（清空过滤词并回到列表浏览态） |
+| 选中 | 浏览态 `Enter` |
 | 远端搜索（整合包项目列表） | 过滤非空时 `Enter` |
-| 取消 | `Esc` |
+| 取消 | 浏览态 `Esc`（存在过滤词时先清除过滤，再按一次取消） |
 
 加载态：拉取版本等异步列表时，弹窗**不关闭**，原地显示「加载中…」，就绪后在同一
 弹窗内显示列表；失败时在弹窗内显示错误（`Esc` 取消）。
@@ -295,9 +308,9 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
 - 备份页复用 `SelectServer` / `SelectRow` 命中区选择服务器与快照并切换焦点。
 - `ClickTarget`：只描述「点到了什么」——`Action`（页签 / 面板聚焦）、
   `MenuAction`、`OpenMenu`、`SelectServer`、`SelectRow`、`PickerChoose`、
-  `BackupToggle`、`ModView`、`ResourceChoose`、`FormFilter`、`Enter` / `Escape`、
-  `Key(Chord)`（which-key 项）、`DismissNotice`；业务判定与状态迁移仍由
-  `App::handle_click` 转成既有 `Action` / 模态流程。
+  `BackupToggle`、`ModView`、`ResourceChoose`、`FormFilter`、`PickerFilter`、
+  `PageFilter`、`Enter` / `Escape`、`Key(Chord)`（which-key 项）、`DismissNotice`；
+  业务判定与状态迁移仍由 `App::handle_click` 转成既有 `Action` / 模态流程。
 - `run` 持有 `HitMap`，每帧 `ui::draw(frame, &app, &mut hits)` 重建；左键单击
   命中后交给 `App::handle_click`，400ms 内同目标双击交给 `App::handle_double_click`
   （服务器行双击打开控制台输入）。
@@ -305,7 +318,7 @@ Mod），选择 Mod 进入固定该服务器上下文的 Mod 子页；`Esc` 返�
   中的全部菜单项、服务器列表行、非 Servers 页行项、备份页快照行与多选复选框、
   Mod 页视图标签与列表行、服务器资源菜单项、左右面板（点击聚焦列表 / 控制台）、
   控制台输入区（聚焦并进入 Insert）、which-key 子菜单项、通知面板（点击关闭当前通知）、
-  表单顶部过滤输入框（点击聚焦）与表单 / 确认 / 选择器 / 信息浮层按钮与选项。
+  页面 / 表单 / 选择器顶部过滤输入框（点击聚焦）与表单 / 确认 / 选择器 / 信息浮层按钮与选项。
 - `RenderCtx` 统一携带 `theme` / `lang` / `hits`，组件签名不再逐个追加点击参数；
   行命中统一走 `hit::row_rect` / `hit::span_rect`，与布局同源。
 

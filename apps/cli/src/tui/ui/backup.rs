@@ -184,13 +184,13 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Render
                 "服务器 · {}/{} · {}",
                 indices.len(),
                 app.view.servers.len(),
-                app.filter
+                app.filter.text()
             ),
             format!(
                 "servers · {}/{} · {}",
                 indices.len(),
                 app.view.servers.len(),
-                app.filter
+                app.filter.text()
             ),
         )
     };

@@ -18,6 +18,7 @@ mod action_id;
 mod app;
 mod data;
 mod edit;
+mod filter;
 mod form;
 mod hit;
 mod keys;

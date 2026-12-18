@@ -6,11 +6,13 @@
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 mod chrome;
+mod filter;
 mod notice;
 mod overlay;
 mod scroll;
 
 pub(crate) use chrome::*;
+pub(crate) use filter::*;
 pub(crate) use notice::*;
 pub(crate) use overlay::*;
 pub(crate) use scroll::*;

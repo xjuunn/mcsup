@@ -140,6 +140,63 @@ fn server_props_form_shows_filter_input_and_narrows_rows() {
 }
 
 #[test]
+fn page_filter_bar_shows_placeholder_and_filters_live() {
+    use crate::tui::keys::{Action, Chord};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    let text = render_app(100, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        compact.contains("按/过滤"),
+        "页面顶部过滤输入框缺失:\n{text}"
+    );
+    assert!(text.contains("survival"), "服务器列表缺失:\n{text}");
+    app.apply(Action::EnterSearch);
+    for c in "creative".chars() {
+        app.handle_chord(Chord {
+            code: KeyCode::Char(c),
+            mods: KeyModifiers::NONE,
+        });
+    }
+    let text = render_app(100, 30, &app).join("\n");
+    assert!(text.contains("creative"), "过滤输入或匹配项缺失:\n{text}");
+    assert!(!text.contains("survival"), "未匹配服务器应隐藏:\n{text}");
+}
+
+#[test]
+fn picker_shows_filter_placeholder_and_does_not_autofocus() {
+    use crate::tui::action_id::ActionId;
+    use crate::tui::app::Modal;
+    use crate::tui::keys::{Action, Chord};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.apply(Action::Run(ActionId::ServerCreate));
+    let text = render_app(100, 30, &app).join("\n");
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(compact.contains("按/过滤"), "选择器过滤输入框缺失:\n{text}");
+    match &app.modal {
+        Some(Modal::Picker { picker, .. }) => {
+            assert!(!picker.filter().focused());
+            assert_eq!(picker.selected, 0);
+        }
+        _ => panic!("expected server create picker"),
+    }
+    app.handle_chord(Chord {
+        code: KeyCode::Char('j'),
+        mods: KeyModifiers::NONE,
+    });
+    match &app.modal {
+        Some(Modal::Picker { picker, .. }) => {
+            assert_eq!(picker.selected, 1);
+            assert!(picker.filter().is_empty());
+        }
+        _ => panic!("expected server create picker"),
+    }
+}
+
+#[test]
 fn narrow_tab_bar_scrolls_to_active_tab() {
     use crate::tui::keys::Action;
 
@@ -532,8 +589,10 @@ fn mouse_click_hit_map_covers_tabs_menu_and_rows() {
     terminal
         .draw(|frame| ui::draw(frame, &app, &mut hits))
         .expect("draw");
-    let row_hit = hits.hit(5, 5).expect("服务器行应可点击");
-    app.handle_click(row_hit);
+    let (x, y) = hits
+        .first_hit_matching(|t| matches!(t, ClickTarget::SelectServer(1)))
+        .expect("服务器行应可点击");
+    app.handle_click(hits.hit(x, y).expect("命中服务器行"));
     assert_eq!(app.view.selected, 1);
 
     // 点击右侧控制台日志区应聚焦控制台面板
