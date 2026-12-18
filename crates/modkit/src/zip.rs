@@ -648,7 +648,11 @@ fn parse_fabric(raw: &[u8], cap: &mut ModCapability) {
         return;
     };
     cap.id = v["id"].as_str().map(ToOwned::to_owned);
-    cap.name = v["name"].as_str().map(ToOwned::to_owned);
+    cap.name = v["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && !is_placeholder_name(name))
+        .map(ToOwned::to_owned);
     cap.version = v["version"].as_str().map(ToOwned::to_owned);
 
     // environment：client / server / *。实测几乎全是 `*`，那等同于没声明
@@ -1046,7 +1050,11 @@ fn parse_toml_mods(raw: &[u8], cap: &mut ModCapability, neoforge: bool) {
                 cap.version = toml_string(rest);
             }
         } else if let Some(rest) = line.strip_prefix("displayName") {
-            cap.name = toml_string(rest);
+            if let Some(name) = toml_string(rest)
+                && !is_placeholder_name(&name)
+            {
+                cap.name = Some(name);
+            }
         } else if let Some(rest) = line.strip_prefix("side") {
             apply_toml_side(toml_string(rest).as_deref(), cap);
         }
@@ -1073,6 +1081,12 @@ fn toml_string(rest: &str) -> Option<String> {
     } else {
         Some(v.to_owned())
     }
+}
+
+/// 模板占位符（如 `${mod_name}`）不是真实显示名
+fn is_placeholder_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.starts_with("${") && trimmed.ends_with('}') && trimmed.len() > 3
 }
 
 /// `NeoForge` / Forge 的 `side` 声明
@@ -1474,6 +1488,24 @@ mod tests {
         );
         assert_eq!(toml_string("=\"x\""), Some("x".to_owned()));
         assert_eq!(toml_string(" = "), None);
+    }
+
+    #[test]
+    fn placeholder_display_name_is_ignored() {
+        let mut cap = ModCapability::empty("x.jar");
+        parse_toml_mods(
+            b"[[mods]]\nmodId=\"x\"\ndisplayName=\"${mod_name}\"\nversion=\"1\"\n",
+            &mut cap,
+            false,
+        );
+        assert_eq!(cap.id.as_deref(), Some("x"));
+        assert!(cap.name.is_none());
+        parse_toml_mods(
+            b"[[mods]]\ndisplayName=\"Medieval Buildings\"\n",
+            &mut cap,
+            false,
+        );
+        assert_eq!(cap.name.as_deref(), Some("Medieval Buildings"));
     }
 
     #[test]

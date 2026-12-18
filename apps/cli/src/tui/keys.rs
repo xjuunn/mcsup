@@ -185,7 +185,7 @@ pub(crate) enum Action {
     OpenServerResources,
     /// 打开当前选中 Mod 的项目主页
     OpenModHomepage,
-    /// Mod 页切换视图（已安装 / 问题 / 可更新）
+    /// Mod 页切换视图（已启用 / 已停用 / 未安装 / 问题 / 可更新）
     NextModView,
     PrevModView,
     /// 复制 / 粘贴

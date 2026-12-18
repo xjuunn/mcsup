@@ -228,8 +228,8 @@ impl ServerResource {
             }
             Self::Mods => crate::i18n::text(
                 lang,
-                "已安装 Mod 与问题检查",
-                "installed mods and issue checks",
+                "已启用 / 已停用 Mod 与检查",
+                "enabled / disabled mods and checks",
             ),
         }
     }
@@ -238,9 +238,11 @@ impl ServerResource {
 /// Mod 页内部视图
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ModView {
-    /// 已安装的全部 Mod
-    All,
-    /// 未安装 / 无法读取的文件与原因
+    /// 已启用（启动服务器时会生效）的 Mod
+    Enabled,
+    /// 已停用的 Mod（手动停用或检查阶段移入停用目录）
+    Disabled,
+    /// 安装阶段被过滤、从未下载的 Mod 与原因
     Uninstalled,
     /// 有风险、缺依赖或与服务器不匹配的 Mod
     Issues,
@@ -250,13 +252,19 @@ pub(crate) enum ModView {
 
 impl ModView {
     /// 视图顺序（切换循环 / 点击标签使用）
-    pub(crate) const ALL: [ModView; 4] =
-        [Self::All, Self::Uninstalled, Self::Issues, Self::Updates];
+    pub(crate) const ALL: [ModView; 5] = [
+        Self::Enabled,
+        Self::Disabled,
+        Self::Uninstalled,
+        Self::Issues,
+        Self::Updates,
+    ];
 
     /// 标签
     pub(crate) const fn label(self, lang: Lang) -> &'static str {
         match self {
-            Self::All => crate::i18n::text(lang, "已安装", "installed"),
+            Self::Enabled => crate::i18n::text(lang, "已启用", "enabled"),
+            Self::Disabled => crate::i18n::text(lang, "已停用", "disabled"),
             Self::Uninstalled => crate::i18n::text(lang, "未安装", "not installed"),
             Self::Issues => crate::i18n::text(lang, "问题", "issues"),
             Self::Updates => crate::i18n::text(lang, "可更新", "updates"),
@@ -320,7 +328,7 @@ impl ModFit {
     }
 }
 
-/// 未安装 / 无法读取的 Mod 文件
+/// 未安装（安装阶段被过滤、从未下载）的 Mod 文件
 #[derive(Debug, Clone)]
 pub(crate) struct UninstalledMod {
     /// 文件名
@@ -375,8 +383,8 @@ impl ModRow {
     /// 是否属于某个视图
     pub(crate) fn matches_view(&self, view: ModView) -> bool {
         match view {
-            ModView::All => true,
-            ModView::Uninstalled => false,
+            ModView::Enabled => true,
+            ModView::Disabled | ModView::Uninstalled => false,
             ModView::Issues => self.has_issue(),
             ModView::Updates => self.update.is_some(),
         }

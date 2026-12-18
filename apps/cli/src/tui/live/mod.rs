@@ -35,8 +35,9 @@ use mcsup::port::{
 };
 use mcsup::service::{
     ApplyOptions, ConfigKey, CreateOptions, DoctorService, FixJava, InitOutcome, InstallPlan,
-    InstallSpec, InstallerContext, LifecycleError, ListOptions, ModFixPlan, ModpackInstallOptions,
-    ServerInstaller, ServerSettingsService, Severity, StartOptions, UpdatePlan,
+    InstallSpec, InstallerContext, LifecycleError, ListOptions, ModEntry, ModFixPlan,
+    ModpackInstallOptions, ServerInstaller, ServerSettingsService, Severity, StartOptions,
+    UpdatePlan,
 };
 use tokio::runtime::Handle;
 
@@ -128,6 +129,126 @@ impl LiveSource {
                 .entry(name.to_owned())
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
         )
+    }
+}
+
+fn mod_row_from_entry(entry: ModEntry) -> ModRow {
+    let report = &entry.report;
+    let capability = &report.capability;
+    let local_name = capability.name.clone().filter(|name| {
+        let trimmed = name.trim();
+        !(trimmed.is_empty()
+            || (trimmed.starts_with("${") && trimmed.ends_with('}') && trimmed.len() > 3))
+    });
+    let name = local_name
+        .or_else(|| entry.identity.as_ref().and_then(|id| id.title.clone()))
+        .unwrap_or_else(|| entry.file.clone());
+    let loaders = if capability.loaders.is_empty() {
+        "—".to_owned()
+    } else {
+        capability
+            .loaders
+            .iter()
+            .map(|loader| loader.as_str())
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let mc = if capability.mc_versions.raw.trim().is_empty() {
+        "*".to_owned()
+    } else {
+        capability.mc_versions.raw.clone()
+    };
+    let risk = match report.risk {
+        Risk::Ok => ModRisk::Ok,
+        Risk::Review => ModRisk::Review,
+        Risk::Blocking => ModRisk::Blocking,
+    };
+    let fit = report.fit.as_ref().map(|fit| match fit.verdict {
+        FitVerdict::Installable => ModFit::Installable,
+        FitVerdict::Unclear => ModFit::Unclear,
+        FitVerdict::Rejected => ModFit::Rejected,
+    });
+    let fit_issues = report
+        .fit
+        .as_ref()
+        .map(|fit| fit.issues.iter().map(|i| i.detail.clone()).collect())
+        .unwrap_or_default();
+    let dependencies = capability
+        .depends
+        .iter()
+        .filter(|dep| dep.id != "minecraft" && dep.id != "java")
+        .map(|dep| {
+            let range = dep.version_range.trim();
+            let mut text = dep.id.clone();
+            if !range.is_empty() {
+                text.push(' ');
+                text.push_str(range);
+            }
+            if !dep.mandatory {
+                text.push_str(" (?)");
+            }
+            text
+        })
+        .collect();
+    let project = entry.identity.as_ref().and_then(|identity| {
+        identity
+            .title
+            .clone()
+            .or_else(|| identity.slug.clone())
+            .or_else(|| Some(identity.project_id.clone()))
+    });
+    let homepage = entry.identity.as_ref().and_then(|identity| {
+        mod_homepage(
+            identity.source.as_deref(),
+            identity.slug.as_deref(),
+            &identity.project_id,
+        )
+    });
+    let update = match &entry.update {
+        Some(UpdateDecision::Available { version_number, .. }) => Some(version_number.clone()),
+        _ => None,
+    };
+    ModRow {
+        file: entry.file,
+        name,
+        mod_id: capability.id.clone(),
+        version: capability
+            .version
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "—".to_owned()),
+        loaders,
+        mc,
+        java: capability.java_required.or(capability.java_compiled),
+        risk,
+        fit,
+        fit_issues,
+        missing_deps: report.missing_deps.clone(),
+        dependencies,
+        project,
+        homepage,
+        update,
+    }
+}
+
+fn skipped_reason_label(reason: &str, lang: Lang) -> String {
+    match reason {
+        "client_only" => pick(
+            lang,
+            "仅客户端 Mod（服务端不需要）",
+            "client-only mod (not needed on server)",
+        ),
+        "server_unsupported" => pick(
+            lang,
+            "清单声明服务端不支持",
+            "manifest marks server unsupported",
+        ),
+        "withdrawn_rescue" => pick(
+            lang,
+            "依赖复核未通过，已跳过",
+            "dependency re-check failed; skipped",
+        ),
+        _ => pick(lang, "服务端不需要", "not needed on server"),
     }
 }
 
@@ -440,126 +561,22 @@ impl DataSource for LiveSource {
                     Err(_) => Err(err),
                 },
             };
-            let (rows, uninstalled, error) = match listed {
+            let (rows, disabled, uninstalled, error) = match listed {
                 Ok(list) => {
                     let uninstalled = list
-                        .unreadable
-                        .iter()
-                        .map(|(path, reason)| {
-                            let file = Path::new(path).file_name().map_or_else(
-                                || path.clone(),
-                                |name| name.to_string_lossy().into_owned(),
-                            );
-                            UninstalledMod {
-                                file,
-                                reason: reason.clone(),
-                            }
-                        })
-                        .collect();
-                    let rows = list
-                        .mods
+                        .uninstalled
                         .into_iter()
-                        .map(|entry| {
-                            let report = &entry.report;
-                            let capability = &report.capability;
-                            let name = capability
-                                .name
-                                .clone()
-                                .filter(|name| !name.trim().is_empty())
-                                .unwrap_or_else(|| entry.file.clone());
-                            let loaders = if capability.loaders.is_empty() {
-                                "—".to_owned()
-                            } else {
-                                capability
-                                    .loaders
-                                    .iter()
-                                    .map(|loader| loader.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join("/")
-                            };
-                            let mc = if capability.mc_versions.raw.trim().is_empty() {
-                                "*".to_owned()
-                            } else {
-                                capability.mc_versions.raw.clone()
-                            };
-                            let risk = match report.risk {
-                                Risk::Ok => ModRisk::Ok,
-                                Risk::Review => ModRisk::Review,
-                                Risk::Blocking => ModRisk::Blocking,
-                            };
-                            let fit = report.fit.as_ref().map(|fit| match fit.verdict {
-                                FitVerdict::Installable => ModFit::Installable,
-                                FitVerdict::Unclear => ModFit::Unclear,
-                                FitVerdict::Rejected => ModFit::Rejected,
-                            });
-                            let fit_issues = report
-                                .fit
-                                .as_ref()
-                                .map(|fit| fit.issues.iter().map(|i| i.detail.clone()).collect())
-                                .unwrap_or_default();
-                            let dependencies = capability
-                                .depends
-                                .iter()
-                                .filter(|dep| dep.id != "minecraft" && dep.id != "java")
-                                .map(|dep| {
-                                    let range = dep.version_range.trim();
-                                    let mut text = dep.id.clone();
-                                    if !range.is_empty() {
-                                        text.push(' ');
-                                        text.push_str(range);
-                                    }
-                                    if !dep.mandatory {
-                                        text.push_str(" (?)");
-                                    }
-                                    text
-                                })
-                                .collect();
-                            let project = entry.identity.as_ref().and_then(|identity| {
-                                identity
-                                    .title
-                                    .clone()
-                                    .or_else(|| identity.slug.clone())
-                                    .or_else(|| Some(identity.project_id.clone()))
-                            });
-                            let homepage = entry.identity.as_ref().and_then(|identity| {
-                                mod_homepage(
-                                    identity.source.as_deref(),
-                                    identity.slug.as_deref(),
-                                    &identity.project_id,
-                                )
-                            });
-                            let update = match &entry.update {
-                                Some(UpdateDecision::Available { version_number, .. }) => {
-                                    Some(version_number.clone())
-                                }
-                                _ => None,
-                            };
-                            ModRow {
-                                file: entry.file,
-                                name,
-                                mod_id: capability.id.clone(),
-                                version: capability
-                                    .version
-                                    .clone()
-                                    .filter(|v| !v.trim().is_empty())
-                                    .unwrap_or_else(|| "—".to_owned()),
-                                loaders,
-                                mc,
-                                java: capability.java_required.or(capability.java_compiled),
-                                risk,
-                                fit,
-                                fit_issues,
-                                missing_deps: report.missing_deps.clone(),
-                                dependencies,
-                                project,
-                                homepage,
-                                update,
-                            }
+                        .map(|entry| UninstalledMod {
+                            file: entry.file,
+                            reason: skipped_reason_label(&entry.reason, lang),
                         })
                         .collect();
-                    (rows, uninstalled, None)
+                    let disabled = list.disabled.into_iter().map(mod_row_from_entry).collect();
+                    let rows = list.mods.into_iter().map(mod_row_from_entry).collect();
+                    (rows, disabled, uninstalled, None)
                 }
                 Err(err) => (
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     Some(pick(
@@ -572,6 +589,7 @@ impl DataSource for LiveSource {
             let _ = tx.send(Msg::Mods {
                 server,
                 rows,
+                disabled,
                 uninstalled,
                 error,
             });

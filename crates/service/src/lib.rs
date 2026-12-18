@@ -53,8 +53,8 @@ pub use lifecycle::{
 pub use mod_::{
     ApplyOptions, FixInstall, FixJava, FixRefused, FixRemove, InstallPlan, InstallSpec,
     ListOptions, ModDisabled, ModEntry, ModError, ModFixApplied, ModFixPlan, ModInstalled, ModList,
-    ModRemoved, ModService, STAGING_DIR, TRASH_DIR, UpdateApplied, UpdateChange, UpdateItem,
-    UpdatePlan, server_target,
+    ModRemoved, ModService, ModUninstalled, STAGING_DIR, TRASH_DIR, UpdateApplied, UpdateChange,
+    UpdateItem, UpdatePlan, server_target,
 };
 pub use mod_inspect::{
     ModAudit, ModBlocked, ModBlocker, ModInspectService, ModInspectServiceError, ModReport,
@@ -66,7 +66,7 @@ pub use modpack::{
 };
 pub use modpack_manifest::{
     MANIFEST_DIR, MANIFEST_FILE, MANIFEST_FORMAT, ModpackManifestSnapshot, SnapshotFile,
-    SnapshotLoader,
+    SnapshotLoader, SnapshotSkipped,
 };
 pub use origin::{OriginFilter, ResolveError, Selector, resolve_index};
 pub use platform_config::{

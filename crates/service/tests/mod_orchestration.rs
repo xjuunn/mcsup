@@ -672,6 +672,7 @@ fn pack_snapshot(files: Vec<service::SnapshotFile>) -> service::ModpackManifestS
         dependencies: BTreeMap::new(),
         installed_at: 0,
         files,
+        skipped: Vec::new(),
     }
 }
 
@@ -1872,6 +1873,7 @@ async fn apply_fix_uses_manifest_snapshot_ids_instead_of_searching() {
         dependencies: BTreeMap::new(),
         installed_at: 0,
         files: Vec::new(),
+        skipped: Vec::new(),
     };
     snapshot.files.push(service::SnapshotFile {
         path: "mods/satin-2.0.0.jar".to_owned(),

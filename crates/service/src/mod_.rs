@@ -264,6 +264,15 @@ pub struct ModEntry {
     pub update: Option<UpdateDecision>,
 }
 
+/// 未安装（安装阶段被过滤、从未下载）的 mod
+#[derive(Debug, Clone)]
+pub struct ModUninstalled {
+    /// 文件名
+    pub file: String,
+    /// 跳过原因代码
+    pub reason: String,
+}
+
 /// `server mod list` 的结果
 #[derive(Debug, Clone)]
 pub struct ModList {
@@ -271,8 +280,12 @@ pub struct ModList {
     pub server: String,
     /// 被扫描的目录
     pub dir: PathBuf,
-    /// 已装 mod（按文件名排序）
+    /// 已启用 mod（按文件名排序）
     pub mods: Vec<ModEntry>,
+    /// 已停用 mod（`mods/disabled/`）
+    pub disabled: Vec<ModEntry>,
+    /// 安装阶段被过滤、从未下载的 mod
+    pub uninstalled: Vec<ModUninstalled>,
     /// 整批文件共同支持的加载器；判不出唯一结论时为 `None`
     pub target_loader: Option<ModLoader>,
     /// 读不出来的文件与原因：一个坏文件不该让其余结论消失
@@ -681,6 +694,7 @@ impl ModService {
     ///
     /// 服务器不存在、位于远端、目录不可读，或（开了识别时）上游异常时返回
     /// [`ModError`]
+    #[allow(clippy::too_many_lines)]
     pub async fn list(&self, name: &str, options: ListOptions<'_>) -> Result<ModList, ModError> {
         let server = self.local_server(name)?;
         let dir = mods_dir(&server, options.kind);
@@ -742,12 +756,64 @@ impl ModService {
             });
         }
 
+        let mut disabled = Vec::new();
+        let mut unreadable = audit.unreadable.clone();
+        let mut uninstalled = Vec::new();
+        if options.kind == ContentKind::Mod {
+            let disabled_dir = server.dir.join(crate::DISABLED_DIR);
+            let disabled_jars = jars_in(&disabled_dir)?;
+            if !disabled_jars.is_empty() {
+                let disabled_audit = self.inspect(&disabled_jars, &[], &server).await?;
+                disabled = disabled_audit
+                    .mods
+                    .iter()
+                    .map(|report| {
+                        let path = PathBuf::from(&report.capability.path);
+                        ModEntry {
+                            report: report.clone(),
+                            file: path.file_name().map_or_else(String::new, |name| {
+                                name.to_string_lossy().into_owned()
+                            }),
+                            identity: None,
+                            update: None,
+                        }
+                    })
+                    .collect();
+                unreadable.extend(disabled_audit.unreadable);
+            }
+            if let Some(snapshot) = self.modpack_snapshot(&server).await {
+                for skipped in snapshot.skipped {
+                    let Some(rest) = skipped.path.strip_prefix("mods/") else {
+                        continue;
+                    };
+                    if !rest.to_ascii_lowercase().ends_with(".jar") {
+                        continue;
+                    }
+                    let file = Path::new(rest).file_name().map_or_else(
+                        || rest.to_owned(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    if server.dir.join(&skipped.path).is_file()
+                        || disabled_dir.join(&file).is_file()
+                    {
+                        continue;
+                    }
+                    uninstalled.push(ModUninstalled {
+                        file,
+                        reason: skipped.reason,
+                    });
+                }
+            }
+        }
+
         Ok(ModList {
             server: server.meta.name.as_str().to_owned(),
             dir,
             mods,
+            disabled,
+            uninstalled,
             target_loader: audit.target_loader,
-            unreadable: audit.unreadable,
+            unreadable,
         })
     }
 

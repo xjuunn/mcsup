@@ -892,11 +892,12 @@ fn mod_page_renders_views_rows_detail_and_click_targets() {
         "Mod 页应显示固定服务器:\n{text}"
     );
     assert!(compact.contains("未安装0"), "未安装视图标签缺失:\n{text}");
+    assert!(compact.contains("已停用0"), "已停用视图标签缺失:\n{text}");
     assert!(
         !text.contains("显示 1 / 1"),
         "列表顶部不应显示已安装计数状态行:\n{text}"
     );
-    assert!(compact.contains("已安装2"), "视图计数缺失:\n{text}");
+    assert!(compact.contains("已启用2"), "视图计数缺失:\n{text}");
     assert!(compact.contains("问题1"), "问题视图计数缺失:\n{text}");
     assert!(compact.contains("可更新1"), "更新视图计数缺失:\n{text}");
     assert!(compact.contains("Foo"), "Mod 行缺失:\n{text}");

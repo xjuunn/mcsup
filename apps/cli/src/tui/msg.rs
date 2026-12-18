@@ -55,9 +55,11 @@ pub(crate) enum Msg {
     Mods {
         /// 服务器名
         server: String,
-        /// Mod 行
+        /// 已启用 Mod 行
         rows: Vec<ModRow>,
-        /// 未安装 / 无法读取的文件与原因
+        /// 已停用 Mod 行
+        disabled: Vec<ModRow>,
+        /// 未安装（安装阶段被过滤、从未下载）的文件与原因
         uninstalled: Vec<UninstalledMod>,
         /// 失败原因
         error: Option<String>,

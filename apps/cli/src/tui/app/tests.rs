@@ -1170,6 +1170,7 @@ fn mod_disable_and_remove_use_selected_row() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![mod_row("foo.jar", "foo")],
+        disabled: Vec::new(),
         uninstalled: Vec::new(),
         error: None,
     })
@@ -1185,6 +1186,7 @@ fn mod_disable_and_remove_use_selected_row() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![mod_row("foo.jar", "foo")],
+        disabled: Vec::new(),
         uninstalled: Vec::new(),
         error: None,
     })
@@ -3393,6 +3395,7 @@ fn mod_page_filter_focuses_on_slash_and_matches_full_fields() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![foo, bar],
+        disabled: Vec::new(),
         uninstalled: Vec::new(),
         error: None,
     })
@@ -3441,6 +3444,7 @@ fn mod_page_views_filter_rows_and_click_switches_view() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![foo, bar, baz],
+        disabled: vec![mod_row("off.jar", "Off")],
         uninstalled: vec![UninstalledMod {
             file: "broken.jar".to_owned(),
             reason: "invalid zip".to_owned(),
@@ -3452,6 +3456,10 @@ fn mod_page_views_filter_rows_and_click_switches_view() {
     assert_eq!(a.tab_rows.len(), 3);
 
     a.apply(Action::NextModView);
+    assert_eq!(a.mods_view, ModView::Disabled);
+    assert_eq!(a.tab_rows.len(), 1);
+    assert_eq!(a.tab_rows[0].title, "Off");
+    a.apply(Action::NextModView);
     assert_eq!(a.mods_view, ModView::Uninstalled);
     assert_eq!(a.tab_rows.len(), 1);
     assert_eq!(a.tab_rows[0].detail, "invalid zip");
@@ -3461,8 +3469,8 @@ fn mod_page_views_filter_rows_and_click_switches_view() {
     a.apply(Action::NextModView);
     assert_eq!(a.mods_view, ModView::Updates);
     assert_eq!(a.tab_rows.len(), 1);
-    a.handle_click(ClickTarget::ModView(ModView::All));
-    assert_eq!(a.mods_view, ModView::All);
+    a.handle_click(ClickTarget::ModView(ModView::Enabled));
+    assert_eq!(a.mods_view, ModView::Enabled);
     assert_eq!(a.tab_rows.len(), 3);
 }
 
@@ -3497,6 +3505,7 @@ fn mod_page_homepage_shortcut_opens_browser_request() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![foo],
+        disabled: Vec::new(),
         uninstalled: Vec::new(),
         error: None,
     })
@@ -3519,6 +3528,7 @@ fn mod_page_batch_action_uses_fixed_server_and_selected_files() {
     tx.send(Msg::Mods {
         server: "survival".to_owned(),
         rows: vec![mod_row("foo.jar", "Foo"), mod_row("bar.jar", "Bar")],
+        disabled: Vec::new(),
         uninstalled: Vec::new(),
         error: None,
     })

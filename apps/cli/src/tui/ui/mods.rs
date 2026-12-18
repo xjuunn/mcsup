@@ -198,6 +198,8 @@ fn render_views(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
     let mut x = area.x;
     for view in ModView::ALL {
         let count = match view {
+            ModView::Enabled => app.mod_rows.len(),
+            ModView::Disabled => app.disabled_mods.len(),
             ModView::Uninstalled => app.uninstalled_mods.len(),
             _ => app
                 .mod_rows
@@ -244,7 +246,7 @@ fn empty_table_hint(
     app: &App,
     lang: Lang,
     theme: crate::tui::theme::Theme,
-    uninstalled: bool,
+    view: ModView,
     width: usize,
 ) -> (String, Style) {
     if app.mods_loading {
@@ -259,17 +261,22 @@ fn empty_table_hint(
             crate::i18n::text(lang, "（无匹配）", "(no matches)").to_owned(),
             Style::default().fg(theme.dim),
         )
-    } else if uninstalled {
+    } else if view == ModView::Disabled {
+        (
+            crate::i18n::text(lang, "（没有已停用 Mod）", "(no disabled mods)").to_owned(),
+            Style::default().fg(theme.dim),
+        )
+    } else if view == ModView::Uninstalled {
         (
             crate::i18n::text(lang, "（没有未安装项）", "(no uninstalled items)").to_owned(),
             Style::default().fg(theme.dim),
         )
-    } else if app.mods_view == ModView::Issues {
+    } else if view == ModView::Issues {
         (
             crate::i18n::text(lang, "（没有问题）", "(no issues)").to_owned(),
             Style::default().fg(theme.dim),
         )
-    } else if app.mods_view == ModView::Updates {
+    } else if view == ModView::Updates {
         let text = if app.mod_rows.iter().all(|r| r.update.is_none()) {
             crate::i18n::text(
                 lang,
@@ -300,8 +307,12 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
     }
     let lang = ctx.lang;
     let theme = ctx.theme;
-    let name_nat = app
-        .mod_rows
+    let source_rows = if app.mods_view == ModView::Disabled {
+        &app.disabled_mods
+    } else {
+        &app.mod_rows
+    };
+    let name_nat = source_rows
         .iter()
         .map(|row| widgets::dw(&row.name))
         .max()
@@ -365,7 +376,7 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
     };
 
     if indices.is_empty() {
-        let (hint, style) = empty_table_hint(app, lang, theme, false, area.width as usize);
+        let (hint, style) = empty_table_hint(app, lang, theme, app.mods_view, area.width as usize);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(hint, style))),
             Rect::new(area.x, area.y.saturating_add(header_rows), area.width, 1),
@@ -377,8 +388,7 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
         let Some(row) = app.tab_rows.get(actual) else {
             continue;
         };
-        let Some(mod_row) = app
-            .mod_rows
+        let Some(mod_row) = source_rows
             .iter()
             .find(|entry| Some(entry.file.as_str()) == row.id.as_deref())
         else {
@@ -494,7 +504,8 @@ fn render_uninstalled_table(
         selected_pos + 1 - visible_h
     };
     if indices.is_empty() {
-        let (hint, style) = empty_table_hint(app, lang, theme, true, area.width as usize);
+        let (hint, style) =
+            empty_table_hint(app, lang, theme, ModView::Uninstalled, area.width as usize);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(hint, style))),
             Rect::new(area.x, area.y.saturating_add(header_rows), area.width, 1),
@@ -570,6 +581,7 @@ fn render_uninstalled_detail(
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx<'_>) {
     let lang = ctx.lang;
     let theme = ctx.theme;
@@ -581,18 +593,23 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderC
         render_uninstalled_detail(frame, area, app, ctx, selected_id);
         return;
     }
-    let Some(entry) = app
-        .mod_rows
+    let source_rows = if app.mods_view == ModView::Disabled {
+        &app.disabled_mods
+    } else {
+        &app.mod_rows
+    };
+    let Some(entry) = source_rows
         .iter()
         .find(|row| Some(row.file.as_str()) == selected_id)
     else {
         return;
     };
-    let block = widgets::panel(
-        theme,
-        crate::i18n::text(lang, "Mod 详情", "mod details"),
-        false,
-    );
+    let title = if app.mods_view == ModView::Disabled {
+        crate::i18n::text(lang, "已停用 Mod 详情", "disabled mod details")
+    } else {
+        crate::i18n::text(lang, "Mod 详情", "mod details")
+    };
+    let block = widgets::panel(theme, title, false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.height == 0 {

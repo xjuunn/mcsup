@@ -398,9 +398,11 @@ pub(crate) struct App {
     pub(crate) row_selected: usize,
     /// Mod 页固定服务器名
     pub(crate) mods_server: Option<String>,
-    /// Mod 页全部已加载行
+    /// Mod 页全部已启用行
     pub(crate) mod_rows: Vec<ModRow>,
-    /// Mod 页未安装 / 无法读取的文件与原因
+    /// Mod 页已停用行
+    pub(crate) disabled_mods: Vec<ModRow>,
+    /// Mod 页未安装（从未下载）的文件与原因
     pub(crate) uninstalled_mods: Vec<UninstalledMod>,
     /// Mod 页当前内部视图
     pub(crate) mods_view: ModView,
@@ -550,8 +552,9 @@ impl App {
             row_selected: 0,
             mods_server: None,
             mod_rows: Vec::new(),
+            disabled_mods: Vec::new(),
             uninstalled_mods: Vec::new(),
-            mods_view: ModView::All,
+            mods_view: ModView::Enabled,
             mod_selection: BTreeSet::new(),
             mods_loading: false,
             mods_error: None,
@@ -849,6 +852,7 @@ impl App {
             Msg::Mods {
                 server,
                 rows,
+                disabled,
                 uninstalled,
                 error,
             } => {
@@ -857,9 +861,11 @@ impl App {
                     self.mods_error = error;
                     if self.mods_error.is_none() {
                         self.mod_rows = rows;
+                        self.disabled_mods = disabled;
                         self.uninstalled_mods = uninstalled;
                     } else {
                         self.mod_rows.clear();
+                        self.disabled_mods.clear();
                         self.uninstalled_mods.clear();
                     }
                     let files: BTreeSet<&str> =
@@ -1639,6 +1645,11 @@ impl App {
     }
 
     fn visible_mod_indices(&self, needle_lower: &str) -> Vec<usize> {
+        let source = if self.mods_view == ModView::Disabled {
+            &self.disabled_mods
+        } else {
+            &self.mod_rows
+        };
         self.tab_rows
             .iter()
             .enumerate()
@@ -1646,7 +1657,7 @@ impl App {
                 let Some(file) = row.id.as_deref() else {
                     return false;
                 };
-                self.mod_rows
+                source
                     .iter()
                     .find(|entry| entry.file == file)
                     .is_some_and(|entry| {
@@ -2282,9 +2293,10 @@ impl App {
             }
             if tab == Tab::Mods {
                 self.mod_rows.clear();
+                self.disabled_mods.clear();
                 self.uninstalled_mods.clear();
                 self.tab_rows.clear();
-                self.mods_view = ModView::All;
+                self.mods_view = ModView::Enabled;
                 self.mod_selection.clear();
                 self.mods_loading = false;
                 self.mods_error = None;
@@ -2502,6 +2514,15 @@ impl App {
                     id: Some(row.file.clone()),
                 })
                 .collect()
+        } else if self.mods_view == ModView::Disabled {
+            self.disabled_mods
+                .iter()
+                .map(|row| RowItem {
+                    title: row.name.clone(),
+                    detail: row.summary(self.lang),
+                    id: Some(row.file.clone()),
+                })
+                .collect()
         } else {
             self.mod_rows
                 .iter()
@@ -2544,9 +2565,10 @@ impl App {
     pub(crate) fn open_mods_for(&mut self, server: String) {
         self.mods_server = Some(server);
         self.mod_rows.clear();
+        self.disabled_mods.clear();
         self.uninstalled_mods.clear();
         self.tab_rows.clear();
-        self.mods_view = ModView::All;
+        self.mods_view = ModView::Enabled;
         self.mod_selection.clear();
         self.mods_loading = false;
         self.mods_error = None;
@@ -2583,6 +2605,7 @@ impl App {
         let Some(homepage) = self
             .mod_rows
             .iter()
+            .chain(self.disabled_mods.iter())
             .find(|row| row.file == file)
             .and_then(|row| row.homepage.clone())
         else {

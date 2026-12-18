@@ -117,6 +117,15 @@ fn env_name(support: EnvSupport) -> String {
     .to_owned()
 }
 
+/// 清单里被过滤、未下载的文件
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SnapshotSkipped {
+    /// 相对整合包根的路径（如 `mods/sodium.jar`）
+    pub path: String,
+    /// 跳过原因代码（`client_only` / `server_unsupported` / `withdrawn_rescue` / `not_needed`）
+    pub reason: String,
+}
+
 /// 安装时使用的加载器
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SnapshotLoader {
@@ -159,6 +168,9 @@ pub struct ModpackManifestSnapshot {
     pub installed_at: i64,
     /// 清单里的全部文件（含未装到服务端的条目）
     pub files: Vec<SnapshotFile>,
+    /// 安装时被过滤、从未下载的文件与原因
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<SnapshotSkipped>,
 }
 
 impl ModpackManifestSnapshot {
@@ -205,6 +217,7 @@ impl ModpackManifestSnapshot {
                 .iter()
                 .map(SnapshotFile::from_manifest)
                 .collect(),
+            skipped: Vec::new(),
         }
     }
 

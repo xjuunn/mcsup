@@ -23,7 +23,7 @@
 use crate::fs_error::FsError;
 use crate::lifecycle::LifecycleError;
 use crate::mod_inspect::ModBlocked;
-use crate::modpack_manifest::ModpackManifestSnapshot;
+use crate::modpack_manifest::{ModpackManifestSnapshot, SnapshotSkipped};
 use domain::mod_::{ModLoader, ServerTarget};
 use domain::server::modpack::{MemberFacts, ModpackFile, ModpackIndex, PackMemberGraph};
 use domain::server::version::ServerVariant;
@@ -460,7 +460,7 @@ impl ModpackService {
 
         // 3. 清单文件：逐个按 [`PackMemberGraph::installs`] 判定后并行下载，
         //    进度收敛为整包口径（见 [`Self::download_files`]）
-        let (jobs, mut skipped_client_only) = self
+        let (jobs, mut skipped_entries) = self
             .classify_files(prepared, server_dir, &verdicts.graph, &retained)
             .await?;
         let mut applied = self
@@ -478,15 +478,22 @@ impl ModpackService {
         let rescues = self
             .settle_rescues(prepared, server_dir, &verdicts.graph, &retained)
             .await?;
-        let rescues_withdrawn: Vec<String> = rescues.iter().map(|r| r.file.clone()).collect();
-        skipped_client_only.extend(rescues_withdrawn);
+        for rescue in &rescues {
+            if !skipped_entries.iter().any(|(path, _)| path == &rescue.file) {
+                skipped_entries.push((rescue.file.clone(), "withdrawn_rescue".to_owned()));
+            }
+        }
+        let skipped_client_only_files: Vec<String> = skipped_entries
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect();
 
         // 装在服务端目录里的文件数 = 清单文件数减去（声明跳过 + 复核撤回）
         let installed = prepared
             .index
             .files
             .len()
-            .saturating_sub(skipped_client_only.len());
+            .saturating_sub(skipped_client_only_files.len());
 
         // 4. 落盘后按文件本身复核一次
         //
@@ -498,13 +505,13 @@ impl ModpackService {
         //    预检共用同一个扫描，因此这里报空就等于启动不会被 mod 拦住。
         applied.blocked = self.audit_mods(prepared, server_dir).await;
         applied.file_count = installed;
-        applied.skipped_client_only = skipped_client_only.len();
-        applied.skipped_client_only_files = skipped_client_only;
+        applied.skipped_client_only = skipped_client_only_files.len();
+        applied.skipped_client_only_files = skipped_client_only_files;
         applied.withdrawn_rescues = rescues;
 
         // 5. 把清单留一份：项目 / 版本 ID 都在下载地址里，装完就有了权威数据，
         //    后续补依赖与整合包更新按 ID 直接定位，不必拿 modid 去搜索
-        let snapshot = ModpackManifestSnapshot::from_index(
+        let mut snapshot = ModpackManifestSnapshot::from_index(
             prepared.source,
             &prepared.resolved.project_id,
             &prepared.resolved.version_id,
@@ -512,6 +519,10 @@ impl ModpackService {
             &prepared.index,
             crate::atomic::unix_now(),
         );
+        snapshot.skipped = skipped_entries
+            .into_iter()
+            .map(|(path, reason)| SnapshotSkipped { path, reason })
+            .collect();
         snapshot
             .save(server_dir)
             .await
@@ -604,8 +615,8 @@ impl ModpackService {
         server_dir: &Path,
         graph: &PackMemberGraph,
         retained: &BTreeSet<String>,
-    ) -> Result<(Vec<(&'a ModpackFile, PathBuf)>, Vec<String>), ModpackError> {
-        let mut skipped_client_only: Vec<String> = Vec::new();
+    ) -> Result<(Vec<(&'a ModpackFile, PathBuf)>, Vec<(String, String)>), ModpackError> {
+        let mut skipped_client_only: Vec<(String, String)> = Vec::new();
         let mut jobs: Vec<(&'a ModpackFile, PathBuf)> = Vec::new();
         for file in &prepared.index.files {
             let target = safe_target(server_dir, &file.path)?;
@@ -623,7 +634,26 @@ impl ModpackService {
                         .await
                         .map_err(|err| ModpackError::io(&target, err))?;
                 }
-                skipped_client_only.push(file.path.clone());
+                let reason = if file.env.is_some_and(|env| !env.installs_on_server()) {
+                    "server_unsupported"
+                } else if file
+                    .hashes
+                    .sha1
+                    .as_deref()
+                    .is_some_and(|hash| graph.client_only.contains(hash))
+                {
+                    "client_only"
+                } else if file
+                    .hashes
+                    .sha1
+                    .as_deref()
+                    .is_some_and(|hash| graph.env_unsupported.contains(hash))
+                {
+                    "server_unsupported"
+                } else {
+                    "not_needed"
+                };
+                skipped_client_only.push((file.path.clone(), reason.to_owned()));
                 continue;
             }
             // 没有下载地址：内容由 overrides 提供，已随归档铺好

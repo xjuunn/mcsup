@@ -8,6 +8,7 @@ use super::{
     ServerSettingsService, ServerStatus, ServerVariant, SettingKey, SnapshotStatus, StatusKind,
     TaskObserver, TaskStage, UpdatePlan, VersionId, pick,
 };
+use mcsup::service::ModBlocker;
 
 /// 插件安装来源：用户输入（GitHub 链接 / URL / 本地路径）→ 产物来源
 pub(super) fn origin_from_input(raw: &str, lang: Lang) -> Result<ArtifactOrigin, String> {
@@ -312,7 +313,7 @@ static MODPACK_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// 只为元数据、不补全成员），登记服务器，再装固定版本的加载器核心、铺
 /// overrides、按清单下载文件。暂存目录用本次任务私有的临时目录，结束后清理，
 /// 不复用全局 `modpack-staging`，避免与同时在跑的 CLI 互相删除。
-#[allow(clippy::too_many_arguments)] // 后台任务参数多，打包成结构体反而更绕
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)] // 后台任务参数多，打包成结构体反而更绕
 pub(super) async fn create_modpack_and_install(
     mc: &Mcsup,
     name: &str,
@@ -397,7 +398,33 @@ pub(super) async fn create_modpack_and_install(
             .apply(&prepared, &srv.dir, progress, &cancel)
             .await
             .map_err(|err| err.to_string())?;
-        Ok::<_, String>(applied.file_count)
+        let blocked_files: Vec<String> = applied
+            .blocked
+            .iter()
+            .filter(|entry| {
+                !matches!(
+                    &entry.blocker,
+                    ModBlocker::MissingDeps { .. } | ModBlocker::MissingBridge { .. }
+                )
+            })
+            .map(|entry| entry.file.clone())
+            .collect();
+        let disabled = if blocked_files.is_empty() {
+            0
+        } else {
+            mc.mods.disable(name, &blocked_files).map_or_else(
+                |err| {
+                    tracing::warn!(
+                        server = name,
+                        error = %err,
+                        "failed to auto-disable blocked mods"
+                    );
+                    0
+                },
+                |done| done.moved.len(),
+            )
+        };
+        Ok::<_, String>((applied.file_count, disabled))
     }
     .await;
 
@@ -405,11 +432,23 @@ pub(super) async fn create_modpack_and_install(
     let _ = std::fs::remove_dir_all(srv.dir.join("modpack-staging"));
 
     match install {
-        Ok(files) => Ok(pick(
-            lang,
-            format!("已创建整合包服务器 {name}（{files} 个文件）"),
-            format!("created modpack server {name} ({files} files)"),
-        )),
+        Ok((files, disabled)) => Ok(if disabled > 0 {
+            pick(
+                lang,
+                format!(
+                    "已创建整合包服务器 {name}（{files} 个文件，已停用 {disabled} 个不兼容 Mod）"
+                ),
+                format!(
+                    "created modpack server {name} ({files} files, disabled {disabled} incompatible mod(s))"
+                ),
+            )
+        } else {
+            pick(
+                lang,
+                format!("已创建整合包服务器 {name}（{files} 个文件）"),
+                format!("created modpack server {name} ({files} files)"),
+            )
+        }),
         Err(err) => Err(pick(
             lang,
             format!("已登记 {name}，但整合包布置失败：{err}（可重试 `server install`）"),
