@@ -601,6 +601,11 @@ impl McsupBuilder {
             primary: self.events.unwrap_or_else(|| Arc::new(port::NoopEventSink)),
             bus: plugin_events.clone(),
         });
+        // 列表、启动预检、安装复核共用同一份 Mod 检测缓存；缓存可随时删除，
+        // 权威状态始终是磁盘上的 mods/ 目录。
+        let mod_cache = Arc::new(service::ModInspectionCache::new(
+            data_dir.join("cache").join("mod-inspect"),
+        ));
         let lifecycle = ServerLifecycleService::with_events(
             Arc::clone(&registry),
             java.clone(),
@@ -608,7 +613,8 @@ impl McsupBuilder {
             Arc::clone(&events),
         )
         // 启动前的 mod 预检与 `server mod list` 用同一套读取与判定
-        .with_mod_inspector(Arc::new(modkit::ZipModInspector::new()));
+        .with_mod_inspector(Arc::new(modkit::ZipModInspector::new()))
+        .with_cache(Arc::clone(&mod_cache));
         let backup =
             service::BackupService::new(Arc::clone(&registry), Arc::clone(&backend), backup_store)
                 .with_events(events);
@@ -647,7 +653,8 @@ impl McsupBuilder {
                 .unwrap_or_else(|| Arc::new(ArchiveExtractor::new())),
             Arc::clone(&downloader),
         )
-        .with_inspector(Arc::clone(&inspector));
+        .with_inspector(Arc::clone(&inspector))
+        .with_cache(Arc::clone(&mod_cache));
         if let Some(config) = &self.config {
             modpack = modpack.with_file_concurrency(config.resolved_download_concurrency());
         }
@@ -659,7 +666,8 @@ impl McsupBuilder {
             Arc::clone(&backend),
             content.clone(),
             inspector,
-        );
+        )
+        .with_cache(Arc::clone(&mod_cache));
 
         // 插件：记录 / 键值 / 密钥 / 审计全部落 `{data_dir}` 下的固定布局。
         let plugin_db = db_root.join("plugins");

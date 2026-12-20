@@ -281,6 +281,8 @@ struct FakeInspector {
     verdicts: Mutex<Vec<Verdict>>,
     /// 文件名 → 归档内的类名（内部名），供崩溃归因反查
     classes: Mutex<BTreeMap<String, Vec<String>>>,
+    /// inspect 调用次数（验证缓存命中）
+    calls: AtomicUsize,
 }
 
 impl FakeInspector {
@@ -301,7 +303,12 @@ impl FakeInspector {
                     .collect(),
             ),
             classes: Mutex::new(BTreeMap::new()),
+            calls: AtomicUsize::new(0),
         }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
     }
 
     /// 声明某个文件包含哪些类（内部名）
@@ -364,6 +371,7 @@ impl FakeInspector {
 
 impl ModInspector for FakeInspector {
     fn inspect(&self, path: &Path) -> Result<ModCapability, ModInspectError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -609,6 +617,15 @@ impl Harness {
 
     fn staging_entries(&self) -> usize {
         std::fs::read_dir(self.server_dir().join(".mcsup-staging")).map_or(0, Iterator::count)
+    }
+
+    /// 启用持久化 Mod 检测缓存（共享给 `ModService`）
+    fn with_cache(mut self) -> Self {
+        let cache = Arc::new(service::ModInspectionCache::new(
+            self.fixture.root().join("cache"),
+        ));
+        self.mods = self.mods.clone().with_cache(cache);
+        self
     }
 
     fn write(&self, rel: &str, bytes: &[u8]) {
@@ -2662,6 +2679,118 @@ async fn list_reports_local_verdicts_without_upstream() {
     // 没开识别就不该有上游身份，也不该误报「已是最新」
     assert!(client.identity.is_none());
     assert!(client.update.is_none());
+}
+
+/// 列表缓存：未变化文件复用本地结论与上游身份，只有变化文件重新哈希
+#[tokio::test]
+async fn list_cache_reuses_identity_and_hashes_only_changed_file() {
+    let harness = Harness::new(
+        CommandLog::stopped(),
+        &[
+            ("a.jar", SideSupport::Required),
+            ("b.jar", SideSupport::Required),
+        ],
+        b"x",
+    )
+    .with_cache();
+    harness.write("mods/a.jar", b"aaaa");
+    harness.write("mods/b.jar", b"bbbb");
+    harness.identify_each(&[("mod-a", "v1", "1.0"), ("mod-b", "v1", "1.0")]);
+    let options = ListOptions {
+        kind: ContentKind::Mod,
+        identify: true,
+        source: None,
+        updates: false,
+    };
+
+    let first = harness.mods.list("alpha", options).await.expect("first");
+    assert_eq!(first.mods.len(), 2);
+    assert!(first.mods.iter().all(|entry| entry.identity.is_some()));
+    assert_eq!(
+        harness
+            .source
+            .config
+            .lock()
+            .expect("source config")
+            .hashed
+            .len(),
+        2
+    );
+
+    let second = harness.mods.list("alpha", options).await.expect("second");
+    assert_eq!(second.mods.len(), 2);
+    assert!(second.mods.iter().all(|entry| entry.identity.is_some()));
+    assert_eq!(
+        harness
+            .source
+            .config
+            .lock()
+            .expect("source config")
+            .hashed
+            .len(),
+        2,
+        "未变化文件不应重新哈希与识别"
+    );
+
+    // 只改 a：仅 a 重新识别，b 继续复用缓存
+    harness.write("mods/a.jar", b"aaaa-changed");
+    let third = harness.mods.list("alpha", options).await.expect("third");
+    assert_eq!(third.mods.len(), 2);
+    assert_eq!(
+        harness
+            .source
+            .config
+            .lock()
+            .expect("source config")
+            .hashed
+            .len(),
+        3,
+        "只应重新识别变化的文件"
+    );
+}
+
+/// 安装时读取暂存文件后写入缓存，下一次列表无需重读该 jar
+#[tokio::test]
+async fn install_records_capability_in_cache_for_next_list() {
+    let harness = Harness::new(
+        CommandLog::stopped(),
+        &[("cool-mod.jar", SideSupport::Required)],
+        b"jar-bytes",
+    )
+    .with_cache();
+    let plan = harness
+        .mods
+        .plan_install("alpha", "cool-mod", ContentKind::Mod, install_spec())
+        .await
+        .expect("plan");
+    let before = harness.inspector.calls();
+    harness
+        .mods
+        .install(
+            "alpha",
+            &plan,
+            ApplyOptions {
+                allow_blocking: false,
+                progress: None,
+                cancel: &CancellationToken::new(),
+            },
+        )
+        .await
+        .expect("install");
+    let after = harness.inspector.calls();
+    assert!(after > before, "安装检查应读取暂存文件");
+
+    let listed = harness
+        .mods
+        .list("alpha", ListOptions::default())
+        .await
+        .expect("list");
+    assert_eq!(listed.mods.len(), 1);
+    assert_eq!(
+        harness.inspector.calls(),
+        after,
+        "安装后列表应复用刚写入的缓存"
+    );
 }
 
 /// 安装落到 `mods/`，暂存区用完即删

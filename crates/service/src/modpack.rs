@@ -233,6 +233,8 @@ pub struct ModpackService {
     /// `server_side` 都是作者的声明，声明错的时候只有读 jar 才能发现。
     /// 见 [`Self::audit_mods`]。
     inspector: Option<Arc<dyn ModInspector>>,
+    /// Mod 检测缓存（装完复核复用列表/启动预检结果，新文件只读一次）
+    mod_cache: Option<Arc<crate::ModInspectionCache>>,
     /// 批量下载的并发文件数（见 [`Self::with_file_concurrency`]）
     file_concurrency: usize,
     /// mod 文件的镜像前缀，空表示只用清单给的地址
@@ -262,6 +264,7 @@ impl ModpackService {
             extractor,
             downloader,
             inspector: None,
+            mod_cache: None,
             file_concurrency: FILE_CONCURRENCY,
             mirrors: Vec::new(),
         }
@@ -276,6 +279,13 @@ impl ModpackService {
     #[must_use]
     pub fn with_inspector(mut self, inspector: Arc<dyn ModInspector>) -> Self {
         self.inspector = Some(inspector);
+        self
+    }
+
+    /// 注入 Mod 检测缓存：装完复核只重读新文件，未变化的复用缓存
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<crate::ModInspectionCache>) -> Self {
+        self.mod_cache = Some(cache);
         self
     }
 
@@ -571,9 +581,14 @@ impl ModpackService {
             bridged_loaders: Vec::new(),
         };
         let dir = server_dir.to_path_buf();
+        let cache = self.mod_cache.clone();
         // 读 jar 是同步 IO：放进阻塞线程池，别占住异步 executor
         let scanned = tokio::task::spawn_blocking(move || {
-            crate::mod_inspect::ModInspectService::local(inspector).blockers_in_dir(&dir, &target)
+            let mut service = crate::mod_inspect::ModInspectService::local(inspector);
+            if let Some(cache) = cache {
+                service = service.with_cache(cache);
+            }
+            service.blockers_in_dir(&dir, &target)
         })
         .await;
         match scanned {

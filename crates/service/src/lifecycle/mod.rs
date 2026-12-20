@@ -297,6 +297,8 @@ pub struct ServerLifecycleService {
     /// 组合根默认给 zip 解析版。预检是可选能力的理由：宿主启动器可能完全
     /// 接管 mod 管理，让它被迫装配读取器没有意义。
     mod_inspector: Option<Arc<dyn ModInspector>>,
+    /// mod 检测缓存（启动预检复用列表/安装的读取结果）
+    mod_cache: Option<Arc<crate::ModInspectionCache>>,
 }
 
 impl std::fmt::Debug for ServerLifecycleService {
@@ -334,6 +336,7 @@ impl ServerLifecycleService {
             backend,
             events,
             mod_inspector: None,
+            mod_cache: None,
         }
     }
 
@@ -341,6 +344,13 @@ impl ServerLifecycleService {
     #[must_use]
     pub fn with_mod_inspector(mut self, inspector: Arc<dyn ModInspector>) -> Self {
         self.mod_inspector = Some(inspector);
+        self
+    }
+
+    /// 注入 Mod 检测缓存：启动预检只重读发生变化的文件
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<crate::ModInspectionCache>) -> Self {
+        self.mod_cache = Some(cache);
         self
     }
 
@@ -473,7 +483,10 @@ impl ServerLifecycleService {
         let Some(inspector) = &self.mod_inspector else {
             return Ok(());
         };
-        let service = ModInspectService::local(Arc::clone(inspector));
+        let mut service = ModInspectService::local(Arc::clone(inspector));
+        if let Some(cache) = &self.mod_cache {
+            service = service.with_cache(Arc::clone(cache));
+        }
         let target = crate::mod_::server_target(server);
         // 预检不联网：启动是本地决策，上游挂了不该拦着人开服；检查本身
         // 是同步的（`start` 会被异步调用方调，不能起运行时也不能 `block_on`）

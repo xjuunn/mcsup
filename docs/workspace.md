@@ -26,6 +26,8 @@ MCSUP 分两级存放数据：平台数据目录（机器级，自动创建）�
 │   ├── workspaces/
 │   ├── servers/
 │   └── java/
+├── cache/                        # 派生缓存，可随时删除
+│   └── mod-inspect/              # Mod 检测缓存（按目录 / 文件指纹）
 └── java/                         # 机器级 JVM（mcsup java）
     ├── 21/
     └── 17/
@@ -34,6 +36,10 @@ MCSUP 分两级存放数据：平台数据目录（机器级，自动创建）�
 JVM 属机器级命令，禁止放进工作目录：切换工作目录不换 JVM，多工作目录
 不重复占盘。workspace 列表存 `db/workspaces/`，不进 `config.toml`，
 避免双真相源。
+
+`cache/` 只放派生数据，可随时删除；删除后下一次操作全量重建。Mod 检测缓存
+位于 `cache/mod-inspect/`，按被扫描目录保存文件指纹与读取结果，不参与
+「装了哪些 mod」的权威判定。
 
 ## 工作目录
 

@@ -10,6 +10,7 @@ mod fs_probe;
 mod java;
 mod lifecycle;
 mod mod_;
+mod mod_cache;
 mod mod_inspect;
 mod modpack;
 mod modpack_manifest;
@@ -56,6 +57,7 @@ pub use mod_::{
     ModRemoved, ModService, ModUninstalled, STAGING_DIR, TRASH_DIR, UpdateApplied, UpdateChange,
     UpdateItem, UpdatePlan, server_target,
 };
+pub use mod_cache::ModInspectionCache;
 pub use mod_inspect::{
     ModAudit, ModBlocked, ModBlocker, ModInspectService, ModInspectServiceError, ModReport,
     collect_jars,

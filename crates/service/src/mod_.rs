@@ -8,9 +8,13 @@
 //! # 状态从磁盘读，不建表
 //!
 //! `mods/` 目录本身就是权威事实。新增「已装 mod」表会引入「表说装了、磁盘上
-//! 没有」这类最难查的漂移，用户手工丢进 `mods/` 的文件也会漏掉。代价是每次都
-//! 要读 zip，联网识别还要现算 SHA1——因此识别与查更新都是**显式可选**的，
+//! 没有」这类最难查的漂移，用户手工丢进 `mods/` 的文件也会漏掉。代价是每次
+//! 都要读 zip，联网识别还要现算 SHA1——因此识别与查更新都是**显式可选**的，
 //! 默认只做本地检查。
+//!
+//! 派生缓存（[`crate::ModInspectionCache`]）只保存读取结论与上游身份，按文件
+//! 指纹复用：目录扫描时未变化的文件直接跳过 zip 读取，变化文件才重新检查，
+//! 缓存缺失或损坏时自动回退全量。
 //!
 //! # 落盘顺序：暂存 → 检查 → 原子替换
 //!
@@ -26,6 +30,7 @@
 
 use crate::content::{ContentError, ContentService, InstallOptions, request_for};
 use crate::fs_error::FsError;
+use crate::mod_cache::ModInspectionCache;
 use crate::mod_inspect::{
     ModAudit, ModInspectService, ModInspectServiceError, ModReport, collect_jars, sha1_of,
 };
@@ -662,6 +667,7 @@ pub struct ModService {
     backend: Arc<dyn Backend>,
     content: ContentService,
     inspector: Arc<dyn ModInspector>,
+    cache: Option<Arc<ModInspectionCache>>,
 }
 
 impl std::fmt::Debug for ModService {
@@ -686,12 +692,21 @@ impl ModService {
             backend,
             content,
             inspector,
+            cache: None,
         }
+    }
+
+    /// 注入 Mod 检测缓存：未变化文件复用上次读取与上游识别结果
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<ModInspectionCache>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// 列出服务端的 mod
     ///
-    /// 只读：不改动任何文件，服务端运行中也能查。
+    /// 只读服务端目录：不改动任何 mod 文件，服务端运行中也能查；检测缓存
+    /// 落在数据目录，不属于服务端状态。
     ///
     /// # Errors
     ///
@@ -702,37 +717,12 @@ impl ModService {
         let server = self.local_server(name)?;
         let dir = mods_dir(&server, options.kind);
         let jars = jars_in(&dir)?;
-        let audit = self.inspect(&jars, &[], &server).await?;
+        let audit = self.inspect(&dir, &jars, &[], &server).await?;
 
-        // 哈希只算一次：识别用它，之后按路径回查，避免每个文件算两遍。
-        // `updates` 依赖识别结果，因此隐含打开识别——调用方漏传不该让结论变空。
-        let resolve_upstream = options.identify || options.updates;
-        let mut by_path: HashMap<PathBuf, ContentIdentity> = HashMap::new();
-        if resolve_upstream && !jars.is_empty() {
-            let mut hashes = Vec::with_capacity(jars.len());
-            for path in &jars {
-                match sha1_of(path) {
-                    Ok(hash) => hashes.push((path.clone(), hash)),
-                    // 读不出内容时识别不了，但本地结论仍然有效：降级为未识别
-                    Err(err) => warn!(path = %path.display(), error = %err, "cannot hash mod file"),
-                }
-            }
-            if !hashes.is_empty() {
-                let query: Vec<String> = hashes.iter().map(|(_, hash)| hash.clone()).collect();
-                let found: HashMap<String, ContentIdentity> = self
-                    .content
-                    .identify(options.source, &query)
-                    .await?
-                    .into_iter()
-                    .map(|identity| (identity.hash.clone(), identity))
-                    .collect();
-                for (path, hash) in hashes {
-                    if let Some(identity) = found.get(&hash) {
-                        by_path.insert(path, identity.clone());
-                    }
-                }
-            }
-        }
+        // 识别 / 主页解析优先复用缓存；只有指纹变化的文件才重新哈希与查上游。
+        let (by_path, homepages) = self
+            .resolve_upstream_for_list(&dir, &audit, options)
+            .await?;
 
         let mut mods = Vec::with_capacity(audit.mods.len());
         for report in &audit.mods {
@@ -749,19 +739,18 @@ impl ModService {
             } else {
                 None
             };
-            let mut homepage = identity
-                .as_ref()
-                .and_then(|identity| {
-                    content_homepage(
-                        identity.source.as_deref(),
-                        identity.slug.as_deref(),
-                        &identity.project_id,
-                    )
-                })
-                .or_else(|| report.capability.homepage.clone());
-            if homepage.is_none() && resolve_upstream {
-                homepage = self.search_mod_homepage(&report.capability).await;
-            }
+            let homepage = homepages.get(&path).cloned().or_else(|| {
+                identity
+                    .as_ref()
+                    .and_then(|identity| {
+                        content_homepage(
+                            identity.source.as_deref(),
+                            identity.slug.as_deref(),
+                            &identity.project_id,
+                        )
+                    })
+                    .or_else(|| report.capability.homepage.clone())
+            });
             mods.push(ModEntry {
                 report: report.clone(),
                 file: path
@@ -779,8 +768,10 @@ impl ModService {
         if options.kind == ContentKind::Mod {
             let disabled_dir = server.dir.join(crate::DISABLED_DIR);
             let disabled_jars = jars_in(&disabled_dir)?;
-            if !disabled_jars.is_empty() {
-                let disabled_audit = self.inspect(&disabled_jars, &[], &server).await?;
+            if disabled_dir.is_dir() {
+                let disabled_audit = self
+                    .inspect(&disabled_dir, &disabled_jars, &[], &server)
+                    .await?;
                 disabled = disabled_audit
                     .mods
                     .iter()
@@ -833,6 +824,108 @@ impl ModService {
             target_loader: audit.target_loader,
             unreadable,
         })
+    }
+
+    async fn resolve_upstream_for_list(
+        &self,
+        dir: &Path,
+        audit: &ModAudit,
+        options: ListOptions<'_>,
+    ) -> Result<(HashMap<PathBuf, ContentIdentity>, HashMap<PathBuf, String>), ModError> {
+        let mut identities = HashMap::new();
+        let mut homepages = HashMap::new();
+        if !(options.identify || options.updates) || audit.mods.is_empty() {
+            return Ok((identities, homepages));
+        }
+        let requested_source = options.source.map(str::to_owned);
+        let cache = self.cache.as_ref();
+        let mut dir_cache = cache.map(|cache| cache.load_dir(dir).0);
+        let mut dirty = false;
+        let mut pending: Vec<PathBuf> = Vec::new();
+        for report in &audit.mods {
+            let path = PathBuf::from(&report.capability.path);
+            let cached = dir_cache.as_ref().and_then(|cache| {
+                let entry = cache.lookup(dir, &path)?;
+                (entry.upstream_checked && entry.upstream_source == requested_source)
+                    .then_some(entry)
+            });
+            if let Some(entry) = cached {
+                if let Some(identity) = &entry.identity {
+                    identities.insert(path.clone(), identity.clone());
+                }
+                if let Some(homepage) = &entry.homepage {
+                    homepages.insert(path, homepage.clone());
+                }
+                continue;
+            }
+            pending.push(path);
+        }
+        if pending.is_empty() {
+            return Ok((identities, homepages));
+        }
+
+        let pending_set: HashSet<PathBuf> = pending.iter().cloned().collect();
+        let mut hashes = Vec::with_capacity(pending.len());
+        for path in &pending {
+            match sha1_of(path) {
+                Ok(hash) => hashes.push((path.clone(), hash)),
+                Err(err) => warn!(path = %path.display(), error = %err, "cannot hash mod file"),
+            }
+        }
+        let mut identified: HashSet<PathBuf> = HashSet::new();
+        if !hashes.is_empty() {
+            let query: Vec<String> = hashes.iter().map(|(_, hash)| hash.clone()).collect();
+            let found: HashMap<String, ContentIdentity> = self
+                .content
+                .identify(options.source, &query)
+                .await?
+                .into_iter()
+                .map(|identity| (identity.hash.clone(), identity))
+                .collect();
+            for (path, hash) in hashes {
+                identified.insert(path.clone());
+                if let Some(identity) = found.get(&hash) {
+                    identities.insert(path, identity.clone());
+                }
+            }
+        }
+
+        for report in &audit.mods {
+            let path = PathBuf::from(&report.capability.path);
+            if !pending_set.contains(&path) {
+                continue;
+            }
+            let identity = identities.get(&path);
+            let mut homepage = identity
+                .and_then(|identity| {
+                    content_homepage(
+                        identity.source.as_deref(),
+                        identity.slug.as_deref(),
+                        &identity.project_id,
+                    )
+                })
+                .or_else(|| report.capability.homepage.clone());
+            if homepage.is_none() {
+                homepage = self.search_mod_homepage(&report.capability).await;
+            }
+            if let Some(homepage) = &homepage {
+                homepages.insert(path.clone(), homepage.clone());
+            }
+            if identified.contains(&path)
+                && let Some(dir_cache) = dir_cache.as_mut()
+                && let Some(entry) = dir_cache.entry_mut(dir, &path)
+            {
+                entry.identity = identities.get(&path).cloned();
+                entry.homepage = homepage;
+                entry.upstream_checked = true;
+                entry.upstream_source.clone_from(&requested_source);
+                dirty = true;
+            }
+        }
+        if dirty && let (Some(cache), Some(dir_cache)) = (cache, dir_cache.as_ref()) {
+            cache.save_dir(dir, dir_cache);
+        }
+        Ok((identities, homepages))
     }
 
     async fn search_mod_homepage(&self, capability: &ModCapability) -> Option<String> {
@@ -1169,12 +1262,14 @@ impl ModService {
         // 依赖闭包看整个 `mods/` 目录（排除本次要替换的那个文件——它马上就
         // 不在了）：待装文件声明的依赖已装在目录里时不算缺失。只看暂存区
         // 会把「satin 已装好」误报成「缺少 satin」，用户只能 --force。
-        let existing = jars_in(&mods_dir(&server, plan.kind))?
+        let dir = mods_dir(&server, plan.kind);
+        let existing = jars_in(&dir)?
             .into_iter()
             .filter(|path| Some(path.as_path()) != plan.replaces.as_deref())
             .collect::<Vec<_>>();
         let staged = [install.path.clone()];
-        let audit = self.inspect(&staged, &existing, &server).await?;
+        let audit = self.inspect(&dir, &staged, &existing, &server).await?;
+        let staged_capability = audit.mods.first().map(|report| report.capability.clone());
         let staged_verdict = verdict_of(audit, &plan.file)?;
         let StagedVerdict {
             risk,
@@ -1207,6 +1302,9 @@ impl ModService {
             crate::fs::create_dir_all(parent).map_err(|err| FsError::io(parent, err))?;
         }
         crate::atomic::replace_file(&install.path, &plan.target)?;
+        if let (Some(cache), Some(capability)) = (&self.cache, staged_capability) {
+            cache.record_capability(&dir, &plan.target, capability);
+        }
         info!(
             server = name,
             file = %plan.file,
@@ -1335,7 +1433,7 @@ impl ModService {
         }
         let dir = mods_dir(&server, kind);
         let jars = jars_in(&dir)?;
-        let audit = self.inspect(&jars, &[], &server).await?;
+        let audit = self.inspect(&dir, &jars, &[], &server).await?;
         // 桥在审计里被扫描出来（已装时 `bridged_loaders` 非空），并进目标后
         // 「要不要补桥」与「fit 判定」用的是同一份条件
         let target = server_target(&server).with_bridged_loaders(audit.bridged_loaders.clone());
@@ -2489,14 +2587,18 @@ impl ModService {
     /// 整个目录，不是这一个 jar。列表检查不需要（那批文件本身就是目录）。
     async fn inspect(
         &self,
+        dir: &Path,
         paths: &[PathBuf],
         context: &[PathBuf],
         server: &RegisteredServer,
     ) -> Result<ModAudit, ModError> {
-        let service = ModInspectService::local(Arc::clone(&self.inspector));
+        let mut service = ModInspectService::local(Arc::clone(&self.inspector));
+        if let Some(cache) = &self.cache {
+            service = service.with_cache(Arc::clone(cache));
+        }
         let target = server_target(server);
         Ok(service
-            .inspect_with_context(paths, context, false, Some(&target))
+            .inspect_with_context_in_dir(dir, paths, context, false, Some(&target))
             .await?)
     }
 

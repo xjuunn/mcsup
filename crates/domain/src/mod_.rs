@@ -32,7 +32,9 @@ use std::fmt;
 ///
 /// 由归档内的元数据文件判定，不是用户输入。同一 jar 可能同时支持多种
 /// （Forge + `NeoForge` 双支持 mod 会在 `META-INF/` 下同时放两份 toml）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[non_exhaustive]
 pub enum ModLoader {
     /// `fabric.mod.json`
@@ -119,7 +121,7 @@ impl fmt::Display for ModLoader {
 ///
 /// 四档而非两档：`Unknown` 是「判不出」，与 `Optional`（声明为可选）
 /// 是完全不同的两件事，不能合并。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum SideSupport {
     /// 该侧必需
@@ -162,7 +164,18 @@ impl fmt::Display for SideSupport {
 }
 
 /// 结论的可靠度
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Default,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 #[non_exhaustive]
 pub enum Confidence {
     /// 元数据显式声明
@@ -199,7 +212,7 @@ impl fmt::Display for Confidence {
 }
 
 /// 一条判定依据的来源
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum EvidenceSource {
     /// 加载器元数据文件（`fabric.mod.json` / `mods.toml` / ...）
@@ -241,7 +254,7 @@ impl fmt::Display for EvidenceSource {
 ///
 /// 报告里的每个结论都要能追溯到具体依据：用户不接受「工具说它是客户端
 /// mod」这种没有理由的结论。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Evidence {
     /// 依据来源
     pub source: EvidenceSource,
@@ -261,7 +274,7 @@ impl Evidence {
 }
 
 /// 客 / 服归属的完整结论
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SideVerdict {
     /// 客户端侧
     pub client: SideSupport,
@@ -315,7 +328,7 @@ impl SideVerdict {
 /// Minecraft 版本号不是 semver：`1.21` 与 `1.21.1` 是**不同的两个版本**，
 /// 而 semver 认为 `1.21.0 == 1.21`。用 semver 比较会把 `1.21` 判成
 /// 满足 `>=1.21.1`，进而把不兼容的 mod 判成兼容。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct VersionRange {
     /// 原始写法（原样回显，便于用户核对）
     pub raw: String,
@@ -443,7 +456,7 @@ pub fn compare_mc_version(a: &str, b: &str) -> std::cmp::Ordering {
 /// 实测：`embeddiumplus` 把 `embeddium` / `textrues_embeddium_options` 都
 /// 声明成 `side="CLIENT"`，装到服务端照常启动；不读这个字段就会把它们
 /// 报成「缺少必需依赖」，进而误判成服务端起不来。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum DepSide {
     /// 两侧都生效（缺省值：没写 `side` 的依赖就是这个）
@@ -498,7 +511,7 @@ impl fmt::Display for DepSide {
 /// 的依赖合并成一张表会造出假缺失——实测 `lukis-*` 系列在 Quilt 清单里写
 /// `quilt_resource_loader`（且带 `unless` 豁免），Fabric 服务端根本没有这个
 /// 概念，合并后就会误判成「不可用于服务端」。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModDependency {
     /// 依赖的 modid（`minecraft` / `java` / `fabric-api` / ...）
     pub id: String,
@@ -640,7 +653,7 @@ impl fmt::Display for Risk {
 /// 多个布尔字段是彼此独立的检测事实（库身份、窗口阻断、入口客户端访问、加载器
 /// 服务端跳过），不是状态机，不合并成枚举。
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModCapability {
     /// 归档路径（展示用，判定不依赖它）
     pub path: String,

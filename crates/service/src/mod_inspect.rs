@@ -27,8 +27,12 @@
 //! 因此只在需要联网兜底时才计算。
 
 use crate::fs_error::FsError;
+use crate::mod_cache::{
+    CachedModFile, FileFingerprint, ModDirCache, ModInspectionCache, relative_key,
+};
 use domain::mod_::{FitVerdict, ModCapability, ModLoader, Risk, ServerFit, ServerTarget};
 use port::mod_::{ModInspectError, ModInspector, ModMetadataSource};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
@@ -245,12 +249,14 @@ fn common_loader(mods: &[ModReport]) -> Option<ModLoader> {
 pub struct ModInspectService {
     inspector: Arc<dyn ModInspector>,
     upstream: Option<Arc<dyn ModMetadataSource>>,
+    cache: Option<Arc<ModInspectionCache>>,
 }
 
 impl std::fmt::Debug for ModInspectService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModInspectService")
             .field("upstream", &self.upstream.is_some())
+            .field("cache", &self.cache.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -262,6 +268,7 @@ impl ModInspectService {
         Self {
             inspector,
             upstream: None,
+            cache: None,
         }
     }
 
@@ -274,7 +281,15 @@ impl ModInspectService {
         Self {
             inspector,
             upstream: Some(upstream),
+            cache: None,
         }
+    }
+
+    /// 注入检测缓存：按目录/文件指纹复用未变化文件的读取结果
+    #[must_use]
+    pub fn with_cache(mut self, cache: Arc<ModInspectionCache>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// 是否有上游能力
@@ -338,7 +353,32 @@ impl ModInspectService {
         allow_upstream: bool,
         target: Option<&ServerTarget>,
     ) -> Result<ModAudit, ModInspectServiceError> {
-        let mut audit = self.inspect_locally(paths, context, target);
+        self.inspect_with_context_scoped(None, paths, context, allow_upstream, target)
+            .await
+    }
+
+    /// 在指定目录作用域内检测一批 jar：未变化的文件复用缓存
+    pub(crate) async fn inspect_with_context_in_dir(
+        &self,
+        dir: &Path,
+        paths: &[PathBuf],
+        context: &[PathBuf],
+        allow_upstream: bool,
+        target: Option<&ServerTarget>,
+    ) -> Result<ModAudit, ModInspectServiceError> {
+        self.inspect_with_context_scoped(Some(dir), paths, context, allow_upstream, target)
+            .await
+    }
+
+    async fn inspect_with_context_scoped(
+        &self,
+        scope: Option<&Path>,
+        paths: &[PathBuf],
+        context: &[PathBuf],
+        allow_upstream: bool,
+        target: Option<&ServerTarget>,
+    ) -> Result<ModAudit, ModInspectServiceError> {
+        let mut audit = self.inspect_locally(scope, paths, context, target);
 
         // 上游兜底：只对本地判不出服务端归属的条目查，联网不是免费的
         if allow_upstream && let Some(upstream) = &self.upstream {
@@ -370,14 +410,30 @@ impl ModInspectService {
     /// 不能起运行时也不该 `block_on`）与列表 / 安装共用它保证口径一致。
     fn inspect_locally(
         &self,
+        scope: Option<&Path>,
         paths: &[PathBuf],
         context: &[PathBuf],
         target: Option<&ServerTarget>,
     ) -> ModAudit {
         let mut audit = ModAudit::default();
+        let mut dir_cache = self
+            .cache
+            .as_ref()
+            .zip(scope)
+            .map(|(cache, dir)| cache.load_dir(dir));
+        let mut cache_dirty = dir_cache
+            .as_ref()
+            .is_some_and(|(cache, valid)| !*valid && !cache.entries.is_empty());
 
         for path in paths {
-            match self.inspector.inspect(path) {
+            let (result, changed) = inspect_with_cache(
+                self.inspector.as_ref(),
+                scope,
+                dir_cache.as_mut().map(|(cache, _)| cache),
+                path,
+            );
+            cache_dirty |= changed;
+            match result {
                 Ok(cap) => audit.mods.push(ModReport {
                     capability: cap,
                     risk: Risk::Ok,
@@ -398,7 +454,14 @@ impl ModInspectService {
         let mut provided: Vec<String> = Vec::new();
         let mut bridged: Vec<ModLoader> = Vec::new();
         for path in context {
-            match self.inspector.inspect(path) {
+            let (result, changed) = inspect_with_cache(
+                self.inspector.as_ref(),
+                scope,
+                dir_cache.as_mut().map(|(cache, _)| cache),
+                path,
+            );
+            cache_dirty |= changed;
+            match result {
                 Ok(cap) => {
                     provided.extend(cap.provided_ids());
                     if let Some(bridge) = cap.bridges_to {
@@ -408,6 +471,24 @@ impl ModInspectService {
                 Err(err) => {
                     debug!(path = %path.display(), error = %err, "context mod unreadable");
                 }
+            }
+        }
+
+        if let (Some(cache), Some(dir), Some((dir_cache, _))) =
+            (self.cache.as_ref(), scope, dir_cache.as_mut())
+        {
+            let live: BTreeSet<String> = paths
+                .iter()
+                .chain(context)
+                .filter_map(|path| relative_key(dir, path))
+                .collect();
+            let before = dir_cache.entries.len();
+            dir_cache.entries.retain(|key, _| live.contains(key));
+            if dir_cache.entries.len() != before {
+                cache_dirty = true;
+            }
+            if cache_dirty {
+                cache.save_dir(dir, dir_cache);
             }
         }
 
@@ -464,7 +545,7 @@ impl ModInspectService {
         paths: &[PathBuf],
         target: Option<&ServerTarget>,
     ) -> ModAudit {
-        self.inspect_locally(paths, &[], target)
+        self.inspect_locally(None, paths, &[], target)
     }
 
     /// 扫一台服务端的 `mods/` 与 `plugins/`，列出会阻断启动的条目
@@ -492,10 +573,7 @@ impl ModInspectService {
                 continue;
             }
             let jars = collect_jars(&dir)?;
-            if jars.is_empty() {
-                continue;
-            }
-            let audit = self.inspect_paths_for_sync(&jars, Some(target));
+            let audit = self.inspect_locally(Some(&dir), &jars, &[], Some(target));
             let effective = target
                 .clone()
                 .with_bridged_loaders(audit.bridged_loaders.clone());
@@ -592,6 +670,51 @@ impl ModInspectService {
             }
         }
         Ok(())
+    }
+}
+
+/// 读取一个文件，命中目录缓存时直接复用能力；返回 `(结果, 缓存是否有变化)`
+fn inspect_with_cache(
+    inspector: &dyn ModInspector,
+    scope: Option<&Path>,
+    cache: Option<&mut ModDirCache>,
+    path: &Path,
+) -> (Result<ModCapability, ModInspectError>, bool) {
+    let mut changed = false;
+    if let (Some(dir), Some(cache)) = (scope, cache.as_deref())
+        && let Some(entry) = cache.lookup(dir, path)
+    {
+        let mut capability = entry.capability.clone();
+        capability.path = path.display().to_string();
+        return (Ok(capability), false);
+    }
+    match inspector.inspect(path) {
+        Ok(capability) => {
+            if let (Some(dir), Some(cache)) = (scope, cache)
+                && let Some(key) = relative_key(dir, path)
+            {
+                if let Some(fingerprint) = FileFingerprint::of(path) {
+                    let mut stored = capability.clone();
+                    stored.path = path.display().to_string();
+                    cache
+                        .entries
+                        .insert(key, CachedModFile::new(fingerprint, stored));
+                    changed = true;
+                } else if cache.entries.remove(&key).is_some() {
+                    changed = true;
+                }
+            }
+            (Ok(capability), changed)
+        }
+        Err(err) => {
+            if let (Some(dir), Some(cache)) = (scope, cache)
+                && let Some(key) = relative_key(dir, path)
+                && cache.entries.remove(&key).is_some()
+            {
+                changed = true;
+            }
+            (Err(err), changed)
+        }
     }
 }
 
@@ -1184,5 +1307,196 @@ mod tests {
             .expect("audit");
         let blocker = audit.mods[0].blocker().expect("blocker");
         assert_eq!(blocker, ModBlocker::GuiWindow);
+    }
+
+    struct CountingInspector {
+        inner: FakeInspector,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountingInspector {
+        fn new(caps: Vec<ModCapability>) -> Self {
+            Self {
+                inner: FakeInspector(caps),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl ModInspector for CountingInspector {
+        fn inspect(&self, path: &Path) -> Result<ModCapability, ModInspectError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.inner.inspect(path)
+        }
+    }
+
+    #[tokio::test]
+    async fn cache_reuses_unchanged_files_across_service_instances() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let a = dir.join("a.jar");
+        let b = dir.join("b.jar");
+        std::fs::write(&a, b"aaaa").expect("write");
+        std::fs::write(&b, b"bbbb").expect("write");
+        let caps = vec![
+            cap(&a.to_string_lossy(), "a", SideSupport::Required),
+            cap(&b.to_string_lossy(), "b", SideSupport::Required),
+        ];
+        let inspector = Arc::new(CountingInspector::new(caps.clone()));
+        let root = tmp.path().join("cache");
+        let cache = Arc::new(ModInspectionCache::new(&root));
+        let svc = ModInspectService::local(Arc::clone(&inspector) as Arc<dyn ModInspector>)
+            .with_cache(Arc::clone(&cache));
+        let paths = vec![a.clone(), b.clone()];
+
+        let first = svc
+            .inspect_with_context_in_dir(&dir, &paths, &[], false, None)
+            .await
+            .expect("first");
+        assert_eq!(first.mods.len(), 2);
+        assert_eq!(inspector.calls(), 2);
+
+        let second = svc
+            .inspect_with_context_in_dir(&dir, &paths, &[], false, None)
+            .await
+            .expect("second");
+        assert_eq!(second.mods.len(), 2);
+        assert_eq!(inspector.calls(), 2, "未变化文件不应重读");
+
+        // 新服务实例 + 新缓存实例从磁盘读回
+        let inspector2 = Arc::new(CountingInspector::new(caps));
+        let svc2 = ModInspectService::local(Arc::clone(&inspector2) as Arc<dyn ModInspector>)
+            .with_cache(Arc::new(ModInspectionCache::new(&root)));
+        let third = svc2
+            .inspect_with_context_in_dir(&dir, &paths, &[], false, None)
+            .await
+            .expect("third");
+        assert_eq!(third.mods.len(), 2);
+        assert_eq!(inspector2.calls(), 0, "磁盘缓存应被复用");
+    }
+
+    #[tokio::test]
+    async fn cache_reinspects_changed_file_and_recomputes_dependencies() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let a = dir.join("a.jar");
+        let b = dir.join("b.jar");
+        std::fs::write(&a, b"aaaa").expect("write");
+        std::fs::write(&b, b"bbbb").expect("write");
+        let mut a_cap = cap(&a.to_string_lossy(), "a", SideSupport::Required);
+        a_cap
+            .depends
+            .push(domain::mod_::ModDependency::new("b", "", true));
+        let b_cap = cap(&b.to_string_lossy(), "b", SideSupport::Required);
+        let inspector = Arc::new(CountingInspector::new(vec![a_cap, b_cap]));
+        let cache = Arc::new(ModInspectionCache::new(tmp.path().join("cache")));
+        let svc = ModInspectService::local(Arc::clone(&inspector) as Arc<dyn ModInspector>)
+            .with_cache(cache);
+        let paths = vec![a.clone(), b.clone()];
+
+        let first = svc
+            .inspect_with_context_in_dir(&dir, &paths, &[], false, None)
+            .await
+            .expect("first");
+        assert!(first.mods[0].missing_deps.is_empty());
+        assert_eq!(inspector.calls(), 2);
+
+        // 只改 b：只重读 b，a 的依赖闭包仍成立
+        std::fs::write(&b, b"bbbbbb").expect("rewrite b");
+        let second = svc
+            .inspect_with_context_in_dir(&dir, &paths, &[], false, None)
+            .await
+            .expect("second");
+        assert_eq!(inspector.calls(), 3, "只应重读变化的 b");
+        assert!(second.mods[0].missing_deps.is_empty());
+
+        // 移除 b：a 未变化不重读，但依赖闭包必须重新算出缺失
+        let only_a = vec![a.clone()];
+        let third = svc
+            .inspect_with_context_in_dir(&dir, &only_a, &[], false, None)
+            .await
+            .expect("third");
+        assert_eq!(inspector.calls(), 3, "a 未变化，不应重读");
+        assert_eq!(third.mods[0].missing_deps, vec!["b"]);
+        assert_eq!(third.mods[0].risk, Risk::Blocking);
+    }
+
+    #[test]
+    fn blockers_in_dir_reuses_cache() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let a = dir.join("a.jar");
+        std::fs::write(&a, b"aaaa").expect("write");
+        let inspector = Arc::new(CountingInspector::new(vec![cap(
+            &a.to_string_lossy(),
+            "a",
+            SideSupport::Required,
+        )]));
+        let cache = Arc::new(ModInspectionCache::new(tmp.path().join("cache")));
+        let svc = ModInspectService::local(Arc::clone(&inspector) as Arc<dyn ModInspector>)
+            .with_cache(cache);
+        let target = ServerTarget {
+            loader: Some(ModLoader::Fabric),
+            mc_version: Some("1.21.1".to_owned()),
+            java_major: Some(21),
+            bridged_loaders: Vec::new(),
+        };
+
+        assert!(
+            svc.blockers_in_dir(tmp.path(), &target)
+                .expect("first")
+                .is_empty()
+        );
+        assert_eq!(inspector.calls(), 1);
+        assert!(
+            svc.blockers_in_dir(tmp.path(), &target)
+                .expect("second")
+                .is_empty()
+        );
+        assert_eq!(inspector.calls(), 1, "启动预检应复用缓存");
+    }
+
+    #[tokio::test]
+    async fn corrupt_cache_falls_back_to_full_inspection() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let a = dir.join("a.jar");
+        std::fs::write(&a, b"aaaa").expect("write");
+        let cap_a = cap(&a.to_string_lossy(), "a", SideSupport::Required);
+        let root = tmp.path().join("cache");
+        let cache = Arc::new(ModInspectionCache::new(&root));
+        let inspector = Arc::new(CountingInspector::new(vec![cap_a.clone()]));
+        let svc = ModInspectService::local(Arc::clone(&inspector) as Arc<dyn ModInspector>)
+            .with_cache(Arc::clone(&cache));
+        svc.inspect_with_context_in_dir(&dir, std::slice::from_ref(&a), &[], false, None)
+            .await
+            .expect("seed");
+        assert_eq!(inspector.calls(), 1);
+
+        let cache_file = std::fs::read_dir(&root)
+            .expect("cache dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .expect("cache file");
+        std::fs::write(&cache_file, b"{broken").expect("corrupt");
+
+        let inspector2 = Arc::new(CountingInspector::new(vec![cap_a]));
+        let svc2 = ModInspectService::local(Arc::clone(&inspector2) as Arc<dyn ModInspector>)
+            .with_cache(Arc::new(ModInspectionCache::new(&root)));
+        let audit = svc2
+            .inspect_with_context_in_dir(&dir, &[a], &[], false, None)
+            .await
+            .expect("fallback");
+        assert_eq!(audit.mods.len(), 1);
+        assert_eq!(inspector2.calls(), 1, "损坏缓存应回退全量检查");
     }
 }

@@ -21,7 +21,9 @@ use thiserror::Error;
 /// `modpack` / `resourcepack` / `shader` 四类（`datapack` 与 `plugin` 是同一
 /// 个 mod 项目的额外用途，见 [`ProviderHint`]），因此这里的分类是**面向安装
 /// 落点**的口径，而不是照抄上游字段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 #[non_exhaustive]
 pub enum ContentKind {
     /// 模组（`mods/`）
@@ -365,7 +367,7 @@ pub fn content_homepage(
 /// 与 `port::content::ContentProject` 的分工：那个描述「可检索的项目」，这个
 /// 描述「已落盘的一个文件」。因此 `title` / `slug` / `kind` 都可以缺失——上游
 /// 批量接口不保证返回全部字段，缺失时调用方按「未知」呈现，不得据空值推断结论。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ContentIdentity {
     /// 反查时使用的文件哈希（原样回填，便于调用方按哈希回查结果）
     pub hash: String,
