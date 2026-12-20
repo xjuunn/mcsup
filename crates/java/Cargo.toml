@@ -11,8 +11,8 @@ repository.workspace = true
 name = "java"
 
 [dependencies]
-domain = { package = "mcsup-domain", version = "0.1.0", path = "../domain" }
-port = { package = "mcsup-port", version = "0.1.0", path = "../port" }
+domain = { package = "mcsup-domain", version = "0.1.1", path = "../domain" }
+port = { package = "mcsup-port", version = "0.1.1", path = "../port" }
 tracing.workspace = true
 
 [lints]

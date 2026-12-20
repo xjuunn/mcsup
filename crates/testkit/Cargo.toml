@@ -14,8 +14,8 @@ name = "testkit"
 
 [dependencies]
 async-trait.workspace = true
-domain = { package = "mcsup-domain", version = "0.1.0", path = "../domain" }
-port = { package = "mcsup-port", version = "0.1.0", path = "../port" }
+domain = { package = "mcsup-domain", version = "0.1.1", path = "../domain" }
+port = { package = "mcsup-port", version = "0.1.1", path = "../port" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 url.workspace = true
