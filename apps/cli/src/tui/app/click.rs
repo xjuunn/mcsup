@@ -104,6 +104,14 @@ impl App {
                     }
                 }
             }
+            ClickTarget::ChecklistRow(index) => {
+                if let Some(Modal::Checklist { checklist, .. }) = self.modal.as_mut()
+                    && index < checklist.items.len()
+                {
+                    checklist.selected = index;
+                    checklist.toggle_at(index);
+                }
+            }
             ClickTarget::FormRow(index) => {
                 if let Some(Modal::Form { form, .. }) = self.modal.as_mut() {
                     form.select(index);

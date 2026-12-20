@@ -1035,37 +1035,7 @@ impl App {
                 self.source.mod_fix_apply(&server);
             }
             Pending::ModRemove { server, files } => {
-                let count = files.len();
-                let mut messages = Vec::new();
-                let mut errors = Vec::new();
-                for file in files {
-                    match self.source.mod_remove(&server, &file) {
-                        Ok(message) => messages.push(message),
-                        Err(err) => errors.push(err),
-                    }
-                }
-                if errors.is_empty() {
-                    let message = if count == 1 {
-                        messages.into_iter().next().unwrap_or_default()
-                    } else {
-                        pick(
-                            self.lang,
-                            format!("已移除 {count} 个 Mod"),
-                            format!("removed {count} mod(s)"),
-                        )
-                    };
-                    self.finish_mods(Ok(message));
-                } else {
-                    let mut detail = errors.join("; ");
-                    if !messages.is_empty() {
-                        detail = pick(
-                            self.lang,
-                            format!("{} 个已移除，其余失败：{detail}", messages.len()),
-                            format!("{} removed; failed: {detail}", messages.len()),
-                        );
-                    }
-                    self.finish_mods(Err(detail));
-                }
+                self.remove_mod_files(&server, &files);
             }
             Pending::ModUpdateApply(server) => {
                 self.set_toast(pick(

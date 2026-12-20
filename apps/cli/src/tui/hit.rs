@@ -31,6 +31,8 @@ pub(crate) enum ClickTarget {
     PickerFilter,
     /// 页面顶部过滤输入框（点击聚焦）
     PageFilter,
+    /// 多选确认列表中点击某一行（切换勾选）
+    ChecklistRow(usize),
     /// 备份页切换某份快照的多选状态
     BackupToggle(usize),
     /// Mod 页切换某个内部视图

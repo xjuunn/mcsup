@@ -497,8 +497,6 @@ impl ModInspectService {
         // 只看 id 会把 balm → balm-fabric 这类别名误报成缺失依赖。
         // `context`（已装目录）同样参与闭包：检查待装文件时，它声明的依赖
         // 已经装在 `mods/` 里就不算缺失。
-        let mut present = provided;
-        present.extend(audit.mods.iter().flat_map(|r| r.capability.provided_ids()));
         // 目标加载器：显式指定优先，否则取这批文件共同支持的唯一加载器
         let loader = target
             .and_then(|t| t.loader)
@@ -509,14 +507,8 @@ impl ModInspectService {
         bridged.extend(audit.mods.iter().filter_map(|r| r.capability.bridges_to));
         audit.bridged_loaders.clone_from(&bridged);
         let effective_target = target.map(|t| t.clone().with_bridged_loaders(bridged));
+        apply_dependency_risk(&mut audit.mods, &provided, loader);
         for report in &mut audit.mods {
-            report.missing_deps = report.capability.missing_mandatory_deps(&present, loader);
-            let mut risk = report.capability.risk();
-            if !report.missing_deps.is_empty() {
-                // 缺必需依赖：服务端起不来，与「仅客户端」同等严重
-                risk = risk.max(Risk::Blocking);
-            }
-            report.risk = risk;
             // 匹配判定与风险互不覆盖：一个答「是不是服务端的东西」，
             // 一个答「和这台服务端对不对得上」
             report.fit = effective_target
@@ -670,6 +662,32 @@ impl ModInspectService {
             }
         }
         Ok(())
+    }
+}
+
+/// 用给定的额外已存在 modid（例如已启用目录）重算依赖缺失与风险
+///
+/// 判定收敛在这里：列表 / 启动预检 / 停用视图都用同一份依赖闭包与风险升级
+/// 口径，不在入口各写一份。
+pub(crate) fn apply_dependency_risk(
+    reports: &mut [ModReport],
+    extra_present: &[String],
+    loader: Option<ModLoader>,
+) {
+    let mut present = extra_present.to_vec();
+    present.extend(
+        reports
+            .iter()
+            .flat_map(|report| report.capability.provided_ids()),
+    );
+    for report in reports {
+        report.missing_deps = report.capability.missing_mandatory_deps(&present, loader);
+        let mut risk = report.capability.risk();
+        if !report.missing_deps.is_empty() {
+            // 缺必需依赖：服务端起不来，与「仅客户端」同等严重
+            risk = risk.max(Risk::Blocking);
+        }
+        report.risk = risk;
     }
 }
 
@@ -1461,6 +1479,41 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(inspector.calls(), 1, "启动预检应复用缓存");
+    }
+
+    #[tokio::test]
+    async fn cache_preserves_dependencies_across_instances() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("mods");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let a = dir.join("a.jar");
+        let b = dir.join("b.jar");
+        std::fs::write(&a, b"aaaa").expect("write");
+        std::fs::write(&b, b"bbbb").expect("write");
+        let mut a_cap = cap(&a.to_string_lossy(), "a", SideSupport::Required);
+        a_cap
+            .depends
+            .push(domain::mod_::ModDependency::new("b", "", true));
+        let b_cap = cap(&b.to_string_lossy(), "b", SideSupport::Required);
+        let root = tmp.path().join("cache");
+        let cache = Arc::new(ModInspectionCache::new(&root));
+        let inspector = Arc::new(CountingInspector::new(vec![a_cap, b_cap]));
+        let svc = ModInspectService::local(Arc::clone(&inspector) as Arc<dyn ModInspector>)
+            .with_cache(cache);
+        svc.inspect_with_context_in_dir(&dir, &[a.clone(), b.clone()], &[], false, None)
+            .await
+            .expect("seed");
+        assert_eq!(inspector.calls(), 2);
+
+        let inspector2 = Arc::new(CountingInspector::new(Vec::new()));
+        let svc2 = ModInspectService::local(Arc::clone(&inspector2) as Arc<dyn ModInspector>)
+            .with_cache(Arc::new(ModInspectionCache::new(&root)));
+        let audit = svc2
+            .inspect_with_context_in_dir(&dir, std::slice::from_ref(&a), &[], false, None)
+            .await
+            .expect("cached dependency");
+        assert_eq!(inspector2.calls(), 0);
+        assert_eq!(audit.mods[0].missing_deps, vec!["b".to_owned()]);
     }
 
     #[tokio::test]

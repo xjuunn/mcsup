@@ -178,6 +178,14 @@ pub enum ModError {
         /// 越界的路径
         path: PathBuf,
     },
+    /// 启用时目标位置已有同名文件
+    #[error("{file} already exists in {dir}")]
+    TargetExists {
+        /// 文件名
+        file: String,
+        /// 目标目录
+        dir: PathBuf,
+    },
     /// 更新中途失败：前面的项**已经落盘**，盘上处于「部分更新」状态
     #[error("update of {server} stopped at {failed} after {applied} installed item(s): {source}")]
     UpdateAborted {
@@ -209,7 +217,9 @@ impl ModError {
             Self::Remote { .. } | Self::ClientOnly { .. } | Self::Ambiguous { .. } => {
                 ErrorCategory::Usage
             }
-            Self::Running { .. } | Self::Refused { .. } => ErrorCategory::Conflict,
+            Self::Running { .. } | Self::Refused { .. } | Self::TargetExists { .. } => {
+                ErrorCategory::Conflict
+            }
             Self::UnknownState { .. } | Self::Unreadable { .. } | Self::Escapes { .. } => {
                 ErrorCategory::Backend
             }
@@ -384,6 +394,13 @@ pub struct ModRemoved {
 #[derive(Debug, Clone)]
 pub struct ModDisabled {
     /// 已移进停用目录的条目：原相对路径 → 新相对路径
+    pub moved: Vec<(String, String)>,
+}
+
+/// 一次启用的结果
+#[derive(Debug, Clone)]
+pub struct ModEnabled {
+    /// 已从停用目录移回的条目：原相对路径 → 新相对路径
     pub moved: Vec<(String, String)>,
 }
 
@@ -772,8 +789,18 @@ impl ModService {
                 let disabled_audit = self
                     .inspect(&disabled_dir, &disabled_jars, &[], &server)
                     .await?;
-                disabled = disabled_audit
+                let mut disabled_reports = disabled_audit.mods;
+                let enabled_present: Vec<String> = audit
                     .mods
+                    .iter()
+                    .flat_map(|report| report.capability.provided_ids())
+                    .collect();
+                crate::mod_inspect::apply_dependency_risk(
+                    &mut disabled_reports,
+                    &enabled_present,
+                    disabled_audit.target_loader,
+                );
+                disabled = disabled_reports
                     .iter()
                     .map(|report| {
                         let path = PathBuf::from(&report.capability.path);
@@ -1404,6 +1431,76 @@ impl ModService {
             moved.push((file.clone(), to));
         }
         Ok(ModDisabled { moved })
+    }
+
+    /// 把若干已停用的 mod 文件从 `mods/disabled/` 移回 `mods/`
+    ///
+    /// `files` 可以是停用目录里的文件名，也可以是相对服务端目录的路径。
+    /// 启用前检查目标位置：同名文件已存在时拒绝覆盖，避免用户丢掉正在
+    /// 使用的那一份。与 [`Self::disable`] 一样，部分文件成功后遇到错误会
+    /// 保留已移动的结果（不会回滚成一半旧一半新）。
+    ///
+    /// # Errors
+    ///
+    /// 服务器不存在、位于远端、正在运行、源文件不存在、目标位置已有同名
+    /// 文件或移动失败时返回 [`ModError`]
+    pub fn enable(&self, name: &str, files: &[String]) -> Result<ModEnabled, ModError> {
+        let server = self.local_server(name)?;
+        self.ensure_stopped(&server)?;
+        let disabled_dir = server.dir.join(crate::DISABLED_DIR);
+        let mods_dir = server.dir.join("mods");
+        let mut moved = Vec::new();
+        for file in files {
+            let raw = Path::new(file);
+            let path = if raw.components().count() == 1 {
+                disabled_dir.join(raw)
+            } else {
+                server.dir.join(raw)
+            };
+            let relative = path
+                .strip_prefix(&server.dir)
+                .map_err(|_| ModError::Escapes { path: path.clone() })?;
+            let inside = relative
+                .components()
+                .next()
+                .is_some_and(|first| first.as_os_str() == "mods")
+                && relative
+                    .components()
+                    .take(2)
+                    .any(|part| part.as_os_str() == "disabled");
+            if !inside || relative.components().any(|c| c.as_os_str() == "..") {
+                return Err(ModError::Escapes { path: path.clone() });
+            }
+            if !path.is_file() {
+                return Err(ModError::NotFound {
+                    selector: file.clone(),
+                    dir: disabled_dir.clone(),
+                });
+            }
+            let Some(file_name) = path.file_name() else {
+                return Err(ModError::Escapes { path: path.clone() });
+            };
+            let target = mods_dir.join(file_name);
+            if target.exists() {
+                return Err(ModError::TargetExists {
+                    file: file_name.to_string_lossy().into_owned(),
+                    dir: mods_dir.clone(),
+                });
+            }
+            crate::fs::create_dir_all(&mods_dir).map_err(|err| FsError::io(&mods_dir, err))?;
+            crate::fs::rename(&path, &target).map_err(|err| FsError::io(&path, err))?;
+            let from = relative.to_string_lossy().replace('\\', "/");
+            let to = target
+                .strip_prefix(&server.dir)
+                .map_or_else(
+                    |_| target.display().to_string(),
+                    |rel| rel.display().to_string(),
+                )
+                .replace('\\', "/");
+            info!(server = name, from = %from, to = %to, "mod enabled");
+            moved.push((from, to));
+        }
+        Ok(ModEnabled { moved })
     }
 
     /// 规划一次修复：找出会让服务端起不来的问题并给出处置，**不写盘**

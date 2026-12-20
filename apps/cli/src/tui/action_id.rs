@@ -94,6 +94,10 @@ pub(crate) enum ActionId {
     ServerModAdd,
     /// Mod：停用
     ServerModDisable,
+    /// Mod：启用
+    ServerModEnable,
+    /// Mod：补全缺失依赖
+    ServerModResolveDeps,
     /// Mod：修复
     ServerModFix,
     /// Mod：可更新项
@@ -171,6 +175,8 @@ impl ActionId {
             Self::ServerLink => bi("链接目录", "link directory"),
             Self::ServerModAdd => bi("Mod：添加", "mods: add"),
             Self::ServerModDisable => bi("Mod：停用", "mods: disable"),
+            Self::ServerModEnable => bi("Mod：启用", "mods: enable"),
+            Self::ServerModResolveDeps => bi("Mod：补全依赖", "mods: resolve deps"),
             Self::ServerModFix => bi("Mod：修复", "mods: fix"),
             Self::ServerModOutdated => bi("Mod：可更新", "mods: outdated"),
             Self::ServerModRemove => bi("Mod：移除", "mods: remove"),

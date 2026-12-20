@@ -141,6 +141,18 @@ static MOD_MENU: &[MenuItem] = &[
     ),
     item('f', "修复 Mod", "fix", Action::Run(ActionId::ServerModFix)),
     item(
+        'e',
+        "启用 Mod",
+        "enable mod",
+        Action::Run(ActionId::ServerModEnable),
+    ),
+    item(
+        'p',
+        "补全依赖",
+        "resolve deps",
+        Action::Run(ActionId::ServerModResolveDeps),
+    ),
+    item(
         'd',
         "停用 Mod",
         "disable",

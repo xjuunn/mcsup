@@ -17,7 +17,9 @@ use super::action_id::ActionId;
 use super::data::{DataSource, StartResult};
 use super::edit::LineEdit;
 use super::filter::{Filter, FilterOutcome};
-use super::form::{Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome};
+use super::form::{
+    Checklist, ChecklistOutcome, Confirm, ConfirmOutcome, Form, FormOutcome, Picker, PickerOutcome,
+};
 use super::hit::ClickTarget;
 use super::keys::{self, Action, Chord, Mode, Resolve};
 use super::menu;
@@ -62,6 +64,13 @@ pub(crate) enum Modal {
         dialog: Confirm,
         /// 确认后执行的动作
         pending: Pending,
+    },
+    /// 依赖影响确认列表：列出受影响的 Mod，可多选后确认
+    Checklist {
+        /// 多选确认列表
+        checklist: Checklist,
+        /// 确认后的动作
+        intent: DependencyIntent,
     },
     /// 列表选择（建服选变体 / 版本等）
     Picker {
@@ -216,6 +225,31 @@ pub(crate) struct SuspendedForm {
     pub(crate) form: Form,
     /// 表单用途
     pub(crate) purpose: FormPurpose,
+}
+
+/// 依赖确认后的批量 Mod 动作
+pub(crate) enum DependencyIntent {
+    /// 停用目标 Mod（可附带停用勾选的依赖方）
+    Disable {
+        /// 服务器名
+        server: String,
+        /// 用户原本选中的目标文件
+        targets: Vec<String>,
+    },
+    /// 移除目标 Mod（可附带停用勾选的依赖方）
+    Remove {
+        /// 服务器名
+        server: String,
+        /// 用户原本选中的目标文件
+        targets: Vec<String>,
+    },
+    /// 启用目标 Mod（可附带启用勾选的依赖方）
+    Enable {
+        /// 服务器名
+        server: String,
+        /// 用户原本选中的目标文件
+        targets: Vec<String>,
+    },
 }
 
 /// 确认后要执行的动作（携带确认时已选定的目标）
@@ -880,8 +914,14 @@ impl App {
                         self.disabled_mods.clear();
                         self.uninstalled_mods.clear();
                     }
-                    let files: BTreeSet<&str> =
-                        self.mod_rows.iter().map(|row| row.file.as_str()).collect();
+                    let files: BTreeSet<&str> = if self.mods_view == ModView::Disabled {
+                        self.disabled_mods
+                            .iter()
+                            .map(|row| row.file.as_str())
+                            .collect()
+                    } else {
+                        self.mod_rows.iter().map(|row| row.file.as_str()).collect()
+                    };
                     self.mod_selection
                         .retain(|file| files.contains(file.as_str()));
                     self.rebuild_mod_rows();
@@ -1037,6 +1077,7 @@ impl App {
     }
 
     /// 处理一个归一化按键
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn handle_chord(&mut self, chord: Chord) {
         // 全局：Ctrl+C 永远退出
         if chord.code == KeyCode::Char('c') && chord.mods.contains(KeyModifiers::CONTROL) {
@@ -1092,6 +1133,20 @@ impl App {
                         self.set_toast(pick(self.lang, "已取消", "cancelled"));
                     }
                     ConfirmOutcome::Confirm => self.execute_pending(pending),
+                },
+                Modal::Checklist {
+                    mut checklist,
+                    intent,
+                } => match checklist.handle(chord) {
+                    ChecklistOutcome::None => {
+                        self.modal = Some(Modal::Checklist { checklist, intent });
+                    }
+                    ChecklistOutcome::Cancel => {
+                        self.set_toast(pick(self.lang, "已取消", "cancelled"));
+                    }
+                    ChecklistOutcome::Confirm(selected) => {
+                        self.execute_dependency_intent(intent, selected);
+                    }
                 },
                 Modal::Picker {
                     mut picker,

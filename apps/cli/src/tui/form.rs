@@ -9,6 +9,7 @@
 //! - [`Confirm`]：是 / 否确认，或输入指定文本确认
 
 use crossterm::event::{KeyCode, KeyModifiers};
+use std::collections::BTreeSet;
 
 use super::filter::{Filter, FilterOutcome};
 use super::keys::Chord;
@@ -924,6 +925,143 @@ impl Confirm {
     }
 }
 
+/// 多选确认列表中的一项
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChecklistItem {
+    /// 动作目标 id（通常是文件名）
+    pub(crate) id: String,
+    /// 主标题
+    pub(crate) label: String,
+    /// 次说明（依赖原因 / 摘要）
+    pub(crate) detail: String,
+}
+
+/// 可多选、可滚动的确认列表
+///
+/// 用于「停用/移除/启用某个 Mod 会影响哪些 Mod」这类确认：默认全选，
+/// `j`/`k` 或 `↑`/`↓` 移动，`h`/`l` 取消/勾选当前项，`x`/空格/回车切换，
+/// `a` 全选、`A` 全不选；`y` 确认（只提交勾选项），`n`/`Esc` 取消。
+pub(crate) struct Checklist {
+    /// 标题
+    pub(crate) title: String,
+    /// 说明文字
+    pub(crate) message: String,
+    /// 候选项
+    pub(crate) items: Vec<ChecklistItem>,
+    /// 当前光标所在项
+    pub(crate) selected: usize,
+    /// 已勾选的 id 集合
+    pub(crate) checked: BTreeSet<String>,
+    /// 列表滚动视口
+    pub(crate) scroll: super::widgets::ListScrollState,
+}
+
+/// 多选确认列表的处理结果
+pub(crate) enum ChecklistOutcome {
+    /// 继续等待
+    None,
+    /// 取消
+    Cancel,
+    /// 确认，携带按列表顺序勾选的 id
+    Confirm(Vec<String>),
+}
+
+impl Checklist {
+    /// 新建并默认勾选全部候选项
+    pub(crate) fn new(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        items: Vec<ChecklistItem>,
+    ) -> Self {
+        let checked = items.iter().map(|item| item.id.clone()).collect();
+        Self {
+            title: title.into(),
+            message: message.into(),
+            items,
+            selected: 0,
+            checked,
+            scroll: super::widgets::ListScrollState::new(),
+        }
+    }
+
+    /// 当前勾选数量
+    pub(crate) fn checked_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| self.checked.contains(&item.id))
+            .count()
+    }
+
+    /// 某项是否已勾选
+    pub(crate) fn is_checked(&self, id: &str) -> bool {
+        self.checked.contains(id)
+    }
+
+    /// 按列表顺序返回已勾选的 id
+    pub(crate) fn selected_ids(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .filter(|item| self.checked.contains(&item.id))
+            .map(|item| item.id.clone())
+            .collect()
+    }
+
+    /// 切换指定下标的勾选状态（鼠标点击行使用）
+    pub(crate) fn toggle_at(&mut self, index: usize) {
+        if let Some(item) = self.items.get(index) {
+            let id = item.id.clone();
+            if !self.checked.remove(&id) {
+                self.checked.insert(id);
+            }
+        }
+    }
+
+    /// 处理按键
+    pub(crate) fn handle(&mut self, chord: Chord) -> ChecklistOutcome {
+        let n = self.items.len();
+        match chord.code {
+            KeyCode::Esc | KeyCode::Char('n' | 'N') => return ChecklistOutcome::Cancel,
+            KeyCode::Char('y' | 'Y') => return ChecklistOutcome::Confirm(self.selected_ids()),
+            KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_cursor(1),
+            KeyCode::PageUp => self.move_cursor(-10),
+            KeyCode::PageDown => self.move_cursor(10),
+            KeyCode::Home => self.selected = 0,
+            KeyCode::End => self.selected = n.saturating_sub(1),
+            KeyCode::Char('h') => self.set_current_checked(false),
+            KeyCode::Char('l') => self.set_current_checked(true),
+            KeyCode::Char('x' | ' ') | KeyCode::Enter => self.toggle_at(self.selected),
+            KeyCode::Char('a') => {
+                self.checked = self.items.iter().map(|item| item.id.clone()).collect();
+            }
+            KeyCode::Char('A') => self.checked.clear(),
+            _ => {}
+        }
+        ChecklistOutcome::None
+    }
+
+    fn move_cursor(&mut self, delta: isize) {
+        let n = self.items.len();
+        if n == 0 {
+            return;
+        }
+        self.selected = (self.selected.cast_signed() + delta)
+            .clamp(0, n.cast_signed() - 1)
+            .cast_unsigned();
+    }
+
+    fn set_current_checked(&mut self, checked: bool) {
+        let Some(item) = self.items.get(self.selected) else {
+            return;
+        };
+        if checked {
+            self.checked.insert(item.id.clone());
+        } else {
+            self.checked.remove(&item.id);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1369,6 +1507,59 @@ mod tests {
         assert!(matches!(
             c.handle(chord(KeyCode::Char('n'))),
             ConfirmOutcome::Cancel
+        ));
+    }
+
+    #[test]
+    fn checklist_navigation_toggle_and_confirm() {
+        let mut list = Checklist::new(
+            "t",
+            "m",
+            vec![
+                ChecklistItem {
+                    id: "a".to_owned(),
+                    label: "A".to_owned(),
+                    detail: String::new(),
+                },
+                ChecklistItem {
+                    id: "b".to_owned(),
+                    label: "B".to_owned(),
+                    detail: String::new(),
+                },
+            ],
+        );
+        assert_eq!(list.checked_count(), 2);
+        assert!(matches!(
+            list.handle(chord(KeyCode::Char('h'))),
+            ChecklistOutcome::None
+        ));
+        assert!(!list.is_checked("a"));
+        assert!(matches!(
+            list.handle(chord(KeyCode::Char('j'))),
+            ChecklistOutcome::None
+        ));
+        assert_eq!(list.selected, 1);
+        assert!(matches!(
+            list.handle(chord(KeyCode::Char('h'))),
+            ChecklistOutcome::None
+        ));
+        assert_eq!(list.selected_ids(), Vec::<String>::new());
+        assert!(matches!(
+            list.handle(chord(KeyCode::Char('l'))),
+            ChecklistOutcome::None
+        ));
+        assert_eq!(list.selected_ids(), vec!["b".to_owned()]);
+        match list.handle(chord(KeyCode::Char('y'))) {
+            ChecklistOutcome::Confirm(ids) => assert_eq!(ids, vec!["b".to_owned()]),
+            _ => panic!("expected confirm"),
+        }
+        assert!(matches!(
+            list.handle(chord(KeyCode::Char('n'))),
+            ChecklistOutcome::Cancel
+        ));
+        assert!(matches!(
+            list.handle(chord(KeyCode::Esc)),
+            ChecklistOutcome::Cancel
         ));
     }
 

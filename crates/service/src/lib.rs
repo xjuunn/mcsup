@@ -53,9 +53,9 @@ pub use lifecycle::{
 };
 pub use mod_::{
     ApplyOptions, FixInstall, FixJava, FixRefused, FixRemove, InstallPlan, InstallSpec,
-    ListOptions, ModDisabled, ModEntry, ModError, ModFixApplied, ModFixPlan, ModInstalled, ModList,
-    ModRemoved, ModService, ModUninstalled, STAGING_DIR, TRASH_DIR, UpdateApplied, UpdateChange,
-    UpdateItem, UpdatePlan, server_target,
+    ListOptions, ModDisabled, ModEnabled, ModEntry, ModError, ModFixApplied, ModFixPlan,
+    ModInstalled, ModList, ModRemoved, ModService, ModUninstalled, STAGING_DIR, TRASH_DIR,
+    UpdateApplied, UpdateChange, UpdateItem, UpdatePlan, server_target,
 };
 pub use mod_cache::ModInspectionCache;
 pub use mod_inspect::{

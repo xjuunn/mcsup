@@ -132,6 +132,7 @@ impl LiveSource {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn mod_row_from_entry(entry: ModEntry) -> ModRow {
     let report = &entry.report;
     let capability = &report.capability;
@@ -190,6 +191,18 @@ fn mod_row_from_entry(entry: ModEntry) -> ModRow {
             text
         })
         .collect();
+    let depends = capability
+        .depends
+        .iter()
+        .filter(|dep| {
+            dep.mandatory
+                && dep.side.applies_to_server()
+                && dep.id != "minecraft"
+                && dep.id != "java"
+        })
+        .map(|dep| dep.id.clone())
+        .collect();
+    let provides = capability.provided_ids();
     let project = entry.identity.as_ref().and_then(|identity| {
         identity
             .title
@@ -227,6 +240,8 @@ fn mod_row_from_entry(entry: ModEntry) -> ModRow {
         fit_issues,
         missing_deps: report.missing_deps.clone(),
         dependencies,
+        depends,
+        provides,
         project,
         homepage,
         update,
@@ -691,7 +706,20 @@ impl DataSource for LiveSource {
         let _guard = lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        run_restart(&self.mc, &self.exe, name, self.lang)
+        match run_restart(&self.mc, &self.exe, name, self.lang) {
+            StartResult::Ok(msg) => Ok(msg),
+            StartResult::EulaRequired => {
+                Err(self.pick("未同意 Mojang EULA", "Mojang EULA is not accepted"))
+            }
+            StartResult::ModsBlocked { name, issues } => Err(self.pick(
+                format!("启动中止：{name} 的 Mod 预检未通过：{}", issues.join("；")),
+                format!(
+                    "start blocked: mod pre-check failed for {name}: {}",
+                    issues.join("; ")
+                ),
+            )),
+            StartResult::Err(err) => Err(err),
+        }
     }
 
     fn request_start(&self, name: &str, accept_eula: bool) -> bool {
@@ -742,10 +770,7 @@ impl DataSource for LiveSource {
             let _guard = lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let result = match run_restart(&mc, &exe, &name, lang) {
-                Ok(msg) => StartResult::Ok(msg),
-                Err(err) => StartResult::Err(err),
-            };
+            let result = run_restart(&mc, &exe, &name, lang);
             let _ = tx.send(Msg::StartDone {
                 name,
                 restarting: true,
@@ -1229,6 +1254,19 @@ impl DataSource for LiveSource {
                 mcsup::service::DISABLED_DIR,
                 moved.join(", ")
             ),
+        ))
+    }
+
+    fn mod_enable(&self, server: &str, file: &str) -> Result<String, String> {
+        let done = self
+            .mc
+            .mods
+            .enable(server, &[file.to_owned()])
+            .map_err(|err| err.to_string())?;
+        let moved: Vec<&str> = done.moved.iter().map(|(_, to)| to.as_str()).collect();
+        Ok(self.pick(
+            format!("已启用 {} 个文件：{}", done.moved.len(), moved.join("、")),
+            format!("enabled {} file(s): {}", done.moved.len(), moved.join(", ")),
         ))
     }
 

@@ -22,10 +22,84 @@ fn mod_row(file: &str, name: &str) -> ModRow {
         fit_issues: Vec::new(),
         missing_deps: Vec::new(),
         dependencies: Vec::new(),
+        depends: Vec::new(),
+        provides: Vec::new(),
         project: None,
         homepage: None,
         update: None,
     }
+}
+
+#[derive(Clone, Default)]
+struct ModLog {
+    disabled: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    enabled: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    removed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+struct ModActionSource {
+    log: ModLog,
+    start: Option<StartResult>,
+}
+
+impl ModActionSource {
+    fn new() -> (Self, ModLog) {
+        let log = ModLog::default();
+        (
+            Self {
+                log: log.clone(),
+                start: None,
+            },
+            log,
+        )
+    }
+}
+
+impl DataSource for ModActionSource {
+    fn workspace(&self) -> WorkspaceView {
+        WorkspaceView::sample()
+    }
+    fn console(&self, _server: &str) -> Vec<ConsoleLine> {
+        Vec::new()
+    }
+    fn tab_rows(&self, _tab: Tab, _server: Option<&str>) -> Vec<RowItem> {
+        Vec::new()
+    }
+    fn mod_disable(&self, _server: &str, file: &str) -> Result<String, String> {
+        self.log.disabled.lock().expect("log").push(file.to_owned());
+        Ok(format!("已停用 {file}"))
+    }
+    fn mod_enable(&self, _server: &str, file: &str) -> Result<String, String> {
+        self.log.enabled.lock().expect("log").push(file.to_owned());
+        Ok(format!("已启用 {file}"))
+    }
+    fn mod_remove(&self, _server: &str, file: &str) -> Result<String, String> {
+        self.log.removed.lock().expect("log").push(file.to_owned());
+        Ok(format!("已移除 {file}"))
+    }
+    fn start_server(&self, _name: &str, _accept_eula: bool) -> StartResult {
+        match &self.start {
+            Some(StartResult::ModsBlocked { name, issues }) => StartResult::ModsBlocked {
+                name: name.clone(),
+                issues: issues.clone(),
+            },
+            _ => StartResult::Err("unexpected".to_owned()),
+        }
+    }
+}
+
+fn dep_mod_row(
+    file: &str,
+    name: &str,
+    mod_id: &str,
+    depends: &[&str],
+    provides: &[&str],
+) -> ModRow {
+    let mut row = mod_row(file, name);
+    row.mod_id = Some(mod_id.to_owned());
+    row.depends = depends.iter().map(|id| (*id).to_owned()).collect();
+    row.provides = provides.iter().map(|id| (*id).to_owned()).collect();
+    row
 }
 
 type PropsLog = std::sync::Arc<std::sync::Mutex<Vec<Vec<(String, String)>>>>;
@@ -1201,6 +1275,143 @@ fn mod_disable_and_remove_use_selected_row() {
             .unwrap_or_default()
             .contains("已移除 foo.jar")
     );
+}
+
+#[test]
+fn disable_mod_with_dependents_opens_checklist_and_respects_checked() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    let target = dep_mod_row("target.jar", "Target", "lib", &[], &["lib"]);
+    let dependent = dep_mod_row("dep.jar", "Dependent", "dep", &["lib"], &[]);
+    // 直接构造 App 内状态：模拟列表加载完成
+    a.mod_rows = vec![target, dependent];
+    a.rebuild_mod_rows();
+    a.apply(Action::Run(ActionId::ServerModDisable));
+    match &a.modal {
+        Some(Modal::Checklist { checklist, .. }) => {
+            assert_eq!(checklist.items.len(), 1);
+            assert_eq!(checklist.items[0].id, "dep.jar");
+            assert_eq!(checklist.checked_count(), 1);
+        }
+        _ => panic!("expected dependency checklist"),
+    }
+    // 点击取消当前项后确认：只停用目标 Mod，依赖方保留
+    a.handle_click(ClickTarget::ChecklistRow(0));
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert_eq!(
+        *log.disabled.lock().expect("log"),
+        vec!["target.jar".to_owned()]
+    );
+    assert!(a.modal.is_none());
+}
+
+#[test]
+fn disable_mod_with_dependents_can_cancel_whole_action() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    a.mod_rows = vec![
+        dep_mod_row("target.jar", "Target", "lib", &[], &["lib"]),
+        dep_mod_row("dep.jar", "Dependent", "dep", &["lib"], &[]),
+    ];
+    a.rebuild_mod_rows();
+    a.apply(Action::Run(ActionId::ServerModDisable));
+    assert!(matches!(a.modal, Some(Modal::Checklist { .. })));
+    a.handle_chord(chord(KeyCode::Char('n')));
+    assert!(a.modal.is_none());
+    assert!(log.disabled.lock().expect("log").is_empty());
+}
+
+#[test]
+fn remove_mod_with_dependents_removes_target_and_disables_checked() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    a.mod_rows = vec![
+        dep_mod_row("target.jar", "Target", "lib", &[], &["lib"]),
+        dep_mod_row("dep.jar", "Dependent", "dep", &["lib"], &[]),
+    ];
+    a.rebuild_mod_rows();
+    a.apply(Action::Run(ActionId::ServerModRemove));
+    assert!(matches!(a.modal, Some(Modal::Checklist { .. })));
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert_eq!(
+        *log.removed.lock().expect("log"),
+        vec!["target.jar".to_owned()]
+    );
+    assert_eq!(
+        *log.disabled.lock().expect("log"),
+        vec!["dep.jar".to_owned()]
+    );
+}
+
+#[test]
+fn resolve_deps_enables_disabled_provider() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    let mut row = dep_mod_row("consumer.jar", "Consumer", "consumer", &["lib"], &[]);
+    row.missing_deps = vec!["lib".to_owned()];
+    a.mod_rows = vec![row];
+    a.disabled_mods = vec![dep_mod_row(
+        "provider.jar",
+        "Provider",
+        "lib",
+        &[],
+        &["lib"],
+    )];
+    a.rebuild_mod_rows();
+    a.apply(Action::Run(ActionId::ServerModResolveDeps));
+    assert_eq!(
+        *log.enabled.lock().expect("log"),
+        vec!["provider.jar".to_owned()]
+    );
+    assert!(a.modal.is_none());
+}
+
+#[test]
+fn enable_mod_with_disabled_dependents_opens_checklist() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    a.mod_rows.clear();
+    a.disabled_mods = vec![
+        dep_mod_row("target.jar", "Target", "lib", &[], &["lib"]),
+        dep_mod_row("dep.jar", "Dependent", "dep", &["lib"], &[]),
+    ];
+    a.mods_view = ModView::Disabled;
+    a.rebuild_mod_rows();
+    a.apply(Action::Run(ActionId::ServerModEnable));
+    match &a.modal {
+        Some(Modal::Checklist { checklist, .. }) => {
+            assert_eq!(checklist.items.len(), 1);
+            assert_eq!(checklist.items[0].id, "dep.jar");
+        }
+        _ => panic!("expected enable dependency checklist"),
+    }
+    a.handle_chord(chord(KeyCode::Char('y')));
+    let mut enabled = log.enabled.lock().expect("log").clone();
+    enabled.sort();
+    assert_eq!(enabled, vec!["dep.jar".to_owned(), "target.jar".to_owned()]);
+}
+
+#[test]
+fn start_blocked_opens_scrollable_info_with_issues() {
+    let (mut source, _log) = ModActionSource::new();
+    source.start = Some(StartResult::ModsBlocked {
+        name: "survival".to_owned(),
+        issues: vec!["a.jar: 缺少必需依赖 b".to_owned()],
+    });
+    let mut a = App::new(Box::new(source));
+    a.apply(Action::Run(ActionId::ServerStart));
+    match &a.modal {
+        Some(Modal::Info { title, body, .. }) => {
+            assert!(title.contains("survival"), "{title}");
+            assert!(body.contains("缺少必需依赖 b"), "{body}");
+        }
+        _ => panic!("expected start blocked info modal"),
+    }
 }
 
 #[test]

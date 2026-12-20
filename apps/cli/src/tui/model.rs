@@ -364,6 +364,10 @@ pub(crate) struct ModRow {
     pub(crate) missing_deps: Vec<String>,
     /// 声明的依赖（展示用）
     pub(crate) dependencies: Vec<String>,
+    /// 必需依赖的 modid（服务端生效、排除内置项；用于反向依赖判断）
+    pub(crate) depends: Vec<String>,
+    /// 本 Mod 提供的全部 modid（自身 id + provides 别名）
+    pub(crate) provides: Vec<String>,
     /// 上游项目标识（识别后）
     pub(crate) project: Option<String>,
     /// 上游项目主页（`Modrinth` / `CurseForge`）
@@ -373,6 +377,16 @@ pub(crate) struct ModRow {
 }
 
 impl ModRow {
+    /// 是否依赖给定 id 集合中的任意一个 modid
+    pub(crate) fn depends_on(&self, provided: &[String]) -> bool {
+        mcsup::domain::mod_::depends_on_any(&self.depends, provided)
+    }
+
+    /// 是否提供某个 modid
+    pub(crate) fn provides_id(&self, id: &str) -> bool {
+        mcsup::domain::mod_::id_is_provided(&self.provides, id)
+    }
+
     /// 是否有需要处理的问题
     pub(crate) fn has_issue(&self) -> bool {
         self.risk != ModRisk::Ok

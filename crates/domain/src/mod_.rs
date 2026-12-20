@@ -595,6 +595,18 @@ fn present_has(present: &[String], id: &str) -> bool {
     present.iter().any(|have| have.eq_ignore_ascii_case(id))
 }
 
+/// 判断某个 modid 是否由给定 id 集合提供（大小写不敏感）
+#[must_use]
+pub fn id_is_provided(provided: &[String], id: &str) -> bool {
+    present_has(provided, id)
+}
+
+/// 判断依赖列表是否命中给定提供 id 集合（大小写不敏感）
+#[must_use]
+pub fn depends_on_any(dependencies: &[String], provided: &[String]) -> bool {
+    dependencies.iter().any(|dep| present_has(provided, dep))
+}
+
 /// 风险等级
 ///
 /// 判定规则在本模块（[`Risk::of`]），入口只负责渲染。三档对应三种处置：

@@ -17,6 +17,13 @@ pub(crate) enum StartResult {
     Ok(String),
     /// 需要同意 Mojang EULA 才能启动
     EulaRequired,
+    /// 启动前 Mod 预检拦截（尚未真正启动）
+    ModsBlocked {
+        /// 服务器名
+        name: String,
+        /// 逐条阻断原因
+        issues: Vec<String>,
+    },
     /// 其他失败
     Err(String),
 }
@@ -176,6 +183,14 @@ pub(crate) trait DataSource {
     fn mod_fix_apply(&self, _server: &str) {}
     /// 停用 mod 文件（移入停用目录，可恢复）
     fn mod_disable(&self, _server: &str, _file: &str) -> Result<String, String> {
+        Err(pick(
+            self.lang(),
+            "当前数据源不支持 Mod 操作",
+            "this data source does not support mod operations",
+        ))
+    }
+    /// 启用已停用的 mod 文件（移回 mods/）
+    fn mod_enable(&self, _server: &str, _file: &str) -> Result<String, String> {
         Err(pick(
             self.lang(),
             "当前数据源不支持 Mod 操作",

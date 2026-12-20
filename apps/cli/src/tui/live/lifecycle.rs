@@ -33,6 +33,9 @@ pub(super) fn run_start(
             format!("started {name} (PID {})", out.supervisor_pid),
         )),
         Err(LifecycleError::EulaRequired) => StartResult::EulaRequired,
+        Err(LifecycleError::ModsBlocked { name, issues }) => {
+            StartResult::ModsBlocked { name, issues }
+        }
         Err(err) => StartResult::Err(err.to_string()),
     }
 }
@@ -50,20 +53,9 @@ pub(super) fn run_stop(mc: &Mcsup, name: &str, lang: Lang) -> Result<String, Str
 }
 
 /// 重启：先停再启动
-pub(super) fn run_restart(
-    mc: &Mcsup,
-    exe: &Path,
-    name: &str,
-    lang: Lang,
-) -> Result<String, String> {
-    run_stop(mc, name, lang)?;
-    match run_start(mc, exe, name, false, lang) {
-        StartResult::Ok(msg) => Ok(msg),
-        StartResult::EulaRequired => Err(pick(
-            lang,
-            "未同意 Mojang EULA",
-            "Mojang EULA is not accepted",
-        )),
-        StartResult::Err(err) => Err(err),
+pub(super) fn run_restart(mc: &Mcsup, exe: &Path, name: &str, lang: Lang) -> StartResult {
+    if let Err(err) = run_stop(mc, name, lang) {
+        return StartResult::Err(err);
     }
+    run_start(mc, exe, name, false, lang)
 }

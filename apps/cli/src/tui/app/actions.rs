@@ -1,9 +1,11 @@
 //! 服务动作分派与生命周期操作
 
 use super::{
-    ActionId, App, BackupPane, Confirm, ExternalAction, Form, FormPurpose, Level, Modal, Mode,
-    Notice, Pending, Picker, PickerPurpose, StartResult, Tab, pick,
+    ActionId, App, BackupPane, Confirm, DependencyIntent, ExternalAction, Form, FormPurpose, Level,
+    Modal, Mode, Notice, Pending, Picker, PickerPurpose, StartResult, Tab, pick,
 };
+use crate::tui::form::{Checklist, ChecklistItem};
+use crate::tui::model::{ModRow, ModView};
 
 impl App {
     /// 执行一个服务动作
@@ -85,6 +87,7 @@ impl App {
         match self.source.start_server(&name, accept_eula) {
             StartResult::Ok(_msg) => self.begin_start(&name, false),
             StartResult::EulaRequired => self.prompt_eula(name),
+            StartResult::ModsBlocked { name, issues } => self.show_start_blocked(&name, &issues),
             StartResult::Err(err) => self.set_toast(err),
         }
     }
@@ -109,8 +112,42 @@ impl App {
         match result {
             StartResult::Ok(_msg) => self.begin_start(name, restarting),
             StartResult::EulaRequired => self.prompt_eula(name.to_owned()),
+            StartResult::ModsBlocked { name, issues } => self.show_start_blocked(&name, &issues),
             StartResult::Err(err) => self.set_toast(err),
         }
+    }
+
+    /// 启动前 Mod 预检拦截：用可滚动信息浮层展示逐条原因，避免只闪一下 toast
+    pub(super) fn show_start_blocked(&mut self, name: &str, issues: &[String]) {
+        let title = pick(
+            self.lang,
+            format!("启动中止 · {name}"),
+            format!("Start blocked · {name}"),
+        );
+        let mut body = pick(
+            self.lang,
+            format!(
+                "服务器 {name} 在启动前检查阶段被拦截，尚未真正启动。\n以下 Mod 会让加载器无法解析，请在 Mod 页停用或补全依赖后重试：\n"
+            ),
+            format!(
+                "Server {name} was stopped during the pre-start check and has not actually started.\nThe following mods would make the loader fail; disable them or resolve their dependencies on the Mods page and retry:\n"
+            ),
+        );
+        for issue in issues {
+            body.push_str("\n • ");
+            body.push_str(issue);
+        }
+        body.push_str(&pick(
+            self.lang,
+            format!("\n\n也可执行 `mcsup server mod fix {name}` 自动修复。"),
+            format!("\n\nYou can also run `mcsup server mod fix {name}` to auto-fix."),
+        ));
+        self.set_toast(pick(
+            self.lang,
+            format!("启动中止：{name} 的 Mod 预检未通过"),
+            format!("start blocked: mod pre-check failed for {name}"),
+        ));
+        self.open_info(title, body);
     }
 
     /// 后台停止完成
@@ -448,7 +485,9 @@ impl App {
             ActionId::ServerLink => self.open_server_link(),
             ActionId::ServerProps => self.open_server_props(),
             ActionId::ServerModFix => self.open_mod_fix(),
-            ActionId::ServerModDisable
+            ActionId::ServerModEnable
+            | ActionId::ServerModResolveDeps
+            | ActionId::ServerModDisable
             | ActionId::ServerModRemove
             | ActionId::ServerModUpdate
             | ActionId::ServerModOutdated => self.mod_action(id),
@@ -457,7 +496,7 @@ impl App {
         true
     }
 
-    /// Mod 页动作：停用 / 移除 / 更新 / 过时
+    /// Mod 页动作：启用 / 停用 / 移除 / 补全依赖 / 更新 / 过时
     #[allow(clippy::too_many_lines)]
     pub(super) fn mod_action(&mut self, id: ActionId) {
         let Some(server) = self.action_server_name() else {
@@ -475,37 +514,26 @@ impl App {
                     ));
                     return;
                 }
-                let count = files.len();
-                let mut messages = Vec::new();
-                let mut errors = Vec::new();
-                for file in files {
-                    match self.source.mod_disable(&server, &file) {
-                        Ok(message) => messages.push(message),
-                        Err(err) => errors.push(err),
-                    }
+                let dependents = self.dependents_to_disable(&files);
+                if !dependents.is_empty() {
+                    let title = self.mod_target_title(&files, "停用 Mod", "Disable mods");
+                    let message = pick(
+                        self.lang,
+                        "停用所选 Mod 会导致以下已启用 Mod 缺少依赖。\n勾选并确认将同时停用它们；未勾选的 Mod 会保留，并在列表中标记「缺依赖」。",
+                        "Disabling the selected mod(s) will leave these enabled mods with missing dependencies.\nChecked mods will be disabled too; unchecked mods stay enabled and will be marked as missing dependencies.",
+                    );
+                    self.open_dependency_checklist(
+                        title,
+                        message,
+                        &dependents,
+                        DependencyIntent::Disable {
+                            server,
+                            targets: files,
+                        },
+                    );
+                    return;
                 }
-                if errors.is_empty() {
-                    let message = if count == 1 {
-                        messages.into_iter().next().unwrap_or_default()
-                    } else {
-                        pick(
-                            self.lang,
-                            format!("已停用 {count} 个 Mod"),
-                            format!("disabled {count} mod(s)"),
-                        )
-                    };
-                    self.finish_mods(Ok(message));
-                } else {
-                    let mut detail = errors.join("; ");
-                    if !messages.is_empty() {
-                        detail = pick(
-                            self.lang,
-                            format!("{} 个已停用，其余失败：{detail}", messages.len()),
-                            format!("{} disabled; failed: {detail}", messages.len()),
-                        );
-                    }
-                    self.finish_mods(Err(detail));
-                }
+                self.disable_mod_files(&server, &files);
             }
             ActionId::ServerModRemove => {
                 let files = self.selected_mod_files();
@@ -515,6 +543,25 @@ impl App {
                         "请先在「Mod」页选择文件",
                         "select a file on the Mods tab first",
                     ));
+                    return;
+                }
+                let dependents = self.dependents_to_disable(&files);
+                if !dependents.is_empty() {
+                    let title = self.mod_target_title(&files, "移除 Mod", "Remove mods");
+                    let message = pick(
+                        self.lang,
+                        "移除所选 Mod 会导致以下已启用 Mod 缺少依赖。\n确认将移除目标 Mod，并停用勾选的依赖 Mod；未勾选的 Mod 会保留，并在列表中标记「缺依赖」。",
+                        "Removing the selected mod(s) will leave these enabled mods with missing dependencies.\nConfirming removes the target mod(s) and disables the checked dependents; unchecked mods stay enabled and will be marked as missing dependencies.",
+                    );
+                    self.open_dependency_checklist(
+                        title,
+                        message,
+                        &dependents,
+                        DependencyIntent::Remove {
+                            server,
+                            targets: files,
+                        },
+                    );
                     return;
                 }
                 let (title, body) = if files.len() == 1 {
@@ -551,6 +598,46 @@ impl App {
                     Pending::ModRemove { server, files },
                 );
             }
+            ActionId::ServerModEnable => {
+                if self.mods_view != ModView::Disabled {
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「已停用」视图选择要启用的 Mod",
+                        "select mods in the Disabled view to enable",
+                    ));
+                    return;
+                }
+                let files = self.selected_mod_files();
+                if files.is_empty() {
+                    self.set_toast(pick(
+                        self.lang,
+                        "请先在「Mod」页选择文件",
+                        "select a file on the Mods tab first",
+                    ));
+                    return;
+                }
+                let dependents = self.dependents_to_enable(&files);
+                if !dependents.is_empty() {
+                    let title = self.mod_target_title(&files, "启用 Mod", "Enable mods");
+                    let message = pick(
+                        self.lang,
+                        "启用所选 Mod 时，以下已停用 Mod 也依赖它。\n勾选并确认将同时启用它们；未勾选的 Mod 保持停用。",
+                        "The following disabled mods also depend on the selected mod(s).\nChecked mods will be enabled together; unchecked mods stay disabled.",
+                    );
+                    self.open_dependency_checklist(
+                        title,
+                        message,
+                        &dependents,
+                        DependencyIntent::Enable {
+                            server,
+                            targets: files,
+                        },
+                    );
+                    return;
+                }
+                self.enable_mod_files(&server, &files);
+            }
+            ActionId::ServerModResolveDeps => self.resolve_selected_mod_deps(&server),
             ActionId::ServerModUpdate => {
                 self.set_toast(pick(
                     self.lang,
@@ -569,6 +656,325 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// 生成带目标数量的弹窗标题
+    fn mod_target_title(&self, files: &[String], zh: &str, en: &str) -> String {
+        if files.len() == 1 {
+            pick(
+                self.lang,
+                format!("{zh} · {}", files[0]),
+                format!("{en} · {}", files[0]),
+            )
+        } else {
+            pick(
+                self.lang,
+                format!("{zh} · {} 项", files.len()),
+                format!("{en} · {} items", files.len()),
+            )
+        }
+    }
+
+    /// 打开依赖影响确认列表
+    fn open_dependency_checklist(
+        &mut self,
+        title: String,
+        message: String,
+        rows: &[ModRow],
+        intent: DependencyIntent,
+    ) {
+        let items = rows
+            .iter()
+            .map(|row| ChecklistItem {
+                id: row.file.clone(),
+                label: row.name.clone(),
+                detail: format!("{} · {}", row.file, row.summary(self.lang)),
+            })
+            .collect();
+        self.modal = Some(Modal::Checklist {
+            checklist: Checklist::new(title, message, items),
+            intent,
+        });
+    }
+
+    /// 找出停用/移除目标后会被影响的已启用 Mod
+    fn dependents_to_disable(&self, targets: &[String]) -> Vec<ModRow> {
+        let provided: Vec<String> = self
+            .mod_rows
+            .iter()
+            .filter(|row| targets.contains(&row.file))
+            .flat_map(|row| row.provides.iter().cloned())
+            .collect();
+        if provided.is_empty() {
+            return Vec::new();
+        }
+        self.mod_rows
+            .iter()
+            .filter(|row| !targets.contains(&row.file) && row.depends_on(&provided))
+            .cloned()
+            .collect()
+    }
+
+    /// 找出启用目标时可以一并启用的已停用依赖方
+    fn dependents_to_enable(&self, targets: &[String]) -> Vec<ModRow> {
+        let provided: Vec<String> = self
+            .disabled_mods
+            .iter()
+            .filter(|row| targets.contains(&row.file))
+            .flat_map(|row| row.provides.iter().cloned())
+            .collect();
+        if provided.is_empty() {
+            return Vec::new();
+        }
+        self.disabled_mods
+            .iter()
+            .filter(|row| !targets.contains(&row.file) && row.depends_on(&provided))
+            .cloned()
+            .collect()
+    }
+
+    /// 执行依赖确认列表的选择结果
+    pub(super) fn execute_dependency_intent(
+        &mut self,
+        intent: DependencyIntent,
+        selected: Vec<String>,
+    ) {
+        match intent {
+            DependencyIntent::Disable {
+                server,
+                mut targets,
+            } => {
+                for file in selected {
+                    if !targets.contains(&file) {
+                        targets.push(file);
+                    }
+                }
+                self.disable_mod_files(&server, &targets);
+            }
+            DependencyIntent::Enable {
+                server,
+                mut targets,
+            } => {
+                for file in selected {
+                    if !targets.contains(&file) {
+                        targets.push(file);
+                    }
+                }
+                self.enable_mod_files(&server, &targets);
+            }
+            DependencyIntent::Remove { server, targets } => {
+                self.remove_mod_files_with_dependents(&server, &targets, &selected);
+            }
+        }
+    }
+
+    /// 执行一批 Mod 停用并刷新
+    fn disable_mod_files(&mut self, server: &str, files: &[String]) {
+        let result = self.apply_mod_disable(server, files);
+        self.finish_mods(result);
+    }
+
+    /// 执行一批 Mod 启用并刷新
+    fn enable_mod_files(&mut self, server: &str, files: &[String]) {
+        let result = self.apply_mod_enable(server, files);
+        self.finish_mods(result);
+    }
+
+    /// 执行一批 Mod 移除并刷新（无依赖方时使用）
+    pub(super) fn remove_mod_files(&mut self, server: &str, files: &[String]) {
+        self.remove_mod_files_with_dependents(server, files, &[]);
+    }
+
+    fn remove_mod_files_with_dependents(
+        &mut self,
+        server: &str,
+        targets: &[String],
+        disable: &[String],
+    ) {
+        let mut messages = Vec::new();
+        let mut errors = Vec::new();
+        for file in targets {
+            match self.source.mod_remove(server, file) {
+                Ok(message) => messages.push(message),
+                Err(err) => errors.push(err),
+            }
+        }
+        for file in disable {
+            match self.source.mod_disable(server, file) {
+                Ok(message) => messages.push(message),
+                Err(err) => errors.push(err),
+            }
+        }
+        let result = if errors.is_empty() {
+            if targets.len() == 1 && disable.is_empty() {
+                Ok(messages.into_iter().next().unwrap_or_default())
+            } else if disable.is_empty() {
+                Ok(pick(
+                    self.lang,
+                    format!("已移除 {} 个 Mod", targets.len()),
+                    format!("removed {} mod(s)", targets.len()),
+                ))
+            } else {
+                Ok(pick(
+                    self.lang,
+                    format!(
+                        "已移除 {} 个 Mod，并停用 {} 个依赖 Mod",
+                        targets.len(),
+                        disable.len()
+                    ),
+                    format!(
+                        "removed {} mod(s) and disabled {} dependent mod(s)",
+                        targets.len(),
+                        disable.len()
+                    ),
+                ))
+            }
+        } else {
+            let mut detail = errors.join("; ");
+            if !messages.is_empty() {
+                detail = pick(
+                    self.lang,
+                    format!("{} 项已完成，其余失败：{detail}", messages.len()),
+                    format!("{} applied; failed: {detail}", messages.len()),
+                );
+            }
+            Err(detail)
+        };
+        self.finish_mods(result);
+    }
+
+    fn apply_mod_disable(&self, server: &str, files: &[String]) -> Result<String, String> {
+        let count = files.len();
+        let mut messages = Vec::new();
+        let mut errors = Vec::new();
+        for file in files {
+            match self.source.mod_disable(server, file) {
+                Ok(message) => messages.push(message),
+                Err(err) => errors.push(err),
+            }
+        }
+        if errors.is_empty() {
+            Ok(if count == 1 {
+                messages.into_iter().next().unwrap_or_default()
+            } else {
+                pick(
+                    self.lang,
+                    format!("已停用 {count} 个 Mod"),
+                    format!("disabled {count} mod(s)"),
+                )
+            })
+        } else {
+            let mut detail = errors.join("; ");
+            if !messages.is_empty() {
+                detail = pick(
+                    self.lang,
+                    format!("{} 个已停用，其余失败：{detail}", messages.len()),
+                    format!("{} disabled; failed: {detail}", messages.len()),
+                );
+            }
+            Err(detail)
+        }
+    }
+
+    fn apply_mod_enable(&self, server: &str, files: &[String]) -> Result<String, String> {
+        let count = files.len();
+        let mut messages = Vec::new();
+        let mut errors = Vec::new();
+        for file in files {
+            match self.source.mod_enable(server, file) {
+                Ok(message) => messages.push(message),
+                Err(err) => errors.push(err),
+            }
+        }
+        if errors.is_empty() {
+            Ok(if count == 1 {
+                messages.into_iter().next().unwrap_or_default()
+            } else {
+                pick(
+                    self.lang,
+                    format!("已启用 {count} 个 Mod"),
+                    format!("enabled {count} mod(s)"),
+                )
+            })
+        } else {
+            let mut detail = errors.join("; ");
+            if !messages.is_empty() {
+                detail = pick(
+                    self.lang,
+                    format!("{} 个已启用，其余失败：{detail}", messages.len()),
+                    format!("{} enabled; failed: {detail}", messages.len()),
+                );
+            }
+            Err(detail)
+        }
+    }
+
+    /// 一键补全当前 Mod 的缺失依赖：优先启用已停用的提供方，其余交给修复流程下载
+    fn resolve_selected_mod_deps(&mut self, server: &str) {
+        if matches!(self.mods_view, ModView::Disabled | ModView::Uninstalled) {
+            self.set_toast(pick(
+                self.lang,
+                "请在已启用 / 问题 / 可更新视图选择 Mod",
+                "select a mod in the Enabled / Issues / Updates view",
+            ));
+            return;
+        }
+        let Some(file) = self
+            .tab_rows
+            .get(self.row_selected)
+            .and_then(|row| row.id.clone())
+        else {
+            self.set_toast(pick(self.lang, "请先选择 Mod", "select a mod first"));
+            return;
+        };
+        let Some(row) = self.mod_rows.iter().find(|row| row.file == file).cloned() else {
+            self.set_toast(pick(self.lang, "请先选择 Mod", "select a mod first"));
+            return;
+        };
+        if row.missing_deps.is_empty() {
+            self.set_toast(pick(
+                self.lang,
+                "当前 Mod 没有缺失依赖",
+                "this mod has no missing dependencies",
+            ));
+            return;
+        }
+        let mut providers: Vec<String> = Vec::new();
+        let mut remaining = Vec::new();
+        for dep in &row.missing_deps {
+            if let Some(provider) = self
+                .disabled_mods
+                .iter()
+                .find(|entry| entry.provides_id(dep))
+            {
+                if !providers.contains(&provider.file) {
+                    providers.push(provider.file.clone());
+                }
+            } else {
+                remaining.push(dep.clone());
+            }
+        }
+        if !providers.is_empty() {
+            let result = self.apply_mod_enable(server, &providers);
+            if remaining.is_empty() {
+                self.finish_mods(result);
+                return;
+            }
+            if let Err(err) = result {
+                self.set_toast(err);
+            }
+            self.refresh_tab();
+            self.request_mods();
+        }
+        self.set_toast(pick(
+            self.lang,
+            format!("正在分析剩余缺失依赖：{}…", remaining.join(", ")),
+            format!(
+                "analyzing remaining missing dependencies: {}…",
+                remaining.join(", ")
+            ),
+        ));
+        self.source.mod_fix_plan(server, false);
     }
 
     /// 插件管理动作：卸载 / 授予能力 / 撤销能力

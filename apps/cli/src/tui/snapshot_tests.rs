@@ -812,6 +812,8 @@ fn mod_page_top_filter_focuses_with_slash_and_filters_rows() {
             fit_issues: Vec::new(),
             missing_deps: Vec::new(),
             dependencies: Vec::new(),
+            depends: Vec::new(),
+            provides: Vec::new(),
             project: Some("mod/foo".to_owned()),
             homepage: None,
             update: None,
@@ -829,6 +831,8 @@ fn mod_page_top_filter_focuses_with_slash_and_filters_rows() {
             fit_issues: Vec::new(),
             missing_deps: Vec::new(),
             dependencies: Vec::new(),
+            depends: Vec::new(),
+            provides: Vec::new(),
             project: None,
             homepage: None,
             update: None,
@@ -895,6 +899,51 @@ fn mod_page_uninstalled_view_shows_file_and_reason() {
 }
 
 #[test]
+fn checklist_modal_renders_scrolls_and_clicks() {
+    use crate::tui::app::{DependencyIntent, Modal};
+    use crate::tui::form::{Checklist, ChecklistItem};
+    use crate::tui::hit::{ClickTarget, HitMap};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    let items = (0..20)
+        .map(|i| ChecklistItem {
+            id: format!("mod-{i:02}.jar"),
+            label: format!("Mod {i:02}"),
+            detail: "依赖 target.jar".to_owned(),
+        })
+        .collect();
+    let mut checklist = Checklist::new("停用 Mod · target.jar", "以下 Mod 依赖它", items);
+    checklist.selected = 19;
+    app.modal = Some(Modal::Checklist {
+        checklist,
+        intent: DependencyIntent::Disable {
+            server: "survival".to_owned(),
+            targets: vec!["target.jar".to_owned()],
+        },
+    });
+    let lines = render_app(100, 24, &app);
+    let text = lines.join("\n");
+    assert!(text.contains("Mod 19"), "末尾项应滚动可见:\n{text}");
+    assert!(text.contains("20/20"), "标题应显示已选数量:\n{text}");
+    assert!(!text.contains("Mod 00"), "视口应随光标滚动:\n{text}");
+
+    let backend = TestBackend::new(100, 24);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    let mut hits = HitMap::new();
+    terminal
+        .draw(|frame| ui::draw(frame, &app, &mut hits))
+        .expect("draw");
+    let (x, y) = hits
+        .first_hit_matching(|target| matches!(target, ClickTarget::ChecklistRow(_)))
+        .expect("checklist row should be clickable");
+    app.handle_click(hits.hit(x, y).expect("hit checklist row"));
+    match &app.modal {
+        Some(Modal::Checklist { checklist, .. }) => assert_eq!(checklist.checked_count(), 19),
+        _ => panic!("expected checklist modal"),
+    }
+}
+
+#[test]
 fn long_mod_list_keeps_viewport_when_moving_up_inside_visible_rows() {
     use crate::tui::keys::Chord;
     use crate::tui::model::{ModFit, ModRisk, ModRow};
@@ -916,6 +965,8 @@ fn long_mod_list_keeps_viewport_when_moving_up_inside_visible_rows() {
             fit_issues: Vec::new(),
             missing_deps: Vec::new(),
             dependencies: Vec::new(),
+            depends: Vec::new(),
+            provides: Vec::new(),
             project: None,
             homepage: None,
             update: None,
@@ -978,6 +1029,8 @@ fn mod_page_renders_views_rows_detail_and_click_targets() {
             fit_issues: Vec::new(),
             missing_deps: Vec::new(),
             dependencies: vec!["bar".to_owned()],
+            depends: vec!["bar".to_owned()],
+            provides: Vec::new(),
             project: Some("mod/foo".to_owned()),
             homepage: None,
             update: Some("2.0".to_owned()),
@@ -995,6 +1048,8 @@ fn mod_page_renders_views_rows_detail_and_click_targets() {
             fit_issues: vec!["mc mismatch".to_owned()],
             missing_deps: vec!["dep".to_owned()],
             dependencies: Vec::new(),
+            depends: Vec::new(),
+            provides: Vec::new(),
             project: None,
             homepage: None,
             update: None,

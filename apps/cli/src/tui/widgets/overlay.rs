@@ -7,7 +7,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 
-use super::super::hit::{ClickTarget, span_rect};
+use super::super::hit::{ClickTarget, row_rect, span_rect};
 use super::super::keys::{self, Binding, Chord, Mode};
 use super::super::menu::{PanelAction, PanelItem};
 use super::super::render::RenderCtx;
@@ -318,6 +318,182 @@ pub(crate) fn keymap_overlay(
     );
     let block = panel(theme, &title, true);
     frame.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// 多选确认列表浮层：说明 + 可滚动勾选列表 + y 确认 / n 取消
+#[allow(clippy::too_many_lines)] // 列表、滚动、点击区与底部按钮布局集中展示更直观
+pub(crate) fn checklist_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &mut RenderCtx<'_>,
+    checklist: &crate::tui::form::Checklist,
+) {
+    let theme = ctx.theme;
+    let lang = ctx.lang;
+    let width = area.width.min(78);
+    let content_w = usize::from(width.saturating_sub(4)).max(1);
+    let message_rows = wrapped_rows(&checklist.message, content_w);
+    let max_list = usize::from(
+        area.height
+            .saturating_sub(message_rows.saturating_add(6))
+            .max(3),
+    )
+    .min(14);
+    let visible_rows = checklist.items.len().clamp(1, max_list);
+    let height = message_rows
+        .saturating_add(1)
+        .saturating_add(u16::try_from(visible_rows).unwrap_or(u16::MAX))
+        .saturating_add(1)
+        .saturating_add(2)
+        .min(area.height);
+    let vertical = Layout::vertical([Constraint::Length(height)]).flex(Flex::Center);
+    let horizontal = Layout::horizontal([Constraint::Length(width)]).flex(Flex::Center);
+    let popup = vertical.split(area)[0];
+    let popup = horizontal.split(popup)[0];
+    frame.render_widget(Clear, popup);
+
+    let title = format!(
+        "{} · {}/{}",
+        checklist.title,
+        checklist.checked_count(),
+        checklist.items.len()
+    );
+    let block = panel(theme, &title, true);
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+    if inner.height == 0 {
+        return;
+    }
+    let message_h = message_rows.min(inner.height.saturating_sub(2));
+    let rows = Layout::vertical([
+        Constraint::Length(message_h),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(inner);
+    frame.render_widget(
+        Paragraph::new(checklist.message.clone())
+            .style(Style::default().fg(theme.fg))
+            .wrap(Wrap { trim: false }),
+        rows[0],
+    );
+
+    let list_area = rows[1];
+    let total = checklist.items.len();
+    let (offset, end) =
+        checklist
+            .scroll
+            .window(total, checklist.selected, usize::from(list_area.height));
+    let label_w = max_width(checklist.items.iter().map(|item| item.label.as_str()))
+        .clamp(8, 28)
+        .min((list_area.width as usize).saturating_sub(10).max(8));
+    let mut lines: Vec<Line<'_>> = Vec::with_capacity(end.saturating_sub(offset));
+    for (row, (index, item)) in checklist
+        .items
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(end.saturating_sub(offset))
+        .enumerate()
+    {
+        let selected = index == checklist.selected;
+        let checked = checklist.is_checked(&item.id);
+        let row_style = if selected {
+            Style::default()
+                .fg(theme.bg)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.fg)
+        };
+        let check_style = if selected {
+            row_style
+        } else if checked {
+            Style::default()
+                .fg(theme.accent_alt)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme.dim)
+        };
+        let detail_style = if selected {
+            row_style
+        } else {
+            Style::default().fg(theme.dim)
+        };
+        let marker = if selected { "▸" } else { " " };
+        let check = if checked { "[✓]" } else { "[ ]" };
+        let label = pad(&truncate(&item.label, label_w), label_w);
+        let used = 2 + 1 + 3 + 1 + label_w + 2;
+        let detail_w = (list_area.width as usize).saturating_sub(used);
+        let detail = truncate(&item.detail, detail_w);
+        lines.push(Line::from(vec![
+            Span::styled(format!(" {marker} "), row_style),
+            Span::styled(format!("{check} "), check_style),
+            Span::styled(label, row_style),
+            Span::styled(format!("  {detail}"), detail_style),
+        ]));
+        if let Some(rect) = row_rect(list_area, row, 0) {
+            ctx.hits.add(rect, ClickTarget::ChecklistRow(index));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), list_area);
+
+    let footer = rows[2];
+    let confirm_label = pick(lang, "确认", "confirm");
+    let cancel_label = pick(lang, "取消", "cancel");
+    let confirm_chip = " y ";
+    let cancel_chip = " n ";
+    let confirm_w = dw(confirm_chip) + 1 + dw(&confirm_label);
+    let cancel_w = dw(cancel_chip) + 1 + dw(&cancel_label);
+    let confirm_rect = Rect::new(
+        footer.x,
+        footer.y,
+        u16::try_from(confirm_w)
+            .unwrap_or(u16::MAX)
+            .min(footer.width),
+        1,
+    );
+    let cancel_x = footer
+        .x
+        .saturating_add(u16::try_from(confirm_w + 3).unwrap_or(u16::MAX));
+    let cancel_rect = Rect::new(
+        cancel_x,
+        footer.y,
+        u16::try_from(cancel_w)
+            .unwrap_or(u16::MAX)
+            .min(footer.right().saturating_sub(cancel_x)),
+        1,
+    );
+    ctx.hits.add(confirm_rect, ClickTarget::Key(keys::k('y')));
+    ctx.hits.add(cancel_rect, ClickTarget::Key(keys::k('n')));
+    let hint = pick(
+        lang,
+        " j/k 移动 · h/l 取消/选中 · x 切换 · a 全选 ",
+        " j/k move · h/l uncheck/check · x toggle · a all ",
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                confirm_chip,
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" {confirm_label}"), Style::default().fg(theme.dim)),
+            Span::raw("   "),
+            Span::styled(
+                cancel_chip,
+                Style::default()
+                    .fg(theme.bg)
+                    .bg(theme.crashed)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(format!(" {cancel_label}"), Style::default().fg(theme.dim)),
+            Span::styled(hint, Style::default().fg(theme.dim)),
+        ])),
+        footer,
+    );
 }
 
 /// 危险操作确认浮层：标题 + 说明 +（可选）输入确认文本 + 可点击按钮

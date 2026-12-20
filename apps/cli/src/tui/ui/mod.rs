@@ -157,6 +157,9 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &App, hits: &mut HitMap) {
         Some(crate::tui::app::Modal::Confirm { dialog, .. }) => {
             widgets::confirm_modal(frame, area, &mut ctx, dialog);
         }
+        Some(crate::tui::app::Modal::Checklist { checklist, .. }) => {
+            widgets::checklist_modal(frame, area, &mut ctx, checklist);
+        }
         Some(crate::tui::app::Modal::Picker { picker, .. }) => {
             widgets::picker_modal(frame, area, &mut ctx, picker);
         }

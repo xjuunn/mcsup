@@ -422,12 +422,20 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
         if let Some(width) = cols.loaders {
             push_col(&mut spans, &mod_row.loaders, width, base);
         }
-        push_col(
-            &mut spans,
-            mod_row.risk.label(lang),
-            cols.risk,
-            risk_style(mod_row.risk, theme),
-        );
+        let missing = !mod_row.missing_deps.is_empty();
+        let risk_text = if missing {
+            pick(lang, "缺依赖", "missing")
+        } else {
+            mod_row.risk.label(lang).to_owned()
+        };
+        let risk = if missing {
+            Style::default()
+                .fg(theme.crashed)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            risk_style(mod_row.risk, theme)
+        };
+        push_col(&mut spans, &risk_text, cols.risk, risk);
         if let Some(width) = cols.fit {
             let text = mod_row.fit.map_or("—", |fit| fit.label(lang));
             let fit_style = match mod_row.fit {
@@ -642,6 +650,13 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderC
         format!("{risk} · {fit} · {}", issues.join(" · "))
     };
     let mut parts = Vec::new();
+    if !entry.missing_deps.is_empty() {
+        if app.mods_view == ModView::Disabled {
+            parts.push(pick(lang, "Space e 启用", "Space e enable"));
+        } else {
+            parts.push(pick(lang, "Space p 补全依赖", "Space p resolve deps"));
+        }
+    }
     if !entry.dependencies.is_empty() {
         parts.push(pick(
             lang,

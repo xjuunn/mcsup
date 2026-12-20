@@ -2681,6 +2681,93 @@ async fn list_reports_local_verdicts_without_upstream() {
     assert!(client.update.is_none());
 }
 
+/// 删除依赖后列表必须重新计算依赖闭包并标出缺失，即使缓存存在
+#[tokio::test]
+async fn list_after_remove_rechecks_dependencies_with_cache() {
+    let harness = Harness::new(
+        CommandLog::stopped(),
+        &[
+            ("a.jar", SideSupport::Required),
+            ("b.jar", SideSupport::Required),
+        ],
+        b"x",
+    )
+    .with_cache();
+    harness.inspector.declare_dep("a.jar", "b");
+    harness.write("mods/a.jar", b"aaaa");
+    harness.write("mods/b.jar", b"bbbb");
+
+    let first = harness
+        .mods
+        .list("alpha", ListOptions::default())
+        .await
+        .expect("first");
+    let a = first
+        .mods
+        .iter()
+        .find(|entry| entry.file == "a.jar")
+        .expect("a");
+    assert!(a.report.missing_deps.is_empty(), "{:?}", a.report);
+
+    harness
+        .mods
+        .remove("alpha", "b.jar", ContentKind::Mod, false)
+        .expect("remove b");
+    let second = harness
+        .mods
+        .list("alpha", ListOptions::default())
+        .await
+        .expect("second");
+    let a = second
+        .mods
+        .iter()
+        .find(|entry| entry.file == "a.jar")
+        .expect("a");
+    assert_eq!(a.report.missing_deps, vec!["b".to_owned()]);
+    assert_eq!(a.report.risk, domain::mod_::Risk::Blocking);
+}
+
+/// 停用后可以启用：文件从 `mods/disabled/` 移回 `mods/`，目标同名冲突时拒绝覆盖
+#[tokio::test]
+async fn disable_then_enable_moves_mod_back_without_overwrite() {
+    let harness = Harness::new(
+        CommandLog::stopped(),
+        &[("a.jar", SideSupport::Required)],
+        b"x",
+    );
+    harness.write("mods/a.jar", b"aaaa");
+    harness
+        .mods
+        .disable("alpha", &["mods/a.jar".to_owned()])
+        .expect("disable");
+    assert!(!harness.mods_dir().join("a.jar").exists());
+    assert!(harness.mods_dir().join("disabled/a.jar").is_file());
+
+    let enabled = harness
+        .mods
+        .enable("alpha", &["a.jar".to_owned()])
+        .expect("enable");
+    assert_eq!(enabled.moved.len(), 1);
+    assert!(harness.mods_dir().join("a.jar").is_file());
+    assert!(!harness.mods_dir().join("disabled/a.jar").exists());
+
+    // 目标已有同名文件时不能覆盖
+    harness
+        .mods
+        .disable("alpha", &["mods/a.jar".to_owned()])
+        .expect("disable again");
+    harness.write("mods/a.jar", b"new");
+    let err = harness
+        .mods
+        .enable("alpha", &["a.jar".to_owned()])
+        .expect_err("must not overwrite");
+    assert!(matches!(err, ModError::TargetExists { .. }), "{err:?}");
+    assert_eq!(
+        std::fs::read(harness.mods_dir().join("a.jar")).expect("read"),
+        b"new"
+    );
+}
+
 /// 列表缓存：未变化文件复用本地结论与上游身份，只有变化文件重新哈希
 #[tokio::test]
 async fn list_cache_reuses_identity_and_hashes_only_changed_file() {
