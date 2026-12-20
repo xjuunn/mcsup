@@ -35,7 +35,9 @@ pub mod fixture;
 pub mod http;
 
 pub use assert::{Failure, assert_invariant, list_tree};
-pub use fault::builders::*;
+pub use fault::builders::{
+    running_supervisor, stopped_supervisor, supervisor_failing_send, supervisor_failing_status,
+};
 pub use fault::cas_contract::{self, InMemoryCas};
 pub use fault::download::{DownloadCall, FailingDownloader, InjectFailure};
 pub use fault::store::{CasOp, FailingContentStore};

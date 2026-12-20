@@ -358,13 +358,18 @@ Backend 只回答「在哪里执行」，不回答「能不能执行」——后
 
 - 公共 API 与 feature 变更遵守 `docs/embedding.md` 的「API 兼容与版本策略」。
 - 优先只增不改：需要扩展的函数用选项结构体 + `#[non_exhaustive]`；
-  需要宿主实现的 trait 新增方法给默认实现；不暴露第三方类型。
+  需要宿主实现的 trait 新增方法给默认实现；新 API 不暴露第三方类型。
+- 存量公开类型（已发布、未标 `#[non_exhaustive]` 或带公共字段 / 第三方类型）
+  按「存量类型的兼容冻结」处理：不改字段、不补属性、不删变体；需要调整只
+  发生在升 minor / major 的破坏窗口。
 - 破坏性变更先加 `#[deprecated]` 薄包装，至少跨一个 minor 周期；删除只能在
   major（0.x 时 minor），并写 CHANGELOG 迁移说明。
 - 同一 major（0.x 同一 minor）内：封闭处置型枚举不加变体、MSRV 不抬高、
-  feature 只增不删（旧名留别名）、`default` 保持为空。
-- 版本经 `scripts/bump-version.sh` 锁步推进；semver 检查放在 CI 与发布流程，
-  不加入本地 `scripts/check.sh`。
+  feature 只增不删（旧名留别名）、`default` 保持为空；每个 feature 单独启用
+  时其公共 API 引用的类型必须都能经门面命名。
+- 版本经 `scripts/bump-version.sh` 锁步推进；feature / MSRV 契约检查
+  `scripts/check-api-contract.sh` 在本地门禁，semver 检查
+  `scripts/check-semver.sh` 放在 CI 与发布流程。
 
 # 详细规范索引
 
@@ -407,8 +412,9 @@ Backend 只回答「在哪里执行」，不回答「能不能执行」——后
 scripts/check.sh
 ```
 
-它依次运行 architecture / fmt / check / clippy / test / doc / feature powerset / deny。
-fmt 只检查不修改；deny 缺 cargo-deny 时静默跳过；其余任一失败即中止并报出步骤名。
+它依次运行 architecture / api-contract / fmt / check / clippy / test / doc / feature
+powerset / deny。fmt 只检查不修改；deny 缺 cargo-deny 时静默跳过；其余任一失败即
+中止并报出步骤名。
 
 本地提交由 `.githooks/pre-commit` 先对本次提交的 Rust 文件运行 `cargo fmt`
 并重新暂存；有代码改动时再执行 `scripts/check.sh`。CI 相反：格式化未通过直接报错，不自动

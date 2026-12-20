@@ -28,11 +28,11 @@ mcsup_use_local_target
 requested=''
 if [ "$#" -gt 0 ]; then
 	for arg in "$@"; do
-		case " architecture fmt check clippy test e2e doc sdk deny feature powerset " in
+		case " architecture api-contract fmt check clippy test e2e doc sdk deny feature powerset " in
 			*" $arg "*) ;;
 			*)
 				printf '未知步骤：%s\n' "$arg" >&2
-				printf '可选：architecture / fmt / check / clippy / test / e2e / doc / sdk / deny\n' >&2
+				printf '可选：architecture / api-contract / fmt / check / clippy / test / e2e / doc / sdk / deny\n' >&2
 				printf '多词步骤要整串传：scripts/check.sh "feature powerset"\n' >&2
 				exit 2
 				;;
@@ -70,6 +70,8 @@ run() {
 }
 
 run 'architecture' sh scripts/check-architecture.sh
+# 廉价契约检查：feature 名 / default / MSRV 对比最近发布 tag，不编译。
+run 'api-contract' sh scripts/check-api-contract.sh
 run 'fmt' cargo fmt --all -- --check
 # fuzz 是独立 workspace（cargo-fuzz 要求），`cargo fmt --all` 覆盖不到它。
 # 不检查的话 target 里的代码会悄悄腐化，等 CI 手动触发时才炸。

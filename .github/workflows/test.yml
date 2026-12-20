@@ -38,6 +38,26 @@ jobs:
       - name: check architecture rules
         run: sh scripts/check-architecture.sh
 
+  api:
+    name: api
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # semver 检查与 feature 契约检查都要读取发布 tag 作基线。
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.98.1
+      - uses: Swatinem/rust-cache@v2
+      - name: feature and MSRV contract
+        run: sh scripts/check-api-contract.sh
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - name: public API semver check
+        run: sh scripts/check-semver.sh
+
   fmt:
     name: fmt
     runs-on: ubuntu-latest
@@ -419,7 +439,7 @@ jobs:
   required:
     name: required checks
     if: always()
-    needs: [architecture, fmt, clippy, test, msrv, docs, sdk, features, deny]
+    needs: [architecture, api, fmt, clippy, test, msrv, docs, sdk, features, deny]
     runs-on: ubuntu-latest
     steps:
       # required 失败时必须指出是哪个 job：原来 jq 输出丢进 /dev/null，日志是空的。

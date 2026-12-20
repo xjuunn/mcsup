@@ -24,8 +24,8 @@
 sh scripts/check.sh
 ```
 
-依次执行 architecture / fmt / check / clippy / test / doc / feature
-powerset / deny。任一失败即中止。
+依次执行 architecture / api-contract / fmt / check / clippy / test / doc /
+feature powerset / deny。任一失败即中止。
 
 提交钩子（`.githooks/pre-commit`）会先 `cargo fmt` 再跑同一套检查；
 启用方式：
@@ -55,10 +55,14 @@ fmt 未通过直接报错，不自动格式化。CI 只手动触发（`gh workfl
 规则见 [docs/embedding.md](docs/embedding.md) 的「API 兼容与版本策略」，提交前逐项确认：
 
 - 能只新增就不改签名；旧 API 用 `#[deprecated]` 薄包装转发，删除只能留到 major
-- 可扩展结构体 / 公开枚举用 `#[non_exhaustive]`；封闭处置型枚举同 major 内不加变体
-- feature 名、级联、暴露面只增不改；删除 / 改名留到 major 并保留旧名别名
+- 新声明的可扩展结构体 / 公开枚举用 `#[non_exhaustive]`；封闭处置型枚举同 major
+  内不加变体；存量类型按文档「存量类型的兼容冻结」不得补属性或改字段
+- feature 名、级联、暴露面只增不改；删除 / 改名留到 major 并保留旧名别名；
+  每个 feature 单独启用时其公共 API 引用的类型必须都能经门面命名
 - 同一 major（0.x 同一 minor）内不抬高 MSRV；需要抬高按破坏性变更处理
 - 破坏性 / 行为变更写 CHANGELOG 迁移说明；版本走 `scripts/bump-version.sh`
+- 本地 `scripts/check-api-contract.sh` 校验 feature / MSRV 契约；CI 与发布前的
+  `scripts/check-semver.sh` 校验公共 API 签名 semver
 - 门面稳定承诺覆盖 `mcsup` 与经门面可达的公共项；内层不单独承诺稳定，
   非 pub 实现可自由重构
 
@@ -67,8 +71,9 @@ fmt 未通过直接报错，不自动格式化。CI 只手动触发（`gh workfl
 - CLI：手动触发 [release.yml](.github/workflows/release.yml)，填入已存在的
   `v*` tag，构建多平台二进制并创建 GitHub Release。打 tag 不会自动发布。
 - crate：手动触发 [publish.yml](.github/workflows/publish.yml)
-  （先 dry-run）。发布前必须通过 `cargo-semver-checks --all-features` 与
-  feature 契约检查（见 [docs/embedding.md](docs/embedding.md) API 兼容与版本策略）。
+  （先 dry-run）。发布前必须通过 `sh scripts/check-semver.sh` 与
+  `sh scripts/check-api-contract.sh`（见
+  [docs/embedding.md](docs/embedding.md) API 兼容与版本策略）。
   首次发布前需完成内层改名 `mcsup-*`，见
   [docs/embedding.md](docs/embedding.md) 分发形态一节。
 
