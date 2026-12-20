@@ -246,8 +246,9 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
 - 收紧 feature 级联（少拉依赖）兼容；扩大级联视为破坏性变更，因为它破坏「选了
   哪些 feature 就只拉哪些依赖」的承诺。唯一例外是修正「某个 feature 暴露的公共
   API 引用了它未拉入、下游无法命名的类型」这类缺陷：补齐必需级联属于兼容修复，
-  需在 CHANGELOG 写明。现有 `facade_allow` 与 feature powerset 检查保证每项
-  feature 的依赖闭包真实且各组合可编译。
+  需在 `scripts/check-api-contract.sh` 的 `KNOWN_CASCADE_FIXES` 登记精确的
+  旧 → 新集合并在 CHANGELOG 写明。现有 `facade_allow` 与 feature powerset 检查
+  保证每项 feature 的依赖闭包真实且各组合可编译。
 - 已有 API 不得被移到更小的 feature 后面；新增 gate 只能用于新增 API。
 - 每个 feature 单独启用时必须能命名其自身公共 API 引用的全部类型；门面
   `crates/mcsup/tests/facade_surface.rs` 在 feature powerset 下做编译冒烟测试。
@@ -266,9 +267,10 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
 ### 自动检查与发布前提
 
 - `sh scripts/check-api-contract.sh`：对比基线（默认最新 `v*` tag）的门面 feature
-  名、`default` 是否仍为空、MSRV 是否抬高；检测到破坏性契约变更时要求版本按
-  0.x 升 minor / >=1.0 升 major 推进。脚本不编译，已接入本地 `scripts/check.sh`
-  的 `api-contract` 步骤、CI 与发布预检。
+  名、级联扩张（仅放行已登记的兼容修复）、`default` 是否仍为空、MSRV 是否抬高；
+  检测到破坏性契约变更时要求版本按 0.x 升 minor / >=1.0 升 major 推进。脚本不
+  编译，已接入本地 `scripts/check.sh` 的 `api-contract` 步骤、CI 与发布预检；
+  `scripts/test-api-contract.sh` 用临时 git 仓库覆盖各类通过与失败路径。
 - `sh scripts/check-semver.sh`：以最新发布 tag 为基线运行
   `cargo semver-checks check-release --all-features --baseline-rev <tag> --package mcsup`，
   检查 `mcsup` 自身声明的 `bootstrap` / `kit` / `remote` 等公共项。跨 crate

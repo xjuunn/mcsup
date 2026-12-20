@@ -61,7 +61,7 @@ fmt 未通过直接报错，不自动格式化。CI 只手动触发（`gh workfl
   每个 feature 单独启用时其公共 API 引用的类型必须都能经门面命名
 - 同一 major（0.x 同一 minor）内不抬高 MSRV；需要抬高按破坏性变更处理
 - 破坏性 / 行为变更写 CHANGELOG 迁移说明；版本走 `scripts/bump-version.sh`
-- 本地 `scripts/check-api-contract.sh` 校验 feature / MSRV 契约；CI 与发布前的
+- 本地 `scripts/check-api-contract.sh` 校验 feature / 级联 / MSRV 契约；CI 与发布前的
   `scripts/check-semver.sh` 校验公共 API 签名 semver
 - 门面稳定承诺覆盖 `mcsup` 与经门面可达的公共项；内层不单独承诺稳定，
   非 pub 实现可自由重构

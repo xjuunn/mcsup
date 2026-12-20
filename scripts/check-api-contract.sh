@@ -3,6 +3,7 @@
 #
 # 对比当前工作区与基线（默认最新发布 tag）的：
 # - 门面 feature 名集合：删除 / 改名属于破坏性变更，新增允许；
+# - 门面 feature 级联：收紧允许，扩张属于破坏性变更（已登记兼容修复除外）；
 # - `default` feature：任何变化都属于破坏性变更（约定保持空）；
 # - 工作区 MSRV：抬高属于破坏性变更，降低允许。
 #
@@ -60,6 +61,16 @@ git show "$baseline:crates/mcsup/Cargo.toml" >"$old_facade"
 python3 - "$baseline" "$old_root" "$old_facade" Cargo.toml crates/mcsup/Cargo.toml <<'PY'
 import re
 import sys
+
+# v0.1.1 的 `backend` 公共 API 签名引用 protocol / transport / runtime / backup
+# 的类型却未级联，下游只开 backend 时无法命名；补齐级联属于兼容修复，已在
+# CHANGELOG 记录。这里只放行这一组精确的旧 → 新集合，后续扩张仍按破坏性处理。
+KNOWN_CASCADE_FIXES = {
+    "backend": (
+        {"dep:backend", "port"},
+        {"dep:backend", "backup", "port", "protocol", "runtime", "transport"},
+    ),
+}
 
 
 def section(text, name):
@@ -159,6 +170,21 @@ for name in removed:
 added = sorted(set(cur_features) - set(old_features))
 if added:
     print(f"新增 feature（兼容）：{', '.join(added)}")
+
+for name in sorted(set(old_features) & set(cur_features)):
+    old_cascade = set(old_features[name])
+    new_cascade = set(cur_features[name])
+    removed_cascade = sorted(old_cascade - new_cascade)
+    added_cascade = sorted(new_cascade - old_cascade)
+    if removed_cascade:
+        print(f"feature `{name}` 级联收紧（兼容）：移除 {', '.join(removed_cascade)}")
+    if not added_cascade:
+        continue
+    fix = KNOWN_CASCADE_FIXES.get(name)
+    if fix is not None and old_cascade == fix[0] and new_cascade == fix[1]:
+        print(f"feature `{name}` 级联扩张（已登记兼容修复）：新增 {', '.join(added_cascade)}")
+        continue
+    breaking.append(f"扩大 feature `{name}` 的级联：新增 {', '.join(added_cascade)}")
 
 old_default = sorted(set(old_features.get("default", [])))
 new_default = sorted(set(cur_features.get("default", [])))

@@ -70,8 +70,9 @@ run() {
 }
 
 run 'architecture' sh scripts/check-architecture.sh
-# 廉价契约检查：feature 名 / default / MSRV 对比最近发布 tag，不编译。
-run 'api-contract' sh scripts/check-api-contract.sh
+# 廉价契约检查：feature 名 / 级联 / default / MSRV 对比最近发布 tag，不编译。
+# 先跑行为测试，再用真实仓库对基线检查。
+run 'api-contract' sh -c 'sh scripts/test-api-contract.sh && sh scripts/check-api-contract.sh'
 run 'fmt' cargo fmt --all -- --check
 # fuzz 是独立 workspace（cargo-fuzz 要求），`cargo fmt --all` 覆盖不到它。
 # 不检查的话 target 里的代码会悄悄腐化，等 CI 手动触发时才炸。

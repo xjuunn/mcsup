@@ -367,7 +367,7 @@ Backend 只回答「在哪里执行」，不回答「能不能执行」——后
 - 同一 major（0.x 同一 minor）内：封闭处置型枚举不加变体、MSRV 不抬高、
   feature 只增不删（旧名留别名）、`default` 保持为空；每个 feature 单独启用
   时其公共 API 引用的类型必须都能经门面命名。
-- 版本经 `scripts/bump-version.sh` 锁步推进；feature / MSRV 契约检查
+- 版本经 `scripts/bump-version.sh` 锁步推进；feature / 级联 / MSRV 契约检查
   `scripts/check-api-contract.sh` 在本地门禁，semver 检查
   `scripts/check-semver.sh` 放在 CI 与发布流程。
 
