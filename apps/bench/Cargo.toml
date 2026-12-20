@@ -45,7 +45,7 @@ harness = false
 doc = false
 
 [dependencies]
-mcsup = { version = "0.1.0", path = "../../crates/mcsup", features = [
+mcsup = { version = "0.1.1", path = "../../crates/mcsup", features = [
     "bootstrap",
     "backup",
     "plugin",

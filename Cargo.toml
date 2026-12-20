@@ -6,7 +6,7 @@ resolver = "3"
 members = ["apps/agent","apps/bench","apps/cli","apps/dev","crates/auth","crates/backend","crates/backup","crates/domain", "crates/file","crates/java", "crates/mcsup", "crates/modkit", "crates/plugin", "crates/port", "crates/protocol", "crates/provider", "crates/runtime", "crates/service", "crates/storage", "crates/testkit", "crates/transport"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # 1.89 起有 `std::fs::File::try_lock`；跨进程目录锁改为内核锁（见 storage::DirLock），
 # 不再用「pid 存活 + 删文件」的存在性锁

@@ -27,9 +27,9 @@ name = "host_lifecycle"
 required-features = ["fixture"]
 
 [dependencies]
-domain = { package = "mcsup-domain", version = "0.1.0", path = "../domain" }
-port = { package = "mcsup-port", version = "0.1.0", path = "../port" }
-protocol = { package = "mcsup-protocol", version = "0.1.0", path = "../protocol" }
+domain = { package = "mcsup-domain", version = "0.1.1", path = "../domain" }
+port = { package = "mcsup-port", version = "0.1.1", path = "../port" }
+protocol = { package = "mcsup-protocol", version = "0.1.1", path = "../protocol" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
