@@ -197,12 +197,14 @@ fn mod_row_from_entry(entry: ModEntry) -> ModRow {
             .or_else(|| identity.slug.clone())
             .or_else(|| Some(identity.project_id.clone()))
     });
-    let homepage = entry.identity.as_ref().and_then(|identity| {
-        mod_homepage(
-            identity.source.as_deref(),
-            identity.slug.as_deref(),
-            &identity.project_id,
-        )
+    let homepage = entry.homepage.clone().or_else(|| {
+        entry.identity.as_ref().and_then(|identity| {
+            mod_homepage(
+                identity.source.as_deref(),
+                identity.slug.as_deref(),
+                &identity.project_id,
+            )
+        })
     });
     let update = match &entry.update {
         Some(UpdateDecision::Available { version_number, .. }) => Some(version_number.clone()),

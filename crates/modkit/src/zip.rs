@@ -653,6 +653,11 @@ fn parse_fabric(raw: &[u8], cap: &mut ModCapability) {
         .map(str::trim)
         .filter(|name| !name.is_empty() && !is_placeholder_name(name))
         .map(ToOwned::to_owned);
+    cap.homepage = v["contact"]["homepage"]
+        .as_str()
+        .map(str::trim)
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .map(ToOwned::to_owned);
     cap.version = v["version"].as_str().map(ToOwned::to_owned);
 
     // environment：client / server / *。实测几乎全是 `*`，那等同于没声明
@@ -1054,6 +1059,12 @@ fn parse_toml_mods(raw: &[u8], cap: &mut ModCapability, neoforge: bool) {
                 && !is_placeholder_name(&name)
             {
                 cap.name = Some(name);
+            }
+        } else if let Some(rest) = line.strip_prefix("displayURL") {
+            if let Some(url) = toml_string(rest)
+                && (url.starts_with("http://") || url.starts_with("https://"))
+            {
+                cap.homepage = Some(url);
             }
         } else if let Some(rest) = line.strip_prefix("side") {
             apply_toml_side(toml_string(rest).as_deref(), cap);
@@ -1506,6 +1517,30 @@ mod tests {
             false,
         );
         assert_eq!(cap.name.as_deref(), Some("Medieval Buildings"));
+    }
+
+    #[test]
+    fn metadata_homepage_is_parsed() {
+        let mut cap = ModCapability::empty("x.jar");
+        parse_toml_mods(
+            b"[[mods]]\nmodId=\"badmobs\"\ndisplayName=\"BadMobs\"\ndisplayURL=\"https://www.curseforge.com/minecraft/mc-mods/bad-mobs\"\n",
+            &mut cap,
+            false,
+        );
+        assert_eq!(
+            cap.homepage.as_deref(),
+            Some("https://www.curseforge.com/minecraft/mc-mods/bad-mobs")
+        );
+
+        let mut fabric = ModCapability::empty("y.jar");
+        parse_fabric(
+            br#"{"id":"y","version":"1","contact":{"homepage":"https://modrinth.com/mod/y"}}"#,
+            &mut fabric,
+        );
+        assert_eq!(
+            fabric.homepage.as_deref(),
+            Some("https://modrinth.com/mod/y")
+        );
     }
 
     #[test]

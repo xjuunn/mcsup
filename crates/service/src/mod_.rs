@@ -33,11 +33,12 @@ use crate::modpack_manifest::ModpackManifestSnapshot;
 use crate::registry::{RegisteredServer, ServerRegistry, ServerRegistryError};
 use domain::java::JavaMajor;
 use domain::mod_::{
-    CrashAttribution, Fit, FitVerdict, InstallVerdict, ModLoader, Risk, ServerTarget, SideSupport,
-    attribute_crash,
+    CrashAttribution, Fit, FitVerdict, InstallVerdict, ModCapability, ModLoader, Risk,
+    ServerTarget, SideSupport, attribute_crash,
 };
 use domain::server::content::{
-    ContentCandidate, ContentIdentity, ContentKind, ContentRequest, UpdateDecision, decide_update,
+    ContentCandidate, ContentIdentity, ContentKind, ContentRequest, UpdateDecision,
+    content_homepage, decide_update,
 };
 use domain::server::layout::console_log_path;
 use domain::server::version::ServerVariant;
@@ -260,6 +261,8 @@ pub struct ModEntry {
     pub file: String,
     /// 上游身份；未联网识别时为 `None`
     pub identity: Option<ContentIdentity>,
+    /// 项目主页（上游身份 / 本地元数据 / 检索解析）
+    pub homepage: Option<String>,
     /// 更新结论；未查更新时为 `None`
     pub update: Option<UpdateDecision>,
 }
@@ -746,12 +749,26 @@ impl ModService {
             } else {
                 None
             };
+            let mut homepage = identity
+                .as_ref()
+                .and_then(|identity| {
+                    content_homepage(
+                        identity.source.as_deref(),
+                        identity.slug.as_deref(),
+                        &identity.project_id,
+                    )
+                })
+                .or_else(|| report.capability.homepage.clone());
+            if homepage.is_none() && resolve_upstream {
+                homepage = self.search_mod_homepage(&report.capability).await;
+            }
             mods.push(ModEntry {
                 report: report.clone(),
                 file: path
                     .file_name()
                     .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
                 identity,
+                homepage,
                 update,
             });
         }
@@ -775,6 +792,7 @@ impl ModService {
                                 name.to_string_lossy().into_owned()
                             }),
                             identity: None,
+                            homepage: report.capability.homepage.clone(),
                             update: None,
                         }
                     })
@@ -815,6 +833,56 @@ impl ModService {
             target_loader: audit.target_loader,
             unreadable,
         })
+    }
+
+    async fn search_mod_homepage(&self, capability: &ModCapability) -> Option<String> {
+        let modid = capability
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let name = capability
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let keyword = name.or(modid)?;
+        let mut query = ContentQuery::new().keyword(keyword);
+        query.kinds = vec![ContentKind::Mod];
+        query.limit = 5;
+        query.server_usable_only = false;
+        let mut keys: Vec<String> = [modid, name]
+            .into_iter()
+            .flatten()
+            .map(normalize_homepage_key)
+            .filter(|key| !key.is_empty())
+            .collect();
+        keys.sort();
+        keys.dedup();
+        if keys.is_empty() {
+            return None;
+        }
+        for source in self.content.source_names() {
+            let Ok(found) = self.content.search(Some(source), &query).await else {
+                continue;
+            };
+            for hit in found.hits {
+                let slug_key = hit
+                    .slug
+                    .as_deref()
+                    .map(normalize_homepage_key)
+                    .unwrap_or_default();
+                let id_key = normalize_homepage_key(&hit.id);
+                let title_key = normalize_homepage_key(&hit.title);
+                if keys
+                    .iter()
+                    .any(|want| want == &slug_key || want == &id_key || want == &title_key)
+                {
+                    return content_homepage(Some(hit.source), hit.slug.as_deref(), &hit.id);
+                }
+            }
+        }
+        None
     }
 
     /// 按服务端条件搜索可安装的内容
@@ -2465,6 +2533,13 @@ impl Drop for StagingGuard<'_> {
     fn drop(&mut self) {
         let _ = crate::fs::remove_dir_all(self.0);
     }
+}
+
+fn normalize_homepage_key(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|ch| ch.to_ascii_lowercase())
+        .collect()
 }
 
 /// 一台服务端的某个内容目录（`mods/` / `plugins/` / …）

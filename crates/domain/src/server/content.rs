@@ -320,6 +320,41 @@ pub fn rank_candidates(
     scored
 }
 
+/// 由上游身份生成内容项目主页 URL（支持 `Modrinth` / `CurseForge`）
+#[must_use]
+pub fn content_homepage(
+    source: Option<&str>,
+    slug: Option<&str>,
+    project_id: &str,
+) -> Option<String> {
+    let key = slug
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .unwrap_or_else(|| project_id.trim());
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+    {
+        return None;
+    }
+    let source = source.unwrap_or_else(|| {
+        if !project_id.trim().is_empty() && project_id.trim().chars().all(|ch| ch.is_ascii_digit())
+        {
+            "curseforge"
+        } else {
+            "modrinth"
+        }
+    });
+    match source {
+        "modrinth" => Some(format!("https://modrinth.com/mod/{key}")),
+        "curseforge" => Some(format!(
+            "https://www.curseforge.com/minecraft/mc-mods/{key}"
+        )),
+        _ => None,
+    }
+}
+
 /// 一次「这个文件属于哪个项目的哪个版本」的回答
 ///
 /// 由来源**按文件哈希反查**得到，用于两件必须分开的事：

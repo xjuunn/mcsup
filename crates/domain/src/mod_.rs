@@ -648,6 +648,8 @@ pub struct ModCapability {
     pub id: Option<String>,
     /// 显示名
     pub name: Option<String>,
+    /// 元数据声明的项目主页 URL
+    pub homepage: Option<String>,
     /// mod 自身版本
     pub version: Option<String>,
     /// 加载器归属（可能多个）
@@ -767,6 +769,7 @@ impl ModCapability {
             path: path.into(),
             id: None,
             name: None,
+            homepage: None,
             version: None,
             loaders: Vec::new(),
             mc_versions: VersionRange::any(),
