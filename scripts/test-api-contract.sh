@@ -7,6 +7,11 @@
 
 set -eu
 
+# Git hook 会带 GIT_DIR / GIT_INDEX_FILE 等环境变量；临时仓库里的 git 命令
+# 必须完全脱离宿主仓库，否则会改写当前仓库的配置、索引或分支。
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_PREFIX \
+	GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
 script="$root/scripts/check-api-contract.sh"
 
