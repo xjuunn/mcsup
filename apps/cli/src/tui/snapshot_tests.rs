@@ -895,6 +895,69 @@ fn mod_page_uninstalled_view_shows_file_and_reason() {
 }
 
 #[test]
+fn long_mod_list_keeps_viewport_when_moving_up_inside_visible_rows() {
+    use crate::tui::keys::Chord;
+    use crate::tui::model::{ModFit, ModRisk, ModRow};
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new(Box::new(SampleSource::new()));
+    app.open_mods_for("survival".to_owned());
+    app.mod_rows = (0..20)
+        .map(|i| ModRow {
+            file: format!("entry-{i:02}.jar"),
+            name: format!("Entry {i:02}"),
+            mod_id: None,
+            version: "1.0".to_owned(),
+            loaders: "fabric".to_owned(),
+            mc: "1.21".to_owned(),
+            java: Some(21),
+            risk: ModRisk::Ok,
+            fit: Some(ModFit::Installable),
+            fit_issues: Vec::new(),
+            missing_deps: Vec::new(),
+            dependencies: Vec::new(),
+            project: None,
+            homepage: None,
+            update: None,
+        })
+        .collect();
+    app.rebuild_mod_rows();
+
+    // 列表可视 16 行：向下选中末尾后窗口起点为 Entry 04
+    for _ in 0..19 {
+        app.handle_chord(Chord {
+            code: KeyCode::Char('j'),
+            mods: KeyModifiers::NONE,
+        });
+    }
+    let down = render_app(100, 30, &app).join("\n");
+    assert!(
+        down.contains("Entry 04"),
+        "向下滚动后首行应为 Entry 04:\n{down}"
+    );
+    assert!(
+        !down.contains("Entry 03"),
+        "向下滚动后 Entry 03 不应可见:\n{down}"
+    );
+
+    // 在可视区内向上选一行：窗口不应跟着上滚
+    app.handle_chord(Chord {
+        code: KeyCode::Char('k'),
+        mods: KeyModifiers::NONE,
+    });
+    let up = render_app(100, 30, &app).join("\n");
+    assert!(
+        up.contains("Entry 04"),
+        "向上选择仍在可视区内时不应滚动:\n{up}"
+    );
+    assert!(
+        !up.contains("Entry 03"),
+        "向上选择仍在可视区内时不应露出上一项:\n{up}"
+    );
+    assert!(up.contains("Entry 18"), "选中项应保持可见:\n{up}");
+}
+
+#[test]
 fn mod_page_renders_views_rows_detail_and_click_targets() {
     use crate::tui::hit::{ClickTarget, HitMap};
     use crate::tui::model::{ModFit, ModRisk, ModRow, ModView};

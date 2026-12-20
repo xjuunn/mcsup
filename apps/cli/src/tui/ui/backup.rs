@@ -264,7 +264,20 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Render
         lines.push(Line::from(spans));
     }
 
-    for (row, &index) in indices.iter().enumerate() {
+    let visible_h = usize::from(inner.height.saturating_sub(header_rows));
+    let selected_pos = indices
+        .iter()
+        .position(|&index| {
+            app.view
+                .servers
+                .get(index)
+                .is_some_and(|server| app.backup_server.as_deref() == Some(server.name.as_str()))
+        })
+        .unwrap_or(0);
+    let (offset, end) = app
+        .backup_server_scroll
+        .window(indices.len(), selected_pos, visible_h);
+    for (row, &index) in indices[offset..end].iter().enumerate() {
         let Some(server) = app.view.servers.get(index) else {
             continue;
         };
@@ -442,7 +455,15 @@ fn render_snapshots(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Rend
         lines.push(Line::from(spans));
     }
 
-    for (row, &index) in indices.iter().enumerate() {
+    let visible_h = usize::from(inner.height.saturating_sub(header_rows));
+    let selected_pos = indices
+        .iter()
+        .position(|&index| index == app.backup_selected)
+        .unwrap_or(0);
+    let (offset, end) = app
+        .backup_snapshot_scroll
+        .window(indices.len(), selected_pos, visible_h);
+    for (row, &index) in indices[offset..end].iter().enumerate() {
         let Some(snap) = app.backup_rows.get(index) else {
             continue;
         };

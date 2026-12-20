@@ -274,6 +274,8 @@ pub(crate) struct Form {
     issue: Option<FieldIssue>,
     /// 顶部过滤输入
     filter: Filter,
+    /// 列表滚动视口
+    pub(crate) scroll: super::widgets::ListScrollState,
 }
 
 /// 处理一个按键后的结果
@@ -303,6 +305,7 @@ impl Form {
             edit_cursor: 0,
             issue: None,
             filter: Filter::new(),
+            scroll: super::widgets::ListScrollState::new(),
         }
     }
 
@@ -657,6 +660,8 @@ pub(crate) struct Picker {
     pub(crate) error: Option<String>,
     /// 过滤框非空时回车改为触发远端搜索（整合包等需要联网检索的列表）
     pub(crate) search_on_enter: bool,
+    /// 列表滚动视口
+    pub(crate) scroll: super::widgets::ListScrollState,
 }
 
 /// 选择结果
@@ -682,6 +687,7 @@ impl Picker {
             loading: false,
             error: None,
             search_on_enter: false,
+            scroll: super::widgets::ListScrollState::new(),
         }
     }
 

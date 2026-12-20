@@ -196,6 +196,7 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx
             &help_entries(lang),
             None,
             None,
+            None,
         ),
         _ => {
             let indices = app.visible_row_indices();
@@ -212,6 +213,7 @@ fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCtx
                 &rows,
                 Some(app.row_selected),
                 Some(&indices),
+                Some(&app.row_scroll),
             );
         }
     }
@@ -270,6 +272,7 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Render
                 ctx,
                 &app.view,
                 &indices,
+                &app.server_scroll,
                 &app.favorites,
                 &app.selection,
                 app.compact_columns,
@@ -308,6 +311,7 @@ fn render_servers(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut Render
 }
 
 /// 通用「主文本 + 说明」列表页（备份 / Java / 插件 / 配置 / 帮助）
+#[allow(clippy::too_many_arguments)]
 fn render_pairs(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -316,6 +320,7 @@ fn render_pairs(
     rows: &[(&str, &str)],
     selected: Option<usize>,
     row_indices: Option<&[usize]>,
+    scroll: Option<&widgets::ListScrollState>,
 ) {
     let theme = ctx.theme;
     let lang = ctx.lang;
@@ -336,12 +341,24 @@ fn render_pairs(
         );
         return;
     }
+    let selected_pos = selected.and_then(|actual| {
+        row_indices.map_or_else(
+            || (actual < rows.len()).then_some(actual),
+            |indices| indices.iter().position(|&index| index == actual),
+        )
+    });
+    let height = usize::from(inner.height);
+    let (offset, end) = match (scroll, selected_pos) {
+        (Some(scroll), Some(pos)) => scroll.window(rows.len(), pos, height),
+        _ => (0, rows.len().min(height)),
+    };
+    let visible_rows = &rows[offset..end];
     let primary_w = widgets::max_width(rows.iter().map(|(p, _)| *p));
-    let lines: Vec<Line<'_>> = rows
+    let lines: Vec<Line<'_>> = visible_rows
         .iter()
         .enumerate()
-        .map(|(i, (primary, detail))| {
-            let actual = row_indices.map_or(i, |indices| indices[i]);
+        .map(|(row, (primary, detail))| {
+            let actual = row_indices.map_or(offset + row, |indices| indices[offset + row]);
             let is_sel = selected == Some(actual);
             let marker = if is_sel { "▸" } else { " " };
             let primary_style = if is_sel {
@@ -361,12 +378,12 @@ fn render_pairs(
         })
         .collect();
     if selected.is_some() {
-        for i in 0..rows.len() {
-            let Some(rect) = row_rect(inner, i, 0) else {
+        for (row, _) in visible_rows.iter().enumerate() {
+            let Some(rect) = row_rect(inner, row, 0) else {
                 break;
             };
-            let target = row_indices.map_or(i, |indices| indices[i]);
-            ctx.hits.add(rect, ClickTarget::SelectRow(target));
+            let actual = row_indices.map_or(offset + row, |indices| indices[offset + row]);
+            ctx.hits.add(rect, ClickTarget::SelectRow(actual));
         }
     }
     frame.render_widget(Paragraph::new(lines), inner);

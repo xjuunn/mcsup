@@ -386,6 +386,8 @@ struct JumpTarget {
 pub(crate) struct App {
     /// 工作区视图（服务器列表 + 选中项）
     pub(crate) view: WorkspaceView,
+    /// 服务器列表滚动视口
+    pub(crate) server_scroll: crate::tui::widgets::ListScrollState,
     /// 当前服务器控制台历史
     pub(crate) console: Vec<ConsoleLine>,
     /// 聚焦区块
@@ -396,6 +398,8 @@ pub(crate) struct App {
     pub(crate) tab_rows: Vec<RowItem>,
     /// 非 Servers 页的行选中下标
     pub(crate) row_selected: usize,
+    /// 非 Servers 页（含 Mod 页）列表滚动视口
+    pub(crate) row_scroll: crate::tui::widgets::ListScrollState,
     /// Mod 页固定服务器名
     pub(crate) mods_server: Option<String>,
     /// Mod 页全部已启用行
@@ -487,10 +491,14 @@ pub(crate) struct App {
     pub(crate) backup_pane: BackupPane,
     /// 备份页当前选中的服务器名
     pub(crate) backup_server: Option<String>,
+    /// 备份页服务器列表滚动视口
+    pub(crate) backup_server_scroll: crate::tui::widgets::ListScrollState,
     /// 备份页当前服务器的快照列表（最新在前）
     pub(crate) backup_rows: Vec<SnapshotSummary>,
     /// 备份页选中的快照下标
     pub(crate) backup_selected: usize,
+    /// 备份页快照列表滚动视口
+    pub(crate) backup_snapshot_scroll: crate::tui::widgets::ListScrollState,
     /// 备份页多选集合（快照 id）
     pub(crate) backup_selection: BTreeSet<String>,
     /// 备份页快照列表是否在异步加载
@@ -544,12 +552,14 @@ impl App {
             .unwrap_or_default();
         let mut app = Self {
             view,
+            server_scroll: crate::tui::widgets::ListScrollState::new(),
             console,
             console_server: local_current,
             pane: Pane::List,
             tab: Tab::Servers,
             tab_rows: Vec::new(),
             row_selected: 0,
+            row_scroll: crate::tui::widgets::ListScrollState::new(),
             mods_server: None,
             mod_rows: Vec::new(),
             disabled_mods: Vec::new(),
@@ -591,8 +601,10 @@ impl App {
             jump_forward: Vec::new(),
             backup_pane: BackupPane::Servers,
             backup_server: None,
+            backup_server_scroll: crate::tui::widgets::ListScrollState::new(),
             backup_rows: Vec::new(),
             backup_selected: 0,
+            backup_snapshot_scroll: crate::tui::widgets::ListScrollState::new(),
             backup_selection: BTreeSet::new(),
             backup_loading: false,
             backup_error: None,

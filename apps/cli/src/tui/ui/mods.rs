@@ -369,11 +369,9 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
         .iter()
         .position(|&i| i == app.row_selected)
         .unwrap_or(0);
-    let offset = if visible_h == 0 || selected_pos < visible_h {
-        0
-    } else {
-        selected_pos + 1 - visible_h
-    };
+    let (offset, end) = app
+        .row_scroll
+        .window(indices.len(), selected_pos, visible_h);
 
     if indices.is_empty() {
         let (hint, style) = empty_table_hint(app, lang, theme, app.mods_view, area.width as usize);
@@ -384,7 +382,7 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
         return;
     }
 
-    for (pos, &actual) in indices.iter().enumerate().skip(offset).take(visible_h) {
+    for (line_pos, &actual) in indices[offset..end].iter().enumerate() {
         let Some(row) = app.tab_rows.get(actual) else {
             continue;
         };
@@ -441,7 +439,7 @@ fn render_table(frame: &mut Frame<'_>, area: Rect, app: &App, ctx: &mut RenderCt
         }
         lines.push(Line::from(spans));
 
-        let line_pos = u16::try_from(pos - offset).unwrap_or(u16::MAX);
+        let line_pos = u16::try_from(line_pos).unwrap_or(u16::MAX);
         if let Some(hit_rect) = row_rect(area, usize::from(line_pos), header_rows) {
             ctx.hits.add(hit_rect, ClickTarget::SelectRow(actual));
         }
@@ -498,11 +496,9 @@ fn render_uninstalled_table(
         .iter()
         .position(|&index| index == app.row_selected)
         .unwrap_or(0);
-    let offset = if visible_h == 0 || selected_pos < visible_h {
-        0
-    } else {
-        selected_pos + 1 - visible_h
-    };
+    let (offset, end) = app
+        .row_scroll
+        .window(indices.len(), selected_pos, visible_h);
     if indices.is_empty() {
         let (hint, style) =
             empty_table_hint(app, lang, theme, ModView::Uninstalled, area.width as usize);
@@ -512,7 +508,7 @@ fn render_uninstalled_table(
         );
         return;
     }
-    for (pos, &actual) in indices.iter().enumerate().skip(offset).take(visible_h) {
+    for (line_pos, &actual) in indices[offset..end].iter().enumerate() {
         let Some(row) = app.tab_rows.get(actual) else {
             continue;
         };
@@ -535,7 +531,7 @@ fn render_uninstalled_table(
         push_col(&mut spans, &row.title, file_w, base);
         push_col(&mut spans, &row.detail, reason_w, reason_style);
         lines.push(Line::from(spans));
-        let line_pos = u16::try_from(pos - offset).unwrap_or(u16::MAX);
+        let line_pos = u16::try_from(line_pos).unwrap_or(u16::MAX);
         if let Some(hit_rect) = row_rect(area, usize::from(line_pos), header_rows) {
             ctx.hits.add(hit_rect, ClickTarget::SelectRow(actual));
         }

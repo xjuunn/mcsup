@@ -19,7 +19,9 @@ use crate::locale::Lang;
 use crate::tui::hit::{ClickTarget, row_rect};
 use crate::tui::notice::NoticeBoard;
 use crate::tui::render::RenderCtx;
-use crate::tui::widgets::{self, dw, loading_badge, status_badge, status_label, truncate};
+use crate::tui::widgets::{
+    self, ListScrollState, dw, loading_badge, status_badge, status_label, truncate,
+};
 
 /// 服务器列表的列
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,6 +415,7 @@ pub(crate) fn render(
     ctx: &mut RenderCtx<'_>,
     view: &WorkspaceView,
     indices: &[usize],
+    scroll: &ListScrollState,
     favorites: &BTreeSet<String>,
     selection: &BTreeSet<usize>,
     compact: bool,
@@ -453,7 +456,14 @@ pub(crate) fn render(
         .map(|(&col, &width)| width < natural.get(col))
         .collect();
     let header = header_row(&layout, &needs_truncate, ctx.theme, ctx.lang);
-    let rows: Vec<Row<'_>> = indices
+    let visible_h = usize::from(inner.height.saturating_sub(1));
+    let selected_pos = indices
+        .iter()
+        .position(|&i| i == view.selected)
+        .unwrap_or(0);
+    let (offset, end) = scroll.window(indices.len(), selected_pos, visible_h);
+    let visible = &indices[offset..end];
+    let rows: Vec<Row<'_>> = visible
         .iter()
         .filter_map(|&i| view.servers.get(i).map(|s| (i, s)))
         .map(|(i, s)| {
@@ -480,7 +490,7 @@ pub(crate) fn render(
     let table = Table::new(rows, widths).header(header).column_spacing(1);
     frame.render_widget(table, inner);
     // 行命中区：表头占第一行，之后每行一项；只登记可见行并映射回真实下标
-    for (row, &server_idx) in indices.iter().enumerate() {
+    for (row, &server_idx) in visible.iter().enumerate() {
         let Some(rect) = row_rect(inner, row, 1) else {
             break;
         };

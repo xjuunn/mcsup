@@ -603,15 +603,11 @@ pub(crate) fn form_modal(
         .iter()
         .position(|&index| index == form.selected)
         .unwrap_or(0);
-    let offset = if selected_pos >= visible_rows {
-        selected_pos + 1 - visible_rows
-    } else {
-        0
-    };
+    let (offset, end) = form.scroll.window(total, selected_pos, visible_rows);
     let label_w = max_width(form.fields.iter().map(|f| f.label.as_str()));
     let inner_w = content.width as usize;
     let mut lines: Vec<Line<'_>> = Vec::with_capacity(visible_rows);
-    for (row, &i) in visible.iter().skip(offset).take(visible_rows).enumerate() {
+    for (row, &i) in visible[offset..end].iter().enumerate() {
         let Some(field) = form.fields.get(i) else {
             break;
         };
@@ -885,16 +881,14 @@ pub(crate) fn picker_modal(
         )));
     } else {
         let visible = content_rows;
-        let offset = if picker.selected >= visible {
-            picker.selected + 1 - visible
-        } else {
-            0
-        };
+        let total = filtered.len();
+        let selected_pos = picker.selected.min(total.saturating_sub(1));
+        let (offset, end) = picker.scroll.window(total, selected_pos, visible);
         for (row, (i, item)) in filtered
             .iter()
             .enumerate()
             .skip(offset)
-            .take(visible)
+            .take(end.saturating_sub(offset))
             .enumerate()
         {
             let y = content
