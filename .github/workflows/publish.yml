@@ -29,6 +29,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 契约与 semver 检查以最近发布 tag 为基线。
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.98.1
@@ -37,7 +40,13 @@ jobs:
         run: |
           set -eu
           sh scripts/check-architecture.sh
+          sh scripts/check-api-contract.sh
           cargo check --workspace --all-features
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - name: verify public API semver
+        run: sh scripts/check-semver.sh
       # `cargo package --list` 只校验 manifest 与打包内容，不在预检阶段解析
       # crates.io：首次发布时内层依赖尚未上传，真正的 `cargo publish --dry-run`
       # 必然失败。包清单由脚本从 workspace 元数据自动生成，避免手写清单漏 crate。

@@ -159,8 +159,8 @@ scripts/check.sh
 合入 master 不重复运行门禁：待合入提交就是已通过门禁的同一份代码。只有合入冲突
 解决后产生了新的代码改动，才需要再跑一次 `scripts/check.sh`。
 
-它依次运行 architecture / fmt / check / clippy / test / e2e / doc / feature
-powerset / deny。fmt 只检查不修改（`cargo fmt --all -- --check`）；
+它依次运行 architecture / api-contract / fmt / check / clippy / test / e2e /
+doc / feature powerset / deny。fmt 只检查不修改（`cargo fmt --all -- --check`）；
 deny 缺 cargo-deny 时静默跳过（本地绿灯 ≠ CI 绿灯，建议安装）；其余
 任一失败即中止并报出步骤名。
 
@@ -229,8 +229,8 @@ hooks 只有执行过 `scripts/init.sh` 才生效（它配置 `core.hooksPath=.g
 [ ] Unit / Integration / Failure Path / Edge Case 测试完整
 [ ] 新增或改动的用户可见路径有端到端覆盖（`apps/cli/tests/cli_e2e.rs`）
 [ ] 没有无意义重构，没有破坏已有功能
-[ ] 公共 API / feature 变更遵守 docs/embedding.md 的 API 兼容与版本策略，
-    CHANGELOG 已写迁移说明
+[ ] 公共 API / feature 变更遵守 docs/embedding.md 的 API 兼容与版本策略
+    （存量类型不顺手改动，新 API 按新规则），CHANGELOG 已写迁移说明
 [ ] 已与 origin/master 对齐（冲突在开工时消掉，不是合入时）
 [ ] scripts/check.sh 通过
 ```

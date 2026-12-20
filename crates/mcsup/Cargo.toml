@@ -47,7 +47,18 @@ port = ["dep:port", "domain"]
 protocol = ["dep:protocol", "auth", "port"]
 service = ["dep:service", "port"]
 backup = ["dep:backup", "port"]
-backend = ["dep:backend", "port"]
+# backend 的远端公共 API（RemoteLink / RemoteCache 等）以 protocol / transport
+# 与 runtime / backup 的类型出现在签名里；只拉 dep:backend 时这些类型在门面
+# 里不可命名，下游必须额外猜开哪些 feature。级联补齐让 `features = ["backend"]`
+# 自身就是完整可用的公共 API。
+backend = [
+    "dep:backend",
+    "backup",
+    "port",
+    "protocol",
+    "runtime",
+    "transport",
+]
 file = ["dep:file", "port"]
 java = ["dep:java", "port"]
 modkit = ["dep:modkit", "port"]

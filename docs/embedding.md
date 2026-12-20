@@ -190,17 +190,39 @@ crates.io 要求内层 crate 随门面发布，不等于对内层单独做稳定
 
 ### 兼容优先的 API 形态
 
-- 需要扩展的函数用选项结构体（`#[non_exhaustive]` + `Default` / Builder）承接新增字段，
-  禁止追加位置参数；选项结构体字段用 `Option` 表示「本次不覆盖」。
-- 公开枚举默认 `#[non_exhaustive]`。封闭的「处置型」枚举在同一 major（0.x 同一
-  minor）内不得新增变体——下游可能穷举匹配，新增即编译破坏；需提前改为
-  `#[non_exhaustive]` 或留到 major。
+以下规则约束**新声明**的公共 API；存量类型按下一节「存量类型的兼容冻结」处理：
+
+- 新函数需要扩展时用选项结构体（`#[non_exhaustive]` + `Default` / Builder）承接
+  新增字段，禁止追加位置参数；选项结构体字段用 `Option` 表示「本次不覆盖」。
+- 新公开枚举、新公开结构体默认加 `#[non_exhaustive]`。封闭的「处置型」枚举在同一
+  major（0.x 同一 minor）内不得新增变体——下游可能穷举匹配，新增即编译破坏；需提前
+  改为 `#[non_exhaustive]` 或留到 major。
 - 需要宿主实现的 trait 新增方法必须给默认实现，且保持不 sealed；内部 trait 可 sealed。
-- 公共 API 不暴露第三方类型，不使用 glob 重导出，不改变已公开模块路径（要移动必须
+- 新公共 API 不暴露第三方类型，不使用 glob 重导出，不改变已公开模块路径（要移动必须
   通过弃用包装或留到 major）。
 - `protocol` 只新增字段不删除旧字段，变更走 `schema` 与 `PROTOCOL_VERSION`；CLI JSON
   行类型形状由快照测试钉住；REST 保持 `/api/v1`。
-- 纯新增（新函数、新类型、新 feature、`#[non_exhaustive]` 新变体）属于兼容变更。
+- 纯新增（新函数、新类型、新 feature）属于兼容变更。
+
+### 存量类型的兼容冻结
+
+给已经发布、未标 `#[non_exhaustive]` 的公开结构体 / 枚举补属性**本身是破坏性变更**：
+下游正在用结构体字面量构造它、或对枚举做穷举 `match`，补属性会直接让这些代码编译失败。
+同理，给已公开的公共字段结构体加字段、清理公共签名里的第三方类型（`url::Url` /
+`serde_json::Value` 等）都是破坏性变更。不能以「符合新规范」为由在普通版本顺手做，
+否则与「同一 major 内下游无需改代码」直接冲突。
+
+存量类型一律冻结：
+
+- 不改字段、不删字段、不加枚举变体；确需扩展时新增平行类型、新方法或新 options
+  结构体，旧类型保持原样。
+- 必须补 `#[non_exhaustive]` / 替换第三方类型时，归入下一个破坏窗口（0.x 升 minor、
+  >=1.0 升 major），并在 CHANGELOG 写明迁移方式。
+- 新声明的类型不得再沿用旧做法（公开字段、无 `non_exhaustive`、第三方类型入签名）。
+- `cargo semver-checks` 在 CI 与发布前守住 `mcsup` 自身声明项的存量签名，
+  不要再手工维护类型名单；重导出的内层 crate 项不会穿透 rustdoc 检查，内层
+  公共 API 由评审确认。现有内层 crate 相对 `v0.1.1` 的字段新增等破坏性漂移
+  也归入破坏窗口集中处理。
 
 ### 破坏性变更流程
 
@@ -222,9 +244,13 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
   minor），旧名保留为别名（如 `old = ["new"]`）一个周期。新 feature 不会自动出现在
   下游已显式列出的 feature 列表中，不需要下游改 `Cargo.toml`。
 - 收紧 feature 级联（少拉依赖）兼容；扩大级联视为破坏性变更，因为它破坏「选了
-  哪些 feature 就只拉哪些依赖」的承诺。现有 `facade_allow` 与 feature powerset
-  检查保证每项 feature 的依赖闭包真实且各组合可编译。
+  哪些 feature 就只拉哪些依赖」的承诺。唯一例外是修正「某个 feature 暴露的公共
+  API 引用了它未拉入、下游无法命名的类型」这类缺陷：补齐必需级联属于兼容修复，
+  需在 CHANGELOG 写明。现有 `facade_allow` 与 feature powerset 检查保证每项
+  feature 的依赖闭包真实且各组合可编译。
 - 已有 API 不得被移到更小的 feature 后面；新增 gate 只能用于新增 API。
+- 每个 feature 单独启用时必须能命名其自身公共 API 引用的全部类型；门面
+  `crates/mcsup/tests/facade_surface.rs` 在 feature powerset 下做编译冒烟测试。
 - `default = []` 是契约，1.0 后不得新增默认 feature。
 - 变更 feature 名、级联或暴露面时同步更新本节「Feature 矩阵」与 CHANGELOG。
 
@@ -233,28 +259,37 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
 - MSRV 声明在 `workspace.package.rust-version`、`clippy.toml` 的 `msrv` 与
   `test.yml` 的 `MSRV` 三处（当前 1.89），属于兼容契约：同一 major（0.x 同一
   minor）内不得抬高。需要抬高时按破坏性变更处理并同步三处。
-- 门面不暴露第三方类型，依赖升级不要求下游对齐 tokio / serde 等版本；依赖变更
-  按常规 `deny` 门禁与 CHANGELOG 处理。
+- 新 API 不暴露第三方类型；存量签名中的第三方类型按「存量类型的兼容冻结」清理
+  前不得新增。依赖升级不要求下游对齐 tokio / serde 等版本；依赖变更按常规
+  `deny` 门禁与 CHANGELOG 处理。
 
 ### 自动检查与发布前提
 
-- 审查改动 `crates/**` 的变更与 `publish.yml` 发布前运行
-  `cargo-semver-checks --all-features --baseline <最近发布 tag>`；失败按破坏性变更
-  处理（补弃用包装或升版本），工具未覆盖的边角由评审确认。
-- feature 契约用机器对比最近发布 tag 的 feature 名清单：删除 / 改名失败，新增通过；
-  现有 `scripts/check-architecture.sh` 的 `facade_allow` 与 feature powerset 检查
-  继续保留。
-- `crates/mcsup/examples/kit.rs` 是最小下游用法冒烟测试；发布前用最小 feature
-  组合编译一次。
-- semver 检查放在 CI 与发布流程，不加入本地 `scripts/check.sh`，保持日常开发速度；
-  本地只在提交前按下方检查表自查。
+- `sh scripts/check-api-contract.sh`：对比基线（默认最新 `v*` tag）的门面 feature
+  名、`default` 是否仍为空、MSRV 是否抬高；检测到破坏性契约变更时要求版本按
+  0.x 升 minor / >=1.0 升 major 推进。脚本不编译，已接入本地 `scripts/check.sh`
+  的 `api-contract` 步骤、CI 与发布预检。
+- `sh scripts/check-semver.sh`：以最新发布 tag 为基线运行
+  `cargo semver-checks check-release --all-features --baseline-rev <tag> --package mcsup`，
+  检查 `mcsup` 自身声明的 `bootstrap` / `kit` / `remote` 等公共项。跨 crate
+  重导出的内层项不穿透 rustdoc 检查，内层 API 改动需评审（必要时手工加
+  `--workspace` 核对）。失败按破坏性变更处理（补弃用包装或升版本），工具未覆盖
+  的边角由评审确认。检查放在 CI 的 `api` job 与 `publish.yml` 预检，不加入本地
+  `scripts/check.sh`，保持日常开发速度。
+- `scripts/check-architecture.sh` 的 `facade_allow` 与 feature powerset 检查继续
+  保留，保证各 feature 依赖闭包真实且所有组合可编译。
+- `crates/mcsup/examples/kit.rs` 是最小下游用法冒烟测试；
+  `crates/mcsup/tests/facade_surface.rs` 在单 feature 组合下验证公共签名中的类型
+  都可经门面命名。
+- 本地提交前仍按下方检查表自查；CI 结果以手动触发 `test.yml` 的 `api` job 为准。
 
 ### 0.x 与 1.0
 
 - 当前为 0.x：破坏性变更升 minor，patch 只放修复与兼容新增；仍优先走弃用包装。
 - 发布 1.0 前一次性收口：审 `McsupBuilder` / `Mcsup` / `kit` 五个访问器及
-  `protocol` 公共类型，把可扩展签名调整为 Options / Builder，补齐
-  `#[non_exhaustive]`，接入 semver 检查与 feature 契约检查。
+  `protocol` 公共类型，把可扩展签名调整为 Options / Builder，按「存量类型的
+  兼容冻结」在升 minor / major 的破坏窗口补齐 `#[non_exhaustive]` 与第三方类型
+  替换，并确认 semver 检查与 feature 契约检查已接入。
 - 1.0 后严格 semver：破坏性变更只允许在 major，且必须经过弃用周期与迁移说明。
 
 ### 明确不做
@@ -268,11 +303,13 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
 
 ```
 [ ] 是否能只新增不改？旧 API 是否能用弃用包装转发？
-[ ] 公开枚举、结构体是否遵守 non_exhaustive / 封闭枚举规则？
+[ ] 新声明的枚举 / 结构体是否遵守 non_exhaustive / 封闭枚举规则？
+[ ] 是否误改了存量类型（补属性、加字段、替换第三方类型）？应留到破坏窗口
 [ ] feature 名、级联、暴露面是否只增不改？default 是否仍为空？
+[ ] feature 单独启用时其公共 API 引用的类型是否都能命名？
 [ ] MSRV 是否未变？版本号是否按 0.x minor / 1.x major 规则推进？
 [ ] CHANGELOG 是否写明迁移方式与升级注意？
-[ ] CI 的 semver 与 feature 契约检查是否通过？
+[ ] 本地 scripts/check.sh 与 CI 的 semver / feature 契约检查是否通过？
 ```
 
 ## 任务级接口（kit）
@@ -501,20 +538,27 @@ port     = ["dep:port", "domain"]
 protocol = ["dep:protocol", "auth", "port"]
 service  = ["dep:service", "port"]
 backup   = ["dep:backup", "port"]
-backend  = ["dep:backend", "port"]
+backend  = ["dep:backend", "backup", "port", "protocol", "runtime", "transport"]
 file     = ["dep:file", "port"]
 java     = ["dep:java", "port"]
 modkit   = ["dep:modkit", "port"]
+plugin   = ["dep:plugin", "port", "protocol"]
 provider = ["dep:provider", "port"]
 storage  = ["dep:storage", "port", "auth"]  # 密钥静态加密要机器密钥
 runtime  = ["dep:runtime", "port", "protocol"]
 transport = ["dep:transport", "protocol"]
 auth     = ["dep:auth"]
 bootstrap = ["storage", "service", "backup", "backend", "file", "java",
-             "modkit", "provider", "runtime", "port", "protocol", "transport"]
-kit      = ["bootstrap"]        # 任务级接口：只加编排，不加内层 crate
-remote    = ["bootstrap", "transport", "runtime", "auth", "service", "protocol"]
+             "modkit", "plugin", "provider", "runtime", "port", "protocol",
+             "transport"]
+kit      = ["bootstrap", "plugin"]  # 任务级接口：只加编排，不额外拉内层 crate
+remote    = ["bootstrap", "transport", "runtime", "auth", "service",
+             "protocol", "plugin", "dep:thiserror", "dep:tracing", "dep:tokio",
+             "dep:serde", "dep:serde_json"]
 ```
+
+`backend` 级联 `protocol` / `transport` / `runtime` / `backup` 是因为其远端公共
+API 的签名直接出现这些类型，只拉 `dep:backend` 时下游无法命名它们。
 
 级联规则：feature 引用同级 feature，被引用者带出其可选依赖——只要
 `mcsup::port` 可命名，`mcsup::domain` 必可命名。每新增一个内层 crate，

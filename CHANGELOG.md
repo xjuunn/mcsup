@@ -89,6 +89,22 @@
   只增不改、破坏性变更走 `#[deprecated]` 包装与 CHANGELOG 迁移说明，feature
   只增不删，MSRV 不抬高；`AGENTS.md`、`CONTRIBUTING.md` 与开发流程完成标准
   同步加入对应检查项。
+- 补齐门面 `backend` feature 级联：`backend` 的远端公共 API 签名引用
+  `protocol` / `transport` / `runtime` / `backup` 类型，只启用 `backend` 时
+  下游现在可经门面命名它们；`kit` 同步级联 `plugin`，`docs/embedding.md` 的
+  Feature 矩阵按实际清单更新。存量未 `#[non_exhaustive]` / 含公共字段或第三方
+  类型的公开 API 明确为「兼容冻结」，只在下一个破坏窗口调整。
+- 新增 `scripts/check-api-contract.sh` 与 `scripts/check-semver.sh`：前者对比
+  最近发布 tag 校验门面 feature 名、`default` 与 workspace MSRV 并检查破坏性
+  变更的版本边界，已接入 `scripts/check.sh` 的 `api-contract` 步骤；后者运行
+  `cargo semver-checks` 校验 `mcsup` 自身声明的公共项（支持 `--baseline`）。
+  CI `api` job 已纳入 `required`，与 `publish.yml` 预检接入两项检查，并先执行
+  `check-architecture.sh` 与全量编译；semver 工具改用预编译安装动作以缩短 CI。
+  新增 `crates/mcsup/tests/facade_surface.rs` 在 feature powerset 下验证
+  `backend` / `kit` / `remote` 单 feature 公共签名类型可命名。
+- `provider::curseforge` 重导出 `ModSearch`，命令搜索公开类型不再只能经内部
+  模块路径命名；`testkit` 的故障 builder 从 glob 重导出改为显式导出四个
+  supervisor 函数。
 - 交互式 setup 可回填的路径从「交互式字段」放宽到「交互式字段 + 未作为 setup
   字段提问的 config 字符串叶子」：扫码登录顺带返回的服务端基址等值直接写入
   配置，不会作为 setup 字段单独提问，能自动获取的值不再要求用户手填；普通
