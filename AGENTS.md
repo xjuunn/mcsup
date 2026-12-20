@@ -351,12 +351,27 @@ Backend 只回答「在哪里执行」，不回答「能不能执行」——后
 为了方便 → clone 大量数据
 ```
 
+# 公共 API 与 feature 兼容
+
+`mcsup` 门面是唯一稳定承诺面；内层 crate 随门面锁步发布，不单独承诺稳定。
+非 pub 实现与私有模块可自由重构，但经门面可达的公共项属于公共 API。
+
+- 公共 API 与 feature 变更遵守 `docs/embedding.md` 的「API 兼容与版本策略」。
+- 优先只增不改：需要扩展的函数用选项结构体 + `#[non_exhaustive]`；
+  需要宿主实现的 trait 新增方法给默认实现；不暴露第三方类型。
+- 破坏性变更先加 `#[deprecated]` 薄包装，至少跨一个 minor 周期；删除只能在
+  major（0.x 时 minor），并写 CHANGELOG 迁移说明。
+- 同一 major（0.x 同一 minor）内：封闭处置型枚举不加变体、MSRV 不抬高、
+  feature 只增不删（旧名留别名）、`default` 保持为空。
+- 版本经 `scripts/bump-version.sh` 锁步推进；semver 检查放在 CI 与发布流程，
+  不加入本地 `scripts/check.sh`。
+
 # 详细规范索引
 
 | 文件 | 内容 | 何时读 |
 | --- | --- | --- |
 | `docs/architecture.md` | 项目范围；目录结构；各架构层职责、边界和领域模型；Domain Event、状态机；依赖模型 | 判断某段代码属于哪个层、某个类型该放在哪个模块时 |
-| `docs/embedding.md` | 第三方启动器集成方式；Port/Adapter 能力注入；公开 API 约束；CLI 机器契约；crates.io 分发形态和 Feature 矩阵 | 设计库对外接口、实现能力注入、处理发布与打包时 |
+| `docs/embedding.md` | 第三方启动器集成方式；Port/Adapter 能力注入；公开 API 约束；API 兼容与版本策略；Feature 契约；CLI 机器契约；crates.io 分发形态和 Feature 矩阵 | 设计库对外接口、改动公开 API 或 feature、实现能力注入、处理发布与打包时 |
 | `docs/development-workflow.md` | 开发流程、代码质量门禁、完成标准、任务交付流程、提交信息规范 | 规划一次开发任务、判断任务是否完成、规范提交信息时 |
 | `docs/tui.md` | TUI 设计：模式、键位、页面菜单、鼠标点击能力要求（新功能必须接入点击并适配界面）、快捷键架构 | 设计、实现或调整 TUI 键位与交互时 |
 | `docs/principles.md` | 最终开发原则、Agent 最终行为准则 | 判断某个设计取舍是否合理时 |

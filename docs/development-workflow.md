@@ -174,7 +174,9 @@ MSRV 声明在三处：`[workspace.package] rust-version`、`clippy.toml` 的
 `msrv`、`test.yml` 的 `msrv` job（其 `env.MSRV`，工具链与
 `RUSTUP_TOOLCHAIN` 都取自它）。三者必须同值；升版本时一起改，漏改会让
 msrv job 报「rustc X 不被这些包支持」而不是给出兼容性结论。CI 的 `msrv`
-job 里有一步显式比对这三处，不一致当场失败。
+job 里有一步显式比对这三处，不一致当场失败。MSRV 属于兼容契约，同一
+major（0.x 同一 minor）内不得抬高；需要抬高时按破坏性变更处理，规则见
+`docs/embedding.md` 的「API 兼容与版本策略」。
 
 `e2e` 单独成步（`scripts/check-e2e.sh`），跑 `apps/cli/tests/cli_e2e.rs`：真实
 二进制 + 真实临时目录，断言命令串起来之后注册表与磁盘是否一致。只改文档时可
@@ -227,6 +229,8 @@ hooks 只有执行过 `scripts/init.sh` 才生效（它配置 `core.hooksPath=.g
 [ ] Unit / Integration / Failure Path / Edge Case 测试完整
 [ ] 新增或改动的用户可见路径有端到端覆盖（`apps/cli/tests/cli_e2e.rs`）
 [ ] 没有无意义重构，没有破坏已有功能
+[ ] 公共 API / feature 变更遵守 docs/embedding.md 的 API 兼容与版本策略，
+    CHANGELOG 已写迁移说明
 [ ] 已与 origin/master 对齐（冲突在开工时消掉，不是合入时）
 [ ] scripts/check.sh 通过
 ```

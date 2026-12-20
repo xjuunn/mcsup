@@ -172,6 +172,109 @@ impl Mcsup {
 - 需要宿主实现的 trait 不加 sealed。
 - 不使用 glob 重导出（`pub use crate::runtime::*` 会把内部结构变成公共 API）。
 
+## API 兼容与版本策略
+
+同一 major 版本内（1.0 之前为同一 minor）更新 `mcsup`，下游项目应当只需更新版本，
+源码保持编译通过，最多出现弃用警告。公共 API 与 feature 都按语义化版本处理。
+
+### 稳定承诺边界
+
+| 层级 | 范围 | 承诺 |
+| --- | --- | --- |
+| 稳定契约 | `mcsup` 门面：`bootstrap` / `McsupBuilder` / `Mcsup`、`kit` 五个领域访问器、`protocol` 类型、`domain` 公共数据模型 | 严格 semver；破坏性变更只在 major（0.x 时 minor） |
+| 高级实现 | 门面重导出的内层模块公共项（`runtime` / `storage` / `java` / `provider` / `backup` / `modkit` / `transport` / `backend` / `file`） | 随门面 semver；不承诺内层 package 的独立版本兼容，不推荐下游直接依赖 `mcsup-*`；非 pub 实现与私有模块可自由重构 |
+| 实验 | 文档标注为 unstable 的新领域或演化中能力 | 文档标注不稳定；变更仍遵守同一版本规则，稳定前不写入示例与对外承诺 |
+
+crates.io 要求内层 crate 随门面发布，不等于对内层单独做稳定承诺。下游只依赖
+`mcsup`，由门面 feature 锁步带出内层版本；直接依赖 `mcsup-*` 属于高级用法。
+
+### 兼容优先的 API 形态
+
+- 需要扩展的函数用选项结构体（`#[non_exhaustive]` + `Default` / Builder）承接新增字段，
+  禁止追加位置参数；选项结构体字段用 `Option` 表示「本次不覆盖」。
+- 公开枚举默认 `#[non_exhaustive]`。封闭的「处置型」枚举在同一 major（0.x 同一
+  minor）内不得新增变体——下游可能穷举匹配，新增即编译破坏；需提前改为
+  `#[non_exhaustive]` 或留到 major。
+- 需要宿主实现的 trait 新增方法必须给默认实现，且保持不 sealed；内部 trait 可 sealed。
+- 公共 API 不暴露第三方类型，不使用 glob 重导出，不改变已公开模块路径（要移动必须
+  通过弃用包装或留到 major）。
+- `protocol` 只新增字段不删除旧字段，变更走 `schema` 与 `PROTOCOL_VERSION`；CLI JSON
+  行类型形状由快照测试钉住；REST 保持 `/api/v1`。
+- 纯新增（新函数、新类型、新 feature、`#[non_exhaustive]` 新变体）属于兼容变更。
+
+### 破坏性变更流程
+
+默认顺序是兼容改造，而不是直接换签名：
+
+1. 新增新 API；旧 API 保留为纯转发的薄包装，标
+   `#[deprecated(since = "...", note = "use ...")]`。
+2. CHANGELOG 的「变更」或「升级注意」写明迁移方式与替代用法。
+3. 删除时机：0.x 至少在下一个 minor 之后；1.0 后只能在下一个 major 删除。
+4. 确实无法兼容包装时：0.x 破坏性变更升 minor，1.0 后破坏性变更升 major；版本经
+   `scripts/bump-version.sh` 锁步推进，禁止单独改内层 crate 版本。
+5. 行为变化（编译兼容但语义改变）同样写进 CHANGELOG，不当作内部重构静默发布。
+
+### Feature 契约
+
+feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的一部分：
+
+- 只增不改：新增 feature 是兼容变更；删除或重命名 feature 只能在 major（0.x 时
+  minor），旧名保留为别名（如 `old = ["new"]`）一个周期。新 feature 不会自动出现在
+  下游已显式列出的 feature 列表中，不需要下游改 `Cargo.toml`。
+- 收紧 feature 级联（少拉依赖）兼容；扩大级联视为破坏性变更，因为它破坏「选了
+  哪些 feature 就只拉哪些依赖」的承诺。现有 `facade_allow` 与 feature powerset
+  检查保证每项 feature 的依赖闭包真实且各组合可编译。
+- 已有 API 不得被移到更小的 feature 后面；新增 gate 只能用于新增 API。
+- `default = []` 是契约，1.0 后不得新增默认 feature。
+- 变更 feature 名、级联或暴露面时同步更新本节「Feature 矩阵」与 CHANGELOG。
+
+### MSRV 与依赖
+
+- MSRV 声明在 `workspace.package.rust-version`、`clippy.toml` 的 `msrv` 与
+  `test.yml` 的 `MSRV` 三处（当前 1.89），属于兼容契约：同一 major（0.x 同一
+  minor）内不得抬高。需要抬高时按破坏性变更处理并同步三处。
+- 门面不暴露第三方类型，依赖升级不要求下游对齐 tokio / serde 等版本；依赖变更
+  按常规 `deny` 门禁与 CHANGELOG 处理。
+
+### 自动检查与发布前提
+
+- 审查改动 `crates/**` 的变更与 `publish.yml` 发布前运行
+  `cargo-semver-checks --all-features --baseline <最近发布 tag>`；失败按破坏性变更
+  处理（补弃用包装或升版本），工具未覆盖的边角由评审确认。
+- feature 契约用机器对比最近发布 tag 的 feature 名清单：删除 / 改名失败，新增通过；
+  现有 `scripts/check-architecture.sh` 的 `facade_allow` 与 feature powerset 检查
+  继续保留。
+- `crates/mcsup/examples/kit.rs` 是最小下游用法冒烟测试；发布前用最小 feature
+  组合编译一次。
+- semver 检查放在 CI 与发布流程，不加入本地 `scripts/check.sh`，保持日常开发速度；
+  本地只在提交前按下方检查表自查。
+
+### 0.x 与 1.0
+
+- 当前为 0.x：破坏性变更升 minor，patch 只放修复与兼容新增；仍优先走弃用包装。
+- 发布 1.0 前一次性收口：审 `McsupBuilder` / `Mcsup` / `kit` 五个访问器及
+  `protocol` 公共类型，把可扩展签名调整为 Options / Builder，补齐
+  `#[non_exhaustive]`，接入 semver 检查与 feature 契约检查。
+- 1.0 后严格 semver：破坏性变更只允许在 major，且必须经过弃用周期与迁移说明。
+
+### 明确不做
+
+- 不默认维护并行主版本；只有大重设计才评估双版本线。
+- 不对每个内层 crate 单独承诺稳定，不为内层重复维护兼容层。
+- 不为「可能变化」预建实验 feature 或抽象层。
+- 不做手工公共 API 快照比对；semver 检查与真实示例编译已覆盖。
+
+### 公共 API / feature 变更检查表
+
+```
+[ ] 是否能只新增不改？旧 API 是否能用弃用包装转发？
+[ ] 公开枚举、结构体是否遵守 non_exhaustive / 封闭枚举规则？
+[ ] feature 名、级联、暴露面是否只增不改？default 是否仍为空？
+[ ] MSRV 是否未变？版本号是否按 0.x minor / 1.x major 规则推进？
+[ ] CHANGELOG 是否写明迁移方式与升级注意？
+[ ] CI 的 semver 与 feature 契约检查是否通过？
+```
+
 ## 任务级接口（kit）
 
 门面除了「装配」（`Mcsup`），还提供「一次调用完成一条任务」（`Kit`）。
@@ -380,7 +483,8 @@ Cargo 禁止同一 workspace 内出现同名 package，所以发布库叫 `mcsup
 - 版本锁步：内层与门面共用 `workspace.version` 一起 bump，避免同名类型
   跨版本不兼容；内层互依的 `version` 字面量由 `scripts/bump-version.sh`
   与根版本一并推进。
-- 内层一经发布即成公共 API，跨层重构受 semver 约束。
+- 内层随门面锁步发布；经门面可达的公共项受门面 semver 约束，非 pub 实现与
+  私有模块可自由重构。稳定承诺边界见「API 兼容与版本策略」一节。
 
 ### Feature 矩阵
 
@@ -419,6 +523,9 @@ remote    = ["bootstrap", "transport", "runtime", "auth", "service", "protocol"]
 feature 级联、`lib.rs` 的 `pub use`。内层互依同样使用
 `package = "mcsup-*", version, path`；`scripts/bump-version.sh` 负责同步
 根版本与这些 version 字面量。
+
+feature 名、级联与暴露面属于公共 API，变更规则见「API 兼容与版本策略」的
+Feature 契约一节。
 
 组合 feature 现有三个：`bootstrap`（默认组合根，见下）、`kit`（任务级接口）、
 `remote`（被连接端）。三者都已加入 `facade_allow`，`check-architecture.sh` 的

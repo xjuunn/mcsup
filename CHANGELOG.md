@@ -84,6 +84,11 @@
 
 ### 变更
 
+- 公共 API 与 feature 兼容规则写入 `docs/embedding.md` 的「API 兼容与版本
+  策略」：稳定承诺只覆盖 `mcsup` 门面，同一 major（0.x 同一 minor）内优先
+  只增不改、破坏性变更走 `#[deprecated]` 包装与 CHANGELOG 迁移说明，feature
+  只增不删，MSRV 不抬高；`AGENTS.md`、`CONTRIBUTING.md` 与开发流程完成标准
+  同步加入对应检查项。
 - 交互式 setup 可回填的路径从「交互式字段」放宽到「交互式字段 + 未作为 setup
   字段提问的 config 字符串叶子」：扫码登录顺带返回的服务端基址等值直接写入
   配置，不会作为 setup 字段单独提问，能自动获取的值不再要求用户手填；普通
