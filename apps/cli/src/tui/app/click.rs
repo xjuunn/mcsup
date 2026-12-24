@@ -89,6 +89,11 @@ impl App {
                 }
             }
             ClickTarget::PickerChoose(index) => self.picker_choose(index),
+            ClickTarget::PickerPage(page) => {
+                if let Some(Modal::Picker { picker, purpose }) = self.modal.take() {
+                    self.on_picker_page(picker, purpose, page);
+                }
+            }
             ClickTarget::BackupToggle(index) => {
                 if self.tab == Tab::Backups
                     && self.backup_pane == super::BackupPane::Snapshots

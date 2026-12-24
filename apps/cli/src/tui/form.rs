@@ -641,6 +641,26 @@ fn cycle_choice(field: &mut Field, delta: isize) {
     field.value.clone_from(&options[next].value);
 }
 
+/// 分页信息（仅远端分页列表使用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PickerPagination {
+    /// 当前页（0 起）
+    pub(crate) page: usize,
+    /// 每页条数
+    pub(crate) page_size: usize,
+    /// 匹配总数
+    pub(crate) total: u64,
+}
+
+/// 列表末尾的分页导航项
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PickerPageNav {
+    /// 上一页（目标页）
+    Prev(usize),
+    /// 下一页（目标页）
+    Next(usize),
+}
+
 /// 列表选择浮层：顶部过滤输入 + 可滚动列表，可显示「加载中」
 pub(crate) struct Picker {
     /// 标题
@@ -649,7 +669,7 @@ pub(crate) struct Picker {
     pub(crate) items: Vec<String>,
     /// 顶部过滤输入
     filter: Filter,
-    /// 当前选中下标（相对过滤后的列表）
+    /// 当前选中下标（相对过滤后的列表 + 末尾分页项）
     pub(crate) selected: usize,
     /// 是否正在加载候选项
     pub(crate) loading: bool,
@@ -657,6 +677,8 @@ pub(crate) struct Picker {
     pub(crate) error: Option<String>,
     /// 过滤框非空时回车改为触发远端搜索（整合包等需要联网检索的列表）
     pub(crate) search_on_enter: bool,
+    /// 远端分页信息（`None` = 非分页列表）
+    pagination: Option<PickerPagination>,
     /// 列表滚动视口
     pub(crate) scroll: super::widgets::ListScrollState,
 }
@@ -671,6 +693,8 @@ pub(crate) enum PickerOutcome {
     Choose(String),
     /// 用当前过滤文本发起远端搜索
     Search(String),
+    /// 跳转到分页列表的某一页
+    Page(usize),
 }
 
 impl Picker {
@@ -684,6 +708,7 @@ impl Picker {
             loading: false,
             error: None,
             search_on_enter: false,
+            pagination: None,
             scroll: super::widgets::ListScrollState::new(),
         }
     }
@@ -696,6 +721,7 @@ impl Picker {
         self.selected = 0;
         self.loading = true;
         self.error = None;
+        self.pagination = None;
     }
 
     /// 加载完成，填入候选项
@@ -705,6 +731,48 @@ impl Picker {
         self.selected = 0;
         self.loading = false;
         self.error = None;
+        self.pagination = None;
+    }
+
+    /// 加载完成，填入分页候选项
+    pub(crate) fn set_paginated_items(
+        &mut self,
+        items: Vec<String>,
+        page: usize,
+        page_size: usize,
+        total: u64,
+    ) {
+        self.items = items;
+        self.filter.reset();
+        self.selected = 0;
+        self.loading = false;
+        self.error = None;
+        self.pagination = Some(PickerPagination {
+            page,
+            page_size: page_size.max(1),
+            total,
+        });
+    }
+
+    /// 列表末尾的分页导航项（上一页在前、下一页在后）
+    pub(crate) fn page_nav(&self) -> Vec<PickerPageNav> {
+        let Some(pagination) = self.pagination else {
+            return Vec::new();
+        };
+        let mut nav = Vec::new();
+        if pagination.page > 0 {
+            nav.push(PickerPageNav::Prev(pagination.page - 1));
+        }
+        let consumed = (pagination.page as u64 + 1).saturating_mul(pagination.page_size as u64);
+        if consumed < pagination.total {
+            nav.push(PickerPageNav::Next(pagination.page + 1));
+        }
+        nav
+    }
+
+    /// 列表总行数（过滤后的候选项 + 分页导航项）
+    pub(crate) fn row_count(&self) -> usize {
+        self.filtered().len() + self.page_nav().len()
     }
 
     /// 加载失败
@@ -762,9 +830,11 @@ impl Picker {
                         PickerOutcome::None
                     }
                     KeyCode::End => {
-                        self.selected = self.filtered().len().saturating_sub(1);
+                        self.selected = self.row_count().saturating_sub(1);
                         PickerOutcome::None
                     }
+                    KeyCode::PageUp | KeyCode::Char('[') => self.page_outcome(-1),
+                    KeyCode::PageDown | KeyCode::Char(']') => self.page_outcome(1),
                     _ => PickerOutcome::None,
                 },
                 FilterOutcome::Changed | FilterOutcome::Cancelled => {
@@ -803,17 +873,60 @@ impl Picker {
                 PickerOutcome::None
             }
             KeyCode::End => {
-                self.selected = self.filtered().len().saturating_sub(1);
+                self.selected = self.row_count().saturating_sub(1);
                 PickerOutcome::None
             }
+            KeyCode::PageUp | KeyCode::Char('[') => self.page_outcome(-1),
+            KeyCode::PageDown | KeyCode::Char(']') => self.page_outcome(1),
             KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
                 if let outcome @ PickerOutcome::Search(_) = self.search_if_needed() {
                     return outcome;
+                }
+                let filtered_len = self.filtered().len();
+                if self.selected >= filtered_len {
+                    let nav = self.page_nav();
+                    return match nav.get(self.selected - filtered_len) {
+                        Some(PickerPageNav::Prev(page) | PickerPageNav::Next(page)) => {
+                            PickerOutcome::Page(*page)
+                        }
+                        None => PickerOutcome::None,
+                    };
                 }
                 let chosen = self.filtered().get(self.selected).map(|s| (*s).clone());
                 chosen.map_or(PickerOutcome::None, PickerOutcome::Choose)
             }
             _ => PickerOutcome::None,
+        }
+    }
+
+    fn page_outcome(&self, delta: isize) -> PickerOutcome {
+        let Some(pagination) = self.pagination else {
+            return PickerOutcome::None;
+        };
+        let target = if delta < 0 {
+            pagination.page.checked_sub(1)
+        } else {
+            pagination.page.checked_add(1)
+        };
+        let Some(page) = target else {
+            return PickerOutcome::None;
+        };
+        let page_count = usize::try_from(
+            pagination
+                .total
+                .div_ceil(pagination.page_size as u64)
+                .max(1),
+        )
+        .unwrap_or(usize::MAX);
+        let valid = if delta < 0 {
+            page < pagination.page
+        } else {
+            page > pagination.page && page < page_count
+        };
+        if valid {
+            PickerOutcome::Page(page)
+        } else {
+            PickerOutcome::None
         }
     }
 
@@ -828,7 +941,7 @@ impl Picker {
     }
 
     fn move_by(&mut self, delta: isize) {
-        let n = self.filtered().len();
+        let n = self.row_count();
         if n == 0 {
             return;
         }
@@ -1522,6 +1635,43 @@ mod tests {
         ));
         assert!(matches!(
             p.handle(chord(KeyCode::Enter)),
+            PickerOutcome::None
+        ));
+    }
+
+    #[test]
+    fn picker_paginated_nav_rows_and_hotkeys() {
+        let mut p = Picker::new("t", Vec::new());
+        p.set_paginated_items(vec!["a".to_owned(), "b".to_owned()], 0, 2, 5);
+        assert_eq!(p.page_nav(), vec![PickerPageNav::Next(1)]);
+        assert!(matches!(
+            p.handle(chord(KeyCode::PageDown)),
+            PickerOutcome::Page(1)
+        ));
+        p.handle(chord(KeyCode::End));
+        assert!(matches!(
+            p.handle(chord(KeyCode::Enter)),
+            PickerOutcome::Page(1)
+        ));
+        p.set_paginated_items(vec!["c".to_owned(), "d".to_owned()], 1, 2, 5);
+        assert_eq!(
+            p.page_nav(),
+            vec![PickerPageNav::Prev(0), PickerPageNav::Next(2)]
+        );
+        p.handle(chord(KeyCode::End));
+        p.handle(chord(KeyCode::Up));
+        assert!(matches!(
+            p.handle(chord(KeyCode::Enter)),
+            PickerOutcome::Page(0)
+        ));
+        assert!(matches!(
+            p.handle(chord(KeyCode::PageUp)),
+            PickerOutcome::Page(0)
+        ));
+        p.set_paginated_items(vec!["e".to_owned()], 2, 2, 5);
+        assert_eq!(p.page_nav(), vec![PickerPageNav::Prev(1)]);
+        assert!(matches!(
+            p.handle(chord(KeyCode::PageDown)),
             PickerOutcome::None
         ));
     }

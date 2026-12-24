@@ -517,15 +517,17 @@ pub(crate) fn credential_vault_at(path: PathBuf) -> CredentialVault {
 /// 供 `McsupBuilder` 的三个仓库注入口使用；无远端时与 [`open_mcsup`]
 /// 完全等价（组合仓库空远端透传，但省掉配置读取更干净）。
 pub(crate) fn open_mcsup_with_remotes() -> Result<Mcsup> {
-    open_mcsup_with_remotes_with(true)
+    open_mcsup_with_remotes_with(true).map(|(mc, _)| mc)
 }
 
-/// TUI 启动用：带远端缓存但不拉起后台刷新、不提前碰钥匙串
-pub(crate) fn open_mcsup_with_remotes_cached() -> Result<Mcsup> {
+/// TUI 启动用：同时返回组合根与远端成员（建服 / 安装需要按来源路由到远端写接口）
+///
+/// 带远端缓存但不拉起后台刷新、不提前碰钥匙串。
+pub(crate) fn open_mcsup_with_remotes_cached_with_members() -> Result<(Mcsup, RemoteMembers)> {
     open_mcsup_with_remotes_with(false)
 }
 
-fn open_mcsup_with_remotes_with(spawn_refresh: bool) -> Result<Mcsup> {
+fn open_mcsup_with_remotes_with(spawn_refresh: bool) -> Result<(Mcsup, RemoteMembers)> {
     let data_dir = config::platform_data_dir();
     let cfg = ConfigFile::locate(None).load()?;
     let members = if spawn_refresh {
@@ -534,8 +536,9 @@ fn open_mcsup_with_remotes_with(spawn_refresh: bool) -> Result<Mcsup> {
         remote_members_cached(&cfg)
     };
     if members.is_empty() {
-        return open_mcsup();
+        return Ok((open_mcsup()?, RemoteMembers::empty()));
     }
+    let exposed_members = members.clone();
     let store = open_store()?;
     let combined_servers = Arc::new(CombinedServerRepository::new(
         store.clone(),
@@ -586,7 +589,7 @@ fn open_mcsup_with_remotes_with(spawn_refresh: bool) -> Result<Mcsup> {
         )))
         .build(&data_dir)
         .context("装配 mcsup 组合根（含远端）")?;
-    Ok(mc)
+    Ok((mc, exposed_members))
 }
 
 /// 装配 `ServerRegistry`（组合仓库版：本地 + 已配对远端）

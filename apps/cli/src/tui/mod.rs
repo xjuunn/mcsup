@@ -45,11 +45,12 @@ mod snapshot_tests;
 ///
 /// 终端初始化或运行失败时返回错误
 pub(crate) fn start(inline: bool, lang: crate::locale::Lang) -> anyhow::Result<()> {
-    let mc = std::sync::Arc::new(crate::bootstrap::open_mcsup_with_remotes_cached()?);
+    let (mc, members) = crate::bootstrap::open_mcsup_with_remotes_cached_with_members()?;
+    let mc = std::sync::Arc::new(mc);
     let exe = std::env::current_exe()?;
     let handle = tokio::runtime::Handle::current();
     let (tx, rx) = std::sync::mpsc::channel();
     let source: Box<dyn data::DataSource> =
-        Box::new(live::LiveSource::new(mc, exe, handle, tx, lang));
+        Box::new(live::LiveSource::new(mc, members, exe, handle, tx, lang));
     run::run(inline, source, rx, lang)
 }

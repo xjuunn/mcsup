@@ -123,20 +123,56 @@ pub(crate) trait DataSource {
     fn variant_choices(&self) -> Vec<String> {
         Vec::new()
     }
+    /// 指定工作区（选择器；`None` = 当前工作区）下的可选变体
+    ///
+    /// 默认复用本地 [`Self::variant_choices`]；远端工作区由实现层按对端能力覆盖。
+    fn variant_choices_for(&self, _workspace: Option<&str>) -> Vec<String> {
+        self.variant_choices()
+    }
     /// 变体标签对应的整合包来源名；非整合包返回 `None`
     fn modpack_source_of(&self, _variant: &str) -> Option<String> {
         None
     }
+    /// 指定工作区下的变体标签 → 整合包来源名
+    fn modpack_source_of_for(&self, _workspace: Option<&str>, variant: &str) -> Option<String> {
+        self.modpack_source_of(variant)
+    }
     /// 拉取某变体的版本列表（异步：结果经消息回填）
     fn request_versions(&self, _variant: &str) {}
+    /// 指定工作区下拉取某变体的版本列表（异步）
+    fn request_versions_for(&self, _workspace: Option<&str>, variant: &str) {
+        self.request_versions(variant);
+    }
     /// 拉取整合包列表（异步：结果经消息回填；`keyword` 为空即推荐列表）
-    fn request_modpacks(&self, _source: &str, _keyword: Option<&str>) {}
+    fn request_modpacks(
+        &self,
+        _source: &str,
+        _keyword: Option<&str>,
+        _page: usize,
+        _page_size: usize,
+    ) {
+    }
     /// 拉取某整合包的版本列表（异步）
     fn request_modpack_versions(&self, _source: &str, _project: &str) {}
     /// 新建服务器（异步：登记 + 下载核心，结果经消息回填）
     fn server_create(&self, _name: &str, _version: &str, _variant: &str) {}
+    /// 指定工作区下新建服务器（异步）
+    fn server_create_in(&self, _workspace: Option<&str>, name: &str, version: &str, variant: &str) {
+        self.server_create(name, version, variant);
+    }
     /// 用整合包新建服务器（异步：取回清单 + 装加载器 + 铺文件，结果经消息回填）
     fn server_create_modpack(&self, _name: &str, _source: &str, _project: &str, _version: &str) {}
+    /// 指定工作区下用整合包新建服务器（异步）
+    fn server_create_modpack_in(
+        &self,
+        _workspace: Option<&str>,
+        name: &str,
+        source: &str,
+        project: &str,
+        version: &str,
+    ) {
+        self.server_create_modpack(name, source, project, version);
+    }
 
     /// 删除服务器：`purge` 为真时连同磁盘数据一起删（异步不适用，service 同步）
     fn remove_server(&self, _name: &str, _purge: bool) -> Result<String, String> {

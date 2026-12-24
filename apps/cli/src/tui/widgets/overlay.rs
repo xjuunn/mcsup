@@ -993,6 +993,7 @@ fn text_with_cursor(text: &str, cursor: usize) -> String {
     out
 }
 
+#[allow(clippy::too_many_lines)]
 pub(crate) fn picker_modal(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -1002,10 +1003,12 @@ pub(crate) fn picker_modal(
     let width = area.width.min(60);
     let max_list = 10usize;
     let filtered = picker.filtered();
+    let nav = picker.page_nav();
+    let total_rows = filtered.len() + nav.len();
     let content_rows = if picker.loading || picker.error.is_some() {
         1
     } else {
-        filtered.len().clamp(1, max_list)
+        total_rows.clamp(1, max_list)
     };
     // 过滤输入行 + 内容行 + 边框
     let height = u16::try_from(1 + content_rows)
@@ -1050,33 +1053,40 @@ pub(crate) fn picker_modal(
             err.clone(),
             Style::default().fg(ctx.theme.crashed),
         )));
-    } else if filtered.is_empty() {
+    } else if total_rows == 0 {
         lines.push(Line::from(Span::styled(
             crate::i18n::text(ctx.lang, "（无匹配）", "(no matches)"),
             Style::default().fg(ctx.theme.dim),
         )));
     } else {
         let visible = content_rows;
-        let total = filtered.len();
-        let selected_pos = picker.selected.min(total.saturating_sub(1));
-        let (offset, end) = picker.scroll.window(total, selected_pos, visible);
-        for (row, (i, item)) in filtered
-            .iter()
-            .enumerate()
-            .skip(offset)
-            .take(end.saturating_sub(offset))
-            .enumerate()
-        {
+        let selected_pos = picker.selected.min(total_rows.saturating_sub(1));
+        let (offset, end) = picker.scroll.window(total_rows, selected_pos, visible);
+        for row in offset..end {
             let y = content
                 .y
-                .saturating_add(u16::try_from(row).unwrap_or(u16::MAX));
+                .saturating_add(u16::try_from(row - offset).unwrap_or(u16::MAX));
+            let (label, target) = if row < filtered.len() {
+                (filtered[row].clone(), ClickTarget::PickerChoose(row))
+            } else {
+                let nav_index = row - filtered.len();
+                match nav.get(nav_index) {
+                    Some(crate::tui::form::PickerPageNav::Prev(page)) => (
+                        crate::i18n::text(ctx.lang, "‹ 上一页", "‹ previous").to_owned(),
+                        ClickTarget::PickerPage(*page),
+                    ),
+                    Some(crate::tui::form::PickerPageNav::Next(page)) => (
+                        crate::i18n::text(ctx.lang, "下一页 ›", "next ›").to_owned(),
+                        ClickTarget::PickerPage(*page),
+                    ),
+                    None => continue,
+                }
+            };
             if y < content.bottom() {
-                ctx.hits.add(
-                    Rect::new(content.x, y, content.width, 1),
-                    ClickTarget::PickerChoose(i),
-                );
+                ctx.hits
+                    .add(Rect::new(content.x, y, content.width, 1), target);
             }
-            let selected = i == picker.selected;
+            let selected = row == picker.selected;
             let (marker, style) = if selected {
                 (
                     "▸ ",
@@ -1085,10 +1095,12 @@ pub(crate) fn picker_modal(
                         .bg(ctx.theme.accent)
                         .add_modifier(Modifier::BOLD),
                 )
+            } else if row >= filtered.len() {
+                ("  ", Style::default().fg(ctx.theme.dim))
             } else {
                 ("  ", Style::default().fg(ctx.theme.fg))
             };
-            lines.push(Line::from(Span::styled(format!("{marker}{item}"), style)));
+            lines.push(Line::from(Span::styled(format!("{marker}{label}"), style)));
         }
     }
     frame.render_widget(Paragraph::new(lines), content);

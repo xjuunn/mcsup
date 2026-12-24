@@ -129,6 +129,12 @@ pub(crate) enum Msg {
         source: String,
         /// 搜索关键词（`None` 表示推荐列表）
         keyword: Option<String>,
+        /// 当前页（0 起）
+        page: usize,
+        /// 每页条数
+        page_size: usize,
+        /// 匹配总数
+        total: u64,
         /// 结果项
         items: Vec<ChoiceItem>,
         /// 失败原因

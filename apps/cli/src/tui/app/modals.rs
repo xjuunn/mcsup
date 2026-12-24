@@ -8,6 +8,9 @@ use crate::locale::Lang;
 use crate::tui::keys::Mode;
 use std::fmt::Write as _;
 
+/// 整合包搜索每页条数
+const MODPACK_PAGE_SIZE: usize = 20;
+
 /// 可选字段在选择列表中提供的「不设置」文案
 fn unset_label(lang: Lang) -> String {
     pick(lang, "不设置", "unset")
@@ -134,7 +137,29 @@ impl App {
 
     /// 打开建服表单
     pub(super) fn open_server_create(&mut self) {
-        let variants = self.source.variant_choices();
+        self.reset_create_state();
+        match self.source.workspace_choices() {
+            Ok(choices) if choices.len() > 1 => {
+                let (labels, items) = label_choices(choices);
+                self.pending_choices = items;
+                self.modal = Some(Modal::Picker {
+                    picker: Picker::new(pick(self.lang, "选择工作区", "Choose workspace"), labels),
+                    purpose: PickerPurpose::CreateWorkspace,
+                });
+            }
+            Ok(mut choices) if choices.len() == 1 => {
+                self.create_workspace = Some(choices.remove(0).id);
+                self.open_variant_picker();
+            }
+            _ => self.open_variant_picker(),
+        }
+    }
+
+    /// 选定工作区后选择服务端变体
+    fn open_variant_picker(&mut self) {
+        let variants = self
+            .source
+            .variant_choices_for(self.create_workspace.as_deref());
         if variants.is_empty() {
             self.set_toast(pick(
                 self.lang,
@@ -143,7 +168,6 @@ impl App {
             ));
             return;
         }
-        self.reset_create_state();
         self.modal = Some(Modal::Picker {
             picker: Picker::new(pick(self.lang, "选择变体", "Choose variant"), variants),
             purpose: PickerPurpose::CreateVariant,
@@ -180,6 +204,8 @@ impl App {
 
     /// 清空建服 / 选择器中间状态
     pub(super) fn reset_create_state(&mut self) {
+        self.create_workspace = None;
+        self.create_modpack_keyword = None;
         self.create_variant = None;
         self.create_version = None;
         self.create_source = None;
@@ -200,11 +226,24 @@ impl App {
     #[allow(clippy::too_many_lines)] // 向导各步骤的集中转移表
     pub(super) fn on_pick(&mut self, mut picker: Picker, purpose: PickerPurpose, choice: String) {
         match purpose {
+            PickerPurpose::CreateWorkspace => {
+                let Some(item) = self.take_choice(&choice) else {
+                    self.set_toast(pick(self.lang, "无效选择", "invalid choice"));
+                    return;
+                };
+                self.create_workspace = Some(item.id);
+                self.pending_choices.clear();
+                self.open_variant_picker();
+            }
             PickerPurpose::CreateVariant => {
-                if let Some(source) = self.source.modpack_source_of(&choice) {
+                if let Some(source) = self
+                    .source
+                    .modpack_source_of_for(self.create_workspace.as_deref(), &choice)
+                {
                     // 整合包：原地转入整合包搜索，选中项目后再拉版本
                     self.create_variant = Some(choice.clone());
                     self.create_source = Some(source.clone());
+                    self.create_modpack_keyword = None;
                     self.pending_choices.clear();
                     picker.begin_loading(pick(
                         self.lang,
@@ -216,7 +255,8 @@ impl App {
                         picker,
                         purpose: PickerPurpose::CreateModpackProject,
                     });
-                    self.source.request_modpacks(&source, None);
+                    self.source
+                        .request_modpacks(&source, None, 0, MODPACK_PAGE_SIZE);
                 } else {
                     // 普通变体：原地切到「加载中」，版本就绪后在同一个弹窗里显示
                     self.create_variant = Some(choice.clone());
@@ -229,7 +269,8 @@ impl App {
                         picker,
                         purpose: PickerPurpose::CreateVersion,
                     });
-                    self.source.request_versions(&choice);
+                    self.source
+                        .request_versions_for(self.create_workspace.as_deref(), &choice);
                 }
             }
             PickerPurpose::CreateVersion => {
@@ -555,15 +596,46 @@ impl App {
                     return;
                 };
                 self.pending_choices.clear();
+                self.create_modpack_keyword = Some(keyword.to_owned());
                 picker.begin_loading(pick(
                     self.lang,
                     format!("搜索「{keyword}」整合包"),
                     format!("Search modpacks \"{keyword}\""),
                 ));
                 self.modal = Some(Modal::Picker { picker, purpose });
-                self.source.request_modpacks(&source, Some(keyword));
+                self.source
+                    .request_modpacks(&source, Some(keyword), 0, MODPACK_PAGE_SIZE);
             }
             // 其余选择器不支持远端搜索：保持原样，不吞掉按键
+            _ => self.modal = Some(Modal::Picker { picker, purpose }),
+        }
+    }
+
+    /// 整合包搜索翻页：沿用当前关键词重新请求目标页
+    pub(super) fn on_picker_page(
+        &mut self,
+        mut picker: Picker,
+        purpose: PickerPurpose,
+        page: usize,
+    ) {
+        match purpose {
+            PickerPurpose::CreateModpackProject => {
+                let Some(source) = self.create_source.clone() else {
+                    self.set_toast(pick(
+                        self.lang,
+                        "整合包来源丢失，请重新创建",
+                        "modpack source lost; recreate it",
+                    ));
+                    return;
+                };
+                self.pending_choices.clear();
+                let title = picker.title.clone();
+                picker.begin_loading(title);
+                self.modal = Some(Modal::Picker { picker, purpose });
+                let keyword = self.create_modpack_keyword.clone();
+                self.source
+                    .request_modpacks(&source, keyword.as_deref(), page, MODPACK_PAGE_SIZE);
+            }
             _ => self.modal = Some(Modal::Picker { picker, purpose }),
         }
     }
@@ -600,10 +672,14 @@ impl App {
     }
 
     /// 整合包搜索结果就绪：就地填入仍处于加载态的项目选择弹窗
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn on_modpacks(
         &mut self,
         source: &str,
         _keyword: Option<String>,
+        page: usize,
+        page_size: usize,
+        total: u64,
         items: Vec<ChoiceItem>,
         error: Option<String>,
     ) {
@@ -630,7 +706,7 @@ impl App {
             None => {
                 let (labels, items) = label_choices(items);
                 self.pending_choices = items;
-                picker.set_items(labels);
+                picker.set_paginated_items(labels, page, page_size, total);
             }
         }
     }
@@ -1294,6 +1370,7 @@ impl App {
         };
         let source = self.create_source.clone();
         let project = self.create_modpack_project.clone();
+        let workspace = self.create_workspace.clone();
         let title = self
             .create_modpack_title
             .clone()
@@ -1305,15 +1382,21 @@ impl App {
                 format!("正在创建 {name}（{title} {version}）…"),
                 format!("creating {name} ({title} {version})…"),
             ));
-            self.source
-                .server_create_modpack(&name, &source, &project, &version);
+            self.source.server_create_modpack_in(
+                workspace.as_deref(),
+                &name,
+                &source,
+                &project,
+                &version,
+            );
         } else {
             self.set_toast(pick(
                 self.lang,
                 format!("正在创建 {name}（{variant} {version}）…"),
                 format!("creating {name} ({variant} {version})…"),
             ));
-            self.source.server_create(&name, &version, &variant);
+            self.source
+                .server_create_in(workspace.as_deref(), &name, &version, &variant);
         }
     }
 

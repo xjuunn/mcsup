@@ -8,7 +8,138 @@ use super::{
     ServerSettingsService, ServerStatus, ServerVariant, SettingKey, SnapshotStatus, StatusKind,
     TaskObserver, TaskStage, UpdatePlan, VersionId, pick,
 };
+use mcsup::backend::remote::{RemoteMember, RemoteMembers};
+use mcsup::port::Origin;
 use mcsup::service::ModBlocker;
+
+/// 建服目标位置：本地（可指定工作区）或已配对远端上的指定工作区
+pub(super) enum CreateLocation {
+    /// 本地工作区；`None` = 当前工作区
+    Local { workspace: Option<String> },
+    /// 远端成员与远端上的工作区名
+    Remote {
+        member: RemoteMember,
+        workspace: String,
+    },
+}
+
+/// 解析建服工作区选择器到实际执行位置
+///
+/// 选择器来自 TUI 工作区列表（`origin/name` 限定名）；未选择时走本地当前工作区。
+pub(super) fn resolve_create_location(
+    mc: &Mcsup,
+    members: &RemoteMembers,
+    selector: Option<&str>,
+    lang: Lang,
+) -> Result<CreateLocation, String> {
+    let Some(selector) = selector else {
+        return Ok(CreateLocation::Local { workspace: None });
+    };
+    let sourced = mc
+        .workspaces
+        .resolve_sourced(selector)
+        .map_err(|err| err.to_string())?;
+    let workspace = sourced.value.name.as_str().to_owned();
+    match sourced.origin {
+        Origin::Local => Ok(CreateLocation::Local {
+            workspace: Some(workspace),
+        }),
+        Origin::Remote(name) => {
+            let member = members.get(&name).cloned().ok_or_else(|| {
+                pick(
+                    lang,
+                    format!("远端 {name} 未配对或不可用"),
+                    format!("remote {name} is not paired or unavailable"),
+                )
+            })?;
+            Ok(CreateLocation::Remote { member, workspace })
+        }
+    }
+}
+
+/// 在远端工作区登记服务器并安装核心（阻塞；由后台任务调用）
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_remote_and_install(
+    member: &RemoteMember,
+    workspace: &str,
+    name: &str,
+    version: &str,
+    variant: &str,
+    observer: &dyn TaskObserver,
+    tx: &Sender<Msg>,
+    lang: Lang,
+) -> Result<String, String> {
+    let meta = member
+        .servers
+        .create(Some(workspace), name, version, variant, None)
+        .map_err(|err| err.to_string())?;
+    let _ = tx.send(Msg::WorkspaceReload);
+    match member
+        .servers
+        .install_with(meta.name.as_str(), version, observer)
+    {
+        Ok(updated) => Ok(pick(
+            lang,
+            format!(
+                "已在远端 {} 创建服务器 {}（{} {}）",
+                member.name, updated.name, updated.variant, updated.version
+            ),
+            format!(
+                "created server {} on remote {} ({} {})",
+                updated.name, member.name, updated.variant, updated.version
+            ),
+        )),
+        Err(err) => Err(pick(
+            lang,
+            format!(
+                "已在远端 {} 登记 {}，但核心安装失败：{err}（可重试 `server install`）",
+                member.name, meta.name
+            ),
+            format!(
+                "registered {} on remote {}, but core install failed: {err} (retry with `server install`)",
+                meta.name, member.name
+            ),
+        )),
+    }
+}
+
+/// 在远端工作区按整合包创建服务器（阻塞；由后台任务调用）
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_remote_modpack_and_install(
+    member: &RemoteMember,
+    workspace: &str,
+    name: &str,
+    source: &str,
+    project: &str,
+    version: &str,
+    observer: &dyn TaskObserver,
+    tx: &Sender<Msg>,
+    lang: Lang,
+) -> Result<String, String> {
+    if source != "modrinth" {
+        return Err(pick(
+            lang,
+            "远端整合包暂只支持 Modrinth",
+            "remote modpacks currently only support Modrinth",
+        ));
+    }
+    let result = member
+        .servers
+        .create_modpack(Some(workspace), name, project, Some(version), observer)
+        .map_err(|err| err.to_string())?;
+    let _ = tx.send(Msg::WorkspaceReload);
+    Ok(pick(
+        lang,
+        format!(
+            "已在远端 {} 创建整合包服务器 {}（{} 个文件）",
+            member.name, result.meta.name, result.files
+        ),
+        format!(
+            "created modpack server {} on remote {} ({} files)",
+            result.meta.name, member.name, result.files
+        ),
+    ))
+}
 
 /// 插件安装来源：用户输入（GitHub 链接 / URL / 本地路径）→ 产物来源
 pub(super) fn origin_from_input(raw: &str, lang: Lang) -> Result<ArtifactOrigin, String> {
@@ -262,8 +393,10 @@ pub(super) async fn apply_fix_java(
 /// 复用 CLI 同一套组合根（`bootstrap`）与 service：登记走 `registry.create`，
 /// 核心走 `lifecycle.install_jar_checked`。失败时服务器可能已登记（与 CLI 口径
 /// 一致：不回滚，可用 `server install` 重试），提示里如实说明。
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn create_and_install(
     mc: &Mcsup,
+    workspace: Option<&str>,
     name: &str,
     version: &str,
     variant: &str,
@@ -279,9 +412,9 @@ pub(super) async fn create_and_install(
     };
     let version_id = VersionId::new(version);
 
-    // 1. 登记（当前工作区）
+    // 1. 登记（选定工作区；`None` 为当前工作区）
     mc.registry
-        .create(None, name, &version_id, variant.clone(), None)
+        .create(workspace, name, &version_id, variant.clone(), None)
         .map_err(|err| err.to_string())?;
     // 登记完成即刻通知界面重读列表：新行在安装期间就出现，列表项可显示加载态
     let _ = tx.send(Msg::WorkspaceReload);
@@ -316,6 +449,7 @@ static MODPACK_STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // 后台任务参数多，打包成结构体反而更绕
 pub(super) async fn create_modpack_and_install(
     mc: &Mcsup,
+    workspace: Option<&str>,
     name: &str,
     source: &str,
     project: &str,
@@ -352,7 +486,7 @@ pub(super) async fn create_modpack_and_install(
         let version_id = VersionId::new(minecraft);
         let srv = mc
             .registry
-            .create(None, name, &version_id, variant.clone(), None)
+            .create(workspace, name, &version_id, variant.clone(), None)
             .map_err(|err| err.to_string())?;
         // 登记完成即刻通知界面重读列表：新行在安装期间出现，可显示加载态
         let _ = tx.send(Msg::WorkspaceReload);
@@ -548,7 +682,7 @@ pub(super) fn live_statuses(mc: &Mcsup) -> std::collections::HashMap<String, (St
         Option<mcsup::port::SupervisorStatus>,
     > = std::collections::HashMap::new();
     for item in &sourced {
-        if let mcsup::port::Origin::Remote(name) = &item.origin {
+        if let Origin::Remote(name) = &item.origin {
             for (bare, status) in crate::remote_cache::cache_for(name).decoded_statuses() {
                 remote_statuses.entry(bare).or_insert(status);
             }

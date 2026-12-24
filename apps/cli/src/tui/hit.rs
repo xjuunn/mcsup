@@ -23,6 +23,8 @@ pub(crate) enum ClickTarget {
     SelectRow(usize),
     /// 选择器弹窗中点击某一项（下标为过滤后的列表下标）
     PickerChoose(usize),
+    /// 选择器弹窗中点击分页导航项（目标页，0 起）
+    PickerPage(usize),
     /// 表单弹窗中点击某一字段行
     FormRow(usize),
     /// 表单弹窗顶部过滤输入框（点击聚焦）

@@ -100,6 +100,8 @@ pub(crate) enum Modal {
 /// 选择器选中后的用途
 #[derive(Clone)]
 pub(crate) enum PickerPurpose {
+    /// 建服：选择目标工作区（本地 / 远端）
+    CreateWorkspace,
     /// 建服：选变体（选中后拉取版本列表 / 打开整合包搜索）
     CreateVariant,
     /// 建服：选版本（选中后进入名称输入）
@@ -539,6 +541,10 @@ pub(crate) struct App {
     pub(crate) backup_loading: bool,
     /// 备份页快照读取错误
     pub(crate) backup_error: Option<String>,
+    /// 建服向导已选目标工作区（选择器；`None` = 当前工作区）
+    create_workspace: Option<String>,
+    /// 建服向导：整合包搜索关键词（翻页时复用）
+    create_modpack_keyword: Option<String>,
     /// 建服向导已选变体（等待版本列表 / 进入名称输入）
     create_variant: Option<String>,
     /// 建服向导已选版本
@@ -642,6 +648,8 @@ impl App {
             backup_selection: BTreeSet::new(),
             backup_loading: false,
             backup_error: None,
+            create_workspace: None,
+            create_modpack_keyword: None,
             create_variant: None,
             create_version: None,
             create_source: None,
@@ -995,9 +1003,12 @@ impl App {
             Msg::Modpacks {
                 source,
                 keyword,
+                page,
+                page_size,
+                total,
                 items,
                 error,
-            } => self.on_modpacks(&source, keyword, items, error),
+            } => self.on_modpacks(&source, keyword, page, page_size, total, items, error),
             Msg::ModpackVersions {
                 source,
                 project,
@@ -1172,6 +1183,7 @@ impl App {
                     PickerOutcome::Search(keyword) => {
                         self.on_picker_search(picker, purpose, &keyword);
                     }
+                    PickerOutcome::Page(page) => self.on_picker_page(picker, purpose, page),
                 },
                 Modal::Info {
                     title,

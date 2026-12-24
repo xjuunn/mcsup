@@ -906,6 +906,9 @@ fn server_create_modpack_walks_project_and_version() {
     a.on_modpacks(
         "modrinth",
         None,
+        0,
+        20,
+        1,
         vec![ChoiceItem {
             id: "abc".to_owned(),
             label: "Fabulously Optimized".to_owned(),
@@ -952,6 +955,188 @@ fn server_create_modpack_walks_project_and_version() {
 }
 
 #[test]
+fn modpack_search_pagination_selects_nav_item_and_hotkey() {
+    let mut a = app();
+    a.apply(Action::Run(ActionId::ServerCreate));
+    for _ in 0..3 {
+        a.handle_chord(chord(KeyCode::Down));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    a.on_modpacks(
+        "modrinth",
+        None,
+        0,
+        20,
+        45,
+        vec![ChoiceItem {
+            id: "abc".to_owned(),
+            label: "Alpha".to_owned(),
+        }],
+        None,
+    );
+    match &a.modal {
+        Some(Modal::Picker { picker, purpose }) => {
+            assert!(matches!(purpose, PickerPurpose::CreateModpackProject));
+            assert_eq!(
+                picker.page_nav(),
+                vec![crate::tui::form::PickerPageNav::Next(1)]
+            );
+        }
+        _ => panic!("expected modpack project picker"),
+    }
+    // 列表末尾的「下一页」项可直接选中
+    a.handle_chord(chord(KeyCode::End));
+    a.handle_chord(chord(KeyCode::Enter));
+    match &a.modal {
+        Some(Modal::Picker { picker, purpose }) => {
+            assert!(matches!(purpose, PickerPurpose::CreateModpackProject));
+            assert!(picker.loading, "选择下一页后应重新请求");
+        }
+        _ => panic!("expected modpack project picker"),
+    }
+    a.on_modpacks(
+        "modrinth",
+        None,
+        1,
+        20,
+        45,
+        vec![ChoiceItem {
+            id: "def".to_owned(),
+            label: "Beta".to_owned(),
+        }],
+        None,
+    );
+    match &a.modal {
+        Some(Modal::Picker { picker, purpose }) => {
+            assert!(matches!(purpose, PickerPurpose::CreateModpackProject));
+            assert_eq!(
+                picker.page_nav(),
+                vec![
+                    crate::tui::form::PickerPageNav::Prev(0),
+                    crate::tui::form::PickerPageNav::Next(2)
+                ]
+            );
+        }
+        _ => panic!("expected modpack project picker"),
+    }
+    // PageUp / PageDown 快捷键翻页
+    a.handle_chord(chord(KeyCode::PageUp));
+    assert!(matches!(
+        a.modal,
+        Some(Modal::Picker { picker, .. }) if picker.loading
+    ));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn server_create_chooses_workspace_before_variant_and_passes_it() {
+    type CreatedLog = std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, String)>>>;
+    struct WorkspaceSource {
+        created: CreatedLog,
+    }
+    impl DataSource for WorkspaceSource {
+        fn workspace(&self) -> WorkspaceView {
+            WorkspaceView::sample()
+        }
+        fn console(&self, _server: &str) -> Vec<ConsoleLine> {
+            Vec::new()
+        }
+        fn tab_rows(&self, _tab: Tab, _server: Option<&str>) -> Vec<RowItem> {
+            Vec::new()
+        }
+        fn workspace_choices(&self) -> Result<Vec<ChoiceItem>, String> {
+            Ok(vec![
+                ChoiceItem {
+                    id: "local/main".to_owned(),
+                    label: "main（当前）".to_owned(),
+                },
+                ChoiceItem {
+                    id: "prod/w1".to_owned(),
+                    label: "prod/w1".to_owned(),
+                },
+            ])
+        }
+        fn variant_choices_for(&self, workspace: Option<&str>) -> Vec<String> {
+            assert_eq!(workspace, Some("prod/w1"));
+            vec!["modrinth".to_owned()]
+        }
+        fn modpack_source_of_for(&self, _workspace: Option<&str>, variant: &str) -> Option<String> {
+            (variant == "modrinth").then(|| "modrinth".to_owned())
+        }
+        fn request_modpacks(
+            &self,
+            _source: &str,
+            _keyword: Option<&str>,
+            _page: usize,
+            _page_size: usize,
+        ) {
+        }
+        fn server_create_modpack_in(
+            &self,
+            workspace: Option<&str>,
+            name: &str,
+            _source: &str,
+            _project: &str,
+            _version: &str,
+        ) {
+            self.created
+                .lock()
+                .expect("created")
+                .push((workspace.map(str::to_owned), name.to_owned()));
+        }
+    }
+    let created = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut a = App::new(Box::new(WorkspaceSource {
+        created: std::sync::Arc::clone(&created),
+    }));
+    a.apply(Action::Run(ActionId::ServerCreate));
+    match &a.modal {
+        Some(Modal::Picker { picker, purpose }) => {
+            assert!(matches!(purpose, PickerPurpose::CreateWorkspace));
+            assert_eq!(picker.items.len(), 2);
+        }
+        _ => panic!("expected workspace picker"),
+    }
+    a.handle_chord(chord(KeyCode::Down));
+    a.handle_chord(chord(KeyCode::Enter));
+    assert_eq!(a.create_workspace.as_deref(), Some("prod/w1"));
+    a.handle_chord(chord(KeyCode::Enter)); // 选 modrinth
+    a.on_modpacks(
+        "modrinth",
+        None,
+        0,
+        20,
+        1,
+        vec![ChoiceItem {
+            id: "abc".to_owned(),
+            label: "Alpha".to_owned(),
+        }],
+        None,
+    );
+    a.handle_chord(chord(KeyCode::Enter));
+    a.on_modpack_versions(
+        "modrinth",
+        "abc",
+        vec![ChoiceItem {
+            id: "v1".to_owned(),
+            label: "1.0.0".to_owned(),
+        }],
+        None,
+    );
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(chord(KeyCode::Enter));
+    for c in "remote-pack".chars() {
+        a.handle_chord(chord(KeyCode::Char(c)));
+    }
+    a.handle_chord(chord(KeyCode::Enter));
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert_eq!(
+        *created.lock().expect("created"),
+        vec![(Some("prod/w1".to_owned()), "remote-pack".to_owned())]
+    );
+}
+
+#[test]
 fn modpack_project_enter_with_filter_searches() {
     let mut a = app();
     a.apply(Action::Run(ActionId::ServerCreate));
@@ -962,6 +1147,9 @@ fn modpack_project_enter_with_filter_searches() {
     a.on_modpacks(
         "modrinth",
         None,
+        0,
+        20,
+        1,
         vec![ChoiceItem {
             id: "abc".to_owned(),
             label: "Alpha".to_owned(),

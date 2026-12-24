@@ -53,6 +53,7 @@ use super::tab::Tab;
 use super::theme::StatusKind;
 use crate::i18n::{pick, task_stage};
 use crate::locale::Lang;
+use mcsup::backend::remote::RemoteMembers;
 use mcsup::service::LogWatch;
 
 mod helpers;
@@ -60,9 +61,11 @@ mod lifecycle;
 mod observer;
 
 use helpers::{
-    apply_fix_java, create_and_install, create_modpack_and_install, err_row, finish_task,
+    CreateLocation, apply_fix_java, create_and_install, create_modpack_and_install,
+    create_remote_and_install, create_remote_modpack_and_install, err_row, finish_task,
     live_statuses, origin_from_input, origin_from_record, pending_capabilities, plugin_state_label,
-    snapshot_status, summarize_fix_plan, summarize_update_plan, to_console_line,
+    resolve_create_location, snapshot_status, summarize_fix_plan, summarize_update_plan,
+    to_console_line,
 };
 use lifecycle::{run_restart, run_start, run_stop};
 use observer::UiTaskObserver;
@@ -70,6 +73,8 @@ use observer::UiTaskObserver;
 /// 真实数据源
 pub(crate) struct LiveSource {
     mc: Arc<Mcsup>,
+    /// 已配对远端成员（建服 / 安装按工作区来源路由到远端写接口）
+    members: RemoteMembers,
     exe: PathBuf,
     /// 后台异步任务调度用
     handle: Handle,
@@ -94,6 +99,7 @@ impl LiveSource {
     /// 用组合根、自身可执行文件、后台运行时句柄、消息发送端与界面语言构造
     pub(crate) fn new(
         mc: Arc<Mcsup>,
+        members: RemoteMembers,
         exe: PathBuf,
         handle: Handle,
         tx: Sender<Msg>,
@@ -101,6 +107,7 @@ impl LiveSource {
     ) -> Self {
         Self {
             mc,
+            members,
             exe,
             handle,
             tx,
@@ -790,29 +797,56 @@ impl DataSource for LiveSource {
             .unwrap_or_default()
     }
 
+    fn variant_choices_for(&self, workspace: Option<&str>) -> Vec<String> {
+        match resolve_create_location(&self.mc, &self.members, workspace, self.lang) {
+            Ok(CreateLocation::Remote { member, .. }) => {
+                let mut variants = member.servers.variants().unwrap_or_default();
+                if !variants.iter().any(|v| v == "modrinth") {
+                    variants.push("modrinth".to_owned());
+                }
+                variants
+            }
+            _ => self.variant_choices(),
+        }
+    }
+
     fn modpack_source_of(&self, label: &str) -> Option<String> {
         let available = crate::bootstrap::available_variants().ok()?;
         let variant = crate::bootstrap::variant_from_label(label, &available)?;
         crate::bootstrap::modpack_source(&variant).map(str::to_owned)
     }
 
-    fn request_modpacks(&self, source: &str, keyword: Option<&str>) {
+    fn modpack_source_of_for(&self, workspace: Option<&str>, variant: &str) -> Option<String> {
+        match resolve_create_location(&self.mc, &self.members, workspace, self.lang) {
+            Ok(CreateLocation::Remote { .. }) => {
+                (variant == "modrinth").then(|| "modrinth".to_owned())
+            }
+            _ => self.modpack_source_of(variant),
+        }
+    }
+
+    fn request_modpacks(&self, source: &str, keyword: Option<&str>, page: usize, page_size: usize) {
         let mc = Arc::clone(&self.mc);
         let tx = self.tx.clone();
         let source = source.to_owned();
         let keyword = keyword.map(str::to_owned);
+        let page_size = page_size.max(1);
+        let offset = page.saturating_mul(page_size);
         self.handle.spawn(async move {
             let result = async {
                 let src = mc
                     .modpack
                     .select_source(Some(&source))
                     .map_err(|err| err.to_string())?;
-                let mut query = ModpackQuery::new().page(0, 20);
+                let mut query = ModpackQuery::new().page(
+                    u32::try_from(offset).unwrap_or(u32::MAX),
+                    u32::try_from(page_size).unwrap_or(u32::MAX),
+                );
                 if let Some(keyword) = keyword.as_deref() {
                     query = query.keyword(keyword);
                 }
                 let search = src.search(&query).await.map_err(|err| err.to_string())?;
-                Ok::<_, String>(
+                Ok::<_, String>((
                     search
                         .hits
                         .into_iter()
@@ -821,20 +855,54 @@ impl DataSource for LiveSource {
                             label: hit.title,
                         })
                         .collect::<Vec<_>>(),
-                )
+                    search.total,
+                ))
             }
             .await;
-            let (items, error) = match result {
-                Ok(items) => (items, None),
-                Err(error) => (Vec::new(), Some(error)),
+            let (items, total, error) = match result {
+                Ok((items, total)) => (items, total, None),
+                Err(error) => (Vec::new(), 0, Some(error)),
             };
             let _ = tx.send(Msg::Modpacks {
                 source,
                 keyword,
+                page,
+                page_size,
+                total,
                 items,
                 error,
             });
         });
+    }
+
+    fn request_versions_for(&self, workspace: Option<&str>, variant: &str) {
+        match resolve_create_location(&self.mc, &self.members, workspace, self.lang) {
+            Ok(CreateLocation::Remote { member, .. }) => {
+                let tx = self.tx.clone();
+                let variant = variant.to_owned();
+                self.handle.spawn_blocking(move || {
+                    let result = member
+                        .servers
+                        .versions(&variant)
+                        .map(|list| {
+                            list.into_iter()
+                                .map(|v| v.id.to_string())
+                                .collect::<Vec<_>>()
+                        })
+                        .map_err(|err| err.to_string());
+                    let (versions, error) = match result {
+                        Ok(versions) => (versions, None),
+                        Err(error) => (Vec::new(), Some(error)),
+                    };
+                    let _ = tx.send(Msg::Versions {
+                        variant,
+                        versions,
+                        error,
+                    });
+                });
+            }
+            _ => self.request_versions(variant),
+        }
     }
 
     fn request_modpack_versions(&self, source: &str, project: &str) {
@@ -928,23 +996,54 @@ impl DataSource for LiveSource {
     }
 
     fn server_create(&self, name: &str, version: &str, variant: &str) {
+        self.server_create_in(None, name, version, variant);
+    }
+
+    fn server_create_in(&self, workspace: Option<&str>, name: &str, version: &str, variant: &str) {
         let mc = Arc::clone(&self.mc);
+        let members = self.members.clone();
         let lang = self.lang;
+        let workspace = workspace.map(str::to_owned);
         let name = name.to_owned();
         let version = version.to_owned();
         let variant = variant.to_owned();
         let tx = self.tx.clone();
-        let observer = UiTaskObserver::new(
-            format!("create:{name}"),
-            name.clone(),
-            self.tx.clone(),
-            lang,
-        )
-        .subject(name.clone());
         self.handle.spawn(async move {
-            let result =
-                create_and_install(&mc, &name, &version, &variant, Some(&observer), &tx, lang)
-                    .await;
+            let result = match resolve_create_location(&mc, &members, workspace.as_deref(), lang) {
+                Ok(CreateLocation::Local { workspace }) => {
+                    let observer = UiTaskObserver::new(
+                        format!("create:{name}"),
+                        name.clone(),
+                        tx.clone(),
+                        lang,
+                    )
+                    .subject(name.clone());
+                    create_and_install(
+                        &mc,
+                        workspace.as_deref(),
+                        &name,
+                        &version,
+                        &variant,
+                        Some(&observer),
+                        &tx,
+                        lang,
+                    )
+                    .await
+                }
+                Ok(CreateLocation::Remote { member, workspace }) => {
+                    let observer = UiTaskObserver::new(
+                        format!("create:{name}"),
+                        name.clone(),
+                        tx.clone(),
+                        lang,
+                    )
+                    .subject(name.clone());
+                    create_remote_and_install(
+                        &member, &workspace, &name, &version, &variant, &observer, &tx, lang,
+                    )
+                }
+                Err(err) => Err(err),
+            };
             let (msg, ok) = match result {
                 Ok(msg) => (msg, true),
                 Err(err) => (
@@ -962,32 +1061,64 @@ impl DataSource for LiveSource {
     }
 
     fn server_create_modpack(&self, name: &str, source: &str, project: &str, version: &str) {
+        self.server_create_modpack_in(None, name, source, project, version);
+    }
+
+    fn server_create_modpack_in(
+        &self,
+        workspace: Option<&str>,
+        name: &str,
+        source: &str,
+        project: &str,
+        version: &str,
+    ) {
         let mc = Arc::clone(&self.mc);
+        let members = self.members.clone();
         let lang = self.lang;
+        let workspace = workspace.map(str::to_owned);
         let name = name.to_owned();
         let source = source.to_owned();
         let project = project.to_owned();
         let version = version.to_owned();
         let tx = self.tx.clone();
-        let observer = UiTaskObserver::new(
-            format!("create:{name}"),
-            name.clone(),
-            self.tx.clone(),
-            lang,
-        )
-        .subject(name.clone());
         self.handle.spawn(async move {
-            let result = create_modpack_and_install(
-                &mc,
-                &name,
-                &source,
-                &project,
-                &version,
-                Some(&observer),
-                &tx,
-                lang,
-            )
-            .await;
+            let result = match resolve_create_location(&mc, &members, workspace.as_deref(), lang) {
+                Ok(CreateLocation::Local { workspace }) => {
+                    let observer = UiTaskObserver::new(
+                        format!("create:{name}"),
+                        name.clone(),
+                        tx.clone(),
+                        lang,
+                    )
+                    .subject(name.clone());
+                    create_modpack_and_install(
+                        &mc,
+                        workspace.as_deref(),
+                        &name,
+                        &source,
+                        &project,
+                        &version,
+                        Some(&observer),
+                        &tx,
+                        lang,
+                    )
+                    .await
+                }
+                Ok(CreateLocation::Remote { member, workspace }) => {
+                    let observer = UiTaskObserver::new(
+                        format!("create:{name}"),
+                        name.clone(),
+                        tx.clone(),
+                        lang,
+                    )
+                    .subject(name.clone());
+                    create_remote_modpack_and_install(
+                        &member, &workspace, &name, &source, &project, &version, &observer, &tx,
+                        lang,
+                    )
+                }
+                Err(err) => Err(err),
+            };
             let (msg, ok) = match result {
                 Ok(msg) => (msg, true),
                 Err(err) => (
@@ -1696,17 +1827,31 @@ impl DataSource for LiveSource {
     }
 
     fn workspace_choices(&self) -> Result<Vec<ChoiceItem>, String> {
-        let list = self.mc.workspaces.list().map_err(|err| err.to_string())?;
+        let list = self
+            .mc
+            .workspaces
+            .list_sourced()
+            .map_err(|err| err.to_string())?;
         Ok(list
             .into_iter()
-            .map(|ws| {
-                let name = ws.name.as_str().to_owned();
-                let label = if ws.is_current {
-                    self.pick(format!("{name}（当前）"), format!("{name} (current)"))
+            .map(|item| {
+                let name = item.value.name.as_str().to_owned();
+                let selector = item.origin.qualify(&name);
+                let mut label = if item.origin.is_local() {
+                    name
                 } else {
-                    name.clone()
+                    selector.clone()
                 };
-                ChoiceItem { id: name, label }
+                if item.value.is_current {
+                    label = self.pick(format!("{label}（当前）"), format!("{label} (current)"));
+                }
+                if item.offline {
+                    label = self.pick(format!("{label}（离线）"), format!("{label} (offline)"));
+                }
+                ChoiceItem {
+                    id: selector,
+                    label,
+                }
             })
             .collect())
     }
@@ -1790,11 +1935,18 @@ impl DataSource for LiveSource {
     }
 
     fn workspace_remove(&self, name: &str, purge: bool) -> Result<String, String> {
+        let selector = mcsup::service::Selector::parse(name);
+        if selector.origin().is_some_and(|origin| !origin.is_local()) {
+            return Err(self.pick(
+                "暂不支持在 TUI 中删除远端工作区",
+                "removing a remote workspace from the TUI is not supported",
+            ));
+        }
         let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
         let out = self
             .mc
             .workspaces
-            .remove(name, purge, &cwd)
+            .remove(selector.name(), purge, &cwd)
             .map_err(|err| err.to_string())?;
         let ws = out.workspace;
         Ok(if out.disk_purged {
