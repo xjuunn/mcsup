@@ -12,8 +12,8 @@
 #
 # 用法：
 #   sh scripts/check-api-contract.sh
-#   MCSUP_API_BASELINE=v0.1.1 sh scripts/check-api-contract.sh
-#   sh scripts/check-api-contract.sh --baseline v0.1.1
+#   MCSUP_API_BASELINE=v0.1.0 sh scripts/check-api-contract.sh
+#   sh scripts/check-api-contract.sh --baseline v0.1.0
 
 set -eu
 
@@ -63,9 +63,10 @@ import os
 import re
 import sys
 
-# v0.1.1 的 `backend` 公共 API 签名引用 protocol / transport / runtime / backup
-# 的类型却未级联，下游只开 backend 时无法命名；补齐级联属于兼容修复，已在
-# CHANGELOG 记录。这里只放行这一组精确的旧 → 新集合，后续扩张仍按破坏性处理。
+# 发布基线（v0.1.0 / v0.1.1）的 `backend` 公共 API 签名引用 protocol /
+# transport / runtime / backup 的类型却未级联，下游只开 backend 时无法命名；
+# 补齐级联属于兼容修复，已在 CHANGELOG 记录。这里只放行这一组精确的旧 → 新
+# 集合，后续扩张仍按破坏性处理。
 KNOWN_CASCADE_FIXES = {
     "backend": (
         {"dep:backend", "port"},

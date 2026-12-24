@@ -4,15 +4,15 @@
 # 用 cargo-semver-checks 对比基线与当前 `mcsup` 的公共项（--all-features 覆盖
 # 所有 feature 下的 API）。`mcsup` 自身声明的 bootstrap / kit / remote 接口
 # 在这里被完整检查；跨 crate 重导出的内层项不会穿透 rustdoc 检查，内层 crate
-# 需评审或另行用 `--workspace` 核对（当前相对 v0.1.1 存在存量字段新增漂移，
+# 需评审或另行用 `--workspace` 核对（当前相对 v0.1.0 存在存量字段新增漂移，
 # 归入破坏窗口处理）。
 #
 # 基线默认取当前分支可达的最新 v* tag；本地缺少工具时明确失败而不是静默跳过。
 #
 # 用法：
 #   sh scripts/check-semver.sh
-#   MCSUP_API_BASELINE=v0.1.1 sh scripts/check-semver.sh
-#   sh scripts/check-semver.sh --baseline v0.1.1
+#   MCSUP_API_BASELINE=v0.1.0 sh scripts/check-semver.sh
+#   sh scripts/check-semver.sh --baseline v0.1.0
 
 set -eu
 

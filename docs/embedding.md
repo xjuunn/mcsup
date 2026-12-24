@@ -223,7 +223,7 @@ crates.io 要求内层 crate 随门面发布，不等于对内层单独做稳定
 - 新声明的类型不得再沿用旧做法（公开字段、无 `non_exhaustive`、第三方类型入签名）。
 - `cargo semver-checks` 在 CI 与发布前守住 `mcsup` 自身声明项的存量签名，
   不要再手工维护类型名单；重导出的内层 crate 项不会穿透 rustdoc 检查，内层
-  公共 API 由评审确认。现有内层 crate 相对 `v0.1.1` 的字段新增等破坏性漂移
+  公共 API 由评审确认。现有内层 crate 相对 `v0.1.0` 的字段新增等破坏性漂移
   也归入破坏窗口集中处理。
 
 ### 破坏性变更流程
@@ -279,10 +279,10 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
 - `sh scripts/check-semver.sh`：以当前分支可达的最新发布 tag 为基线运行
   `cargo semver-checks check-release --all-features --baseline-rev <tag> --package mcsup`，
   检查 `mcsup` 自身声明的 `bootstrap` / `kit` / `remote` 等公共项。跨 crate
-  重导出的内层项不穿透 rustdoc 检查，内层 API 改动需评审（必要时手工加
-  `--workspace` 核对）。失败按破坏性变更处理（补弃用包装或升版本），工具未覆盖
-  的边角由评审确认。检查放在 CI 的 `api` job 与 `publish.yml` 预检，不加入本地
-  `scripts/check.sh`，保持日常开发速度。
+  重导出的内层项不穿透 rustdoc 检查，内层 API 改动需评审（必要时手工运行
+  `cargo semver-checks ... --workspace` 核对）。失败按破坏性变更处理（补弃用包装
+  或升版本），工具未覆盖的边角由评审确认。检查放在 CI 的 `api` job 与
+  `publish.yml` 预检，不加入本地 `scripts/check.sh`，保持日常开发速度。
 - `scripts/check-architecture.sh` 的 `facade_allow` 与 feature powerset 检查继续
   保留，保证各 feature 依赖闭包真实且所有单项组合可编译。
 - `crates/mcsup/examples/kit.rs` 是最小下游用法冒烟测试；
