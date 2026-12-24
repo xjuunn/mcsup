@@ -368,11 +368,11 @@ mcsup __plugin-host --data-dir <path> --idle-timeout 300
 | 1 | 根 `Cargo.toml` | `members` 加 `"crates/plugin"` | 包不编译、不测试，CI 仍全绿 |
 | 2 | `scripts/check-architecture.sh` | `impl_layers` 加 `plugin` | 依赖方向不再受检 |
 | 3 | 同上 | 新增一行 `check_module_layer plugin "plugin\|protocol\|$core_modules"` | 模块级引用 `protocol` 被误判或漏判 |
-| 4 | 同上 | `facade_allow` 加 `plugin) printf '%s' 'domain port protocol plugin' ;;` | feature 语义检查失败 |
+| 4 | 同上 | `facade_allow` 加 `plugin) printf '%s' 'auth domain plugin port protocol' ;;` | feature 语义检查失败 |
 | 5 | 同上 | `bootstrap` / `kit` / `remote` 的允许集合各追加 `plugin` | 组合 feature 拉入集合与允许集合不一致，检查失败 |
 | 6 | `crates/mcsup/Cargo.toml` | 可选依赖 `plugin = { package = "mcsup-plugin", ... }`、feature `plugin = ["dep:plugin", "port", "protocol"]`、三个组合 feature 追加 `"plugin"` | 门面不可用 |
 | 7 | `crates/mcsup/src/lib.rs` | `#[cfg(feature = "plugin")] pub use plugin;` | feature 与模块对应断言失败 |
-| 8 | `.github/workflows/publish.yml` | 在 `mcsup-protocol` 之后、`mcsup-service` 之前插入 `mcsup-plugin` | 发布时才失败 |
+| 8 | `scripts/publish-crates.sh` | 无需手写顺序：脚本从 cargo metadata 按依赖拓扑自动插入 `mcsup-plugin`；确认清单含 `crates/plugin` | 发布时才失败 |
 | 9 | `scripts/bump-version.sh` | 同步 `crates/plugin/Cargo.toml` 的 `version` 字面量 | 版本漂移 |
 
 **不要**把 `plugin` 加进 `check-architecture.sh` 第 7 节的

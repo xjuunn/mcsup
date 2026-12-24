@@ -91,9 +91,9 @@ gh workflow run test.yml --ref <分支名>
 gh run watch
 ```
 
-默认只跑构成合入结论的那几个 job（architecture / fmt / clippy / test / msrv /
-docs / deny）。深度检查（变异测试、联网探测、feature powerset）要在页面上勾选
-`deep` 才执行；命令行对应：
+默认只跑构成合入结论的那几个 job（architecture / api / fmt / clippy / test /
+msrv / docs / sdk / deny）。深度检查（变异测试、联网探测、feature powerset）
+要在页面上勾选 `deep` 才执行；命令行对应：
 
 ```
 gh workflow run test.yml --ref <分支名> -f deep=true
@@ -159,8 +159,9 @@ scripts/check.sh
 合入 master 不重复运行门禁：待合入提交就是已通过门禁的同一份代码。只有合入冲突
 解决后产生了新的代码改动，才需要再跑一次 `scripts/check.sh`。
 
-它依次运行 architecture / api-contract / fmt / check / clippy / test / e2e /
-doc / feature powerset / deny。fmt 只检查不修改（`cargo fmt --all -- --check`）；
+它依次运行 architecture / api-contract / fmt / fmt (fuzz) / check / clippy / test /
+e2e / doc / sdk / feature powerset / deny。fmt 只检查不修改
+（`cargo fmt --all -- --check`）；
 deny 缺 cargo-deny 时静默跳过（本地绿灯 ≠ CI 绿灯，建议安装）；其余
 任一失败即中止并报出步骤名。
 

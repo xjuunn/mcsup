@@ -36,3 +36,87 @@ fn remote_feature_exposes_agent_types() {
     let _ = core::any::type_name::<mcsup::remote::SshHandshake>();
     let _ = core::any::type_name::<mcsup::remote::SuperviseSpec>();
 }
+
+#[test]
+fn enabled_feature_roots_are_nameable() {
+    #[cfg(feature = "auth")]
+    {
+        use mcsup::auth;
+        let _ = core::any::type_name::<auth::MachineKey>();
+    }
+    #[cfg(feature = "domain")]
+    {
+        use mcsup::domain;
+        let _ = core::any::type_name::<domain::server::status::ServerStatus>();
+    }
+    #[cfg(feature = "port")]
+    {
+        use mcsup::port;
+        let _ = core::any::type_name::<port::ReleaseAsset>();
+    }
+    #[cfg(feature = "protocol")]
+    {
+        use mcsup::protocol;
+        let _ = core::any::type_name::<protocol::Request>();
+    }
+    #[cfg(feature = "service")]
+    {
+        use mcsup::service;
+        let _ = core::any::type_name::<service::DoctorService>();
+    }
+    #[cfg(feature = "backup")]
+    {
+        use mcsup::backup;
+        let _ = core::any::type_name::<backup::CasStore>();
+    }
+    #[cfg(feature = "file")]
+    {
+        use mcsup::file;
+        let _ = core::any::type_name::<file::CommandExtractor>();
+    }
+    #[cfg(feature = "java")]
+    {
+        use mcsup::java;
+        let _ = core::any::type_name::<java::HostJavaScanner>();
+    }
+    #[cfg(feature = "modkit")]
+    {
+        use mcsup::modkit;
+        let _ = core::any::type_name::<modkit::ZipModInspector>();
+    }
+    #[cfg(feature = "plugin")]
+    {
+        use mcsup::plugin;
+        let _ = core::any::type_name::<plugin::PluginHost>();
+        let _ = core::any::type_name::<plugin::HostServices>();
+        let _ = core::any::type_name::<plugin::HostControl>();
+        let _ = core::any::type_name::<plugin::ControlClient>();
+        let _ = core::any::type_name::<plugin::HostStaleness>();
+    }
+    #[cfg(feature = "provider")]
+    {
+        use mcsup::provider;
+        let _ = core::any::type_name::<provider::curseforge::ModSearch>();
+    }
+    #[cfg(feature = "storage")]
+    {
+        use mcsup::storage;
+        let _ = core::any::type_name::<storage::JsonStore>();
+    }
+    #[cfg(feature = "runtime")]
+    {
+        use mcsup::runtime;
+        let _ = core::any::type_name::<runtime::MinecraftLaunch>();
+    }
+    #[cfg(feature = "transport")]
+    {
+        use mcsup::transport;
+        let _ = core::any::type_name::<transport::Fingerprint>();
+    }
+    #[cfg(feature = "bootstrap")]
+    {
+        let _ = core::any::type_name::<mcsup::bootstrap::Mcsup>();
+        let _ = core::any::type_name::<mcsup::bootstrap::McsupBuilder>();
+        let _ = core::any::type_name::<mcsup::bootstrap::BootstrapError>();
+    }
+}

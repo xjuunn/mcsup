@@ -24,8 +24,8 @@
 sh scripts/check.sh
 ```
 
-依次执行 architecture / api-contract / fmt / check / clippy / test / doc /
-feature powerset / deny。任一失败即中止。
+依次执行 architecture / api-contract / fmt / fmt (fuzz) / check / clippy / test /
+e2e / doc / sdk / feature powerset / deny。任一失败即中止。
 
 提交钩子（`.githooks/pre-commit`）会先 `cargo fmt` 再跑同一套检查；
 启用方式：
@@ -43,12 +43,12 @@ fmt 未通过直接报错，不自动格式化。CI 只手动触发（`gh workfl
 - 依赖单向：入口 → service → port → domain；实现层互不依赖
 - 判定逻辑收敛在 domain / service，入口只做错误码 / HTTP 码映射
 - CLI JSON 行类型一律取自 `protocol::cli`，禁止在入口自行定义 DTO
-- 新增内层 crate 时同步门面三处（可选依赖 / feature 级联 / lib.rs
-  重导出）与 `scripts/check-architecture.sh` 的 `facade_allow` 表
-- 内层 crate 互依经根 `[workspace.dependencies]` 声明（`path +
-  version` 唯一携带处，发布前提），各 manifest 以 `xxx.workspace =
-  true` 继承、禁止写版本字面量；版本经 `scripts/bump-version.sh`
-  锁步推进（只改根一个文件）
+- 新增内层 crate 时同步内层 manifest 的 package 名（`mcsup-*`）与 `[lib] name`、
+  门面三处（可选依赖 / feature 级联 / lib.rs 重导出）以及
+  `scripts/check-architecture.sh` 的 `facade_allow` 表
+- 内层 crate 互依在各自 manifest 以 `package = "mcsup-*", version, path`
+  声明（发布前提）；版本经 `scripts/bump-version.sh` 同步根
+  `[workspace.package].version` 与全部内层 `version` 字面量，锁步推进
 
 ## 公共 API 与 feature 兼容（评审必查）
 

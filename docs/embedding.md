@@ -37,6 +37,7 @@ crates/mcsup/               门面 package mcsup（唯一入口与发布主体�
 │                           src/lib.rs：feature → pub use 重导出
 ├── 已落地（内层 crate + 门面同名 feature）：
 │   ├── domain/             领域模型、值对象、状态机、领域错误（无依赖）
+│   ├── auth/               认证与授权：配对码 / token / 角色 / 凭证存储
 │   ├── port/               能力 trait（29 个，随能力分组在 `port::backup` /
 │   │                       `port::content` / `port::modpack` / `port::task` /
 │   │                       `port::origin` / `port::backend` 与 `lib.rs`），
@@ -52,7 +53,8 @@ crates/mcsup/               门面 package mcsup（唯一入口与发布主体�
 │   ├── transport/          RPC 通信：TLS + 长度前缀帧（client / server / handler）
 │   ├── backend/            Local 执行位置与备份数据（实现 port::Backend 与
 │   │                       port::BackupStore；唯一允许组合实现层的 crate）
-│   └── modkit/             Mod / Modpack 管理
+│   ├── modkit/             Mod / Modpack 管理
+│   └── plugin/             插件宿主与运行时（契约、进程、控制、审计）
 └── 待建（同样建 crate 并在门面加 feature）：
     └── api/                REST DTO / OpenAPI（apps/server 使用；不在本仓库）
 
@@ -69,7 +71,7 @@ apps/cli 不是门面内模块：CLI 命令语义与渲染在 `apps/cli`，通�
                             ↑
                             │ 实现
       backend / runtime / java / storage / file / backup /
-      provider / modkit / transport / api / auth
+      provider / modkit / plugin / transport / api / auth
 ```
 
 硬规则：
@@ -251,7 +253,8 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
   保证每项 feature 的依赖闭包真实且各组合可编译。
 - 已有 API 不得被移到更小的 feature 后面；新增 gate 只能用于新增 API。
 - 每个 feature 单独启用时必须能命名其自身公共 API 引用的全部类型；门面
-  `crates/mcsup/tests/facade_surface.rs` 在 feature powerset 下做编译冒烟测试。
+  `crates/mcsup/tests/facade_surface.rs` 在 feature powerset 下覆盖各 feature
+  根模块以及 `backend` / `kit` / `remote` 的签名类型。
 - `default = []` 是契约，1.0 后不得新增默认 feature。
 - 变更 feature 名、级联或暴露面时同步更新本节「Feature 矩阵」与 CHANGELOG。
 
@@ -279,10 +282,10 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
   的边角由评审确认。检查放在 CI 的 `api` job 与 `publish.yml` 预检，不加入本地
   `scripts/check.sh`，保持日常开发速度。
 - `scripts/check-architecture.sh` 的 `facade_allow` 与 feature powerset 检查继续
-  保留，保证各 feature 依赖闭包真实且所有组合可编译。
+  保留，保证各 feature 依赖闭包真实且所有单项组合可编译。
 - `crates/mcsup/examples/kit.rs` 是最小下游用法冒烟测试；
-  `crates/mcsup/tests/facade_surface.rs` 在单 feature 组合下验证公共签名中的类型
-  都可经门面命名。
+  `crates/mcsup/tests/facade_surface.rs` 在单 feature 组合下验证各 feature 根模块
+  与 `backend` / `kit` / `remote` 公共签名类型可经门面命名。
 - 本地提交前仍按下方检查表自查；CI 结果以手动触发 `test.yml` 的 `api` job 为准。
 
 ### 0.x 与 1.0
@@ -550,13 +553,17 @@ storage  = ["dep:storage", "port", "auth"]  # 密钥静态加密要机器密钥
 runtime  = ["dep:runtime", "port", "protocol"]
 transport = ["dep:transport", "protocol"]
 auth     = ["dep:auth"]
-bootstrap = ["storage", "service", "backup", "backend", "file", "java",
-             "modkit", "plugin", "provider", "runtime", "port", "protocol",
-             "transport"]
+bootstrap = [
+    "dep:storage", "dep:service", "dep:backup", "dep:backend", "dep:file",
+    "dep:java", "dep:modkit", "plugin", "dep:provider", "dep:runtime",
+    "dep:tracing", "port", "protocol", "transport", "dep:thiserror",
+]
 kit      = ["bootstrap", "plugin"]  # 任务级接口：只加编排，不额外拉内层 crate
-remote    = ["bootstrap", "transport", "runtime", "auth", "service",
-             "protocol", "plugin", "dep:thiserror", "dep:tracing", "dep:tokio",
-             "dep:serde", "dep:serde_json"]
+remote    = [
+    "bootstrap", "transport", "runtime", "auth", "service", "protocol",
+    "plugin", "dep:thiserror", "dep:tracing", "dep:tokio", "dep:serde",
+    "dep:serde_json",
+]
 ```
 
 `backend` 级联 `protocol` / `transport` / `runtime` / `backup` 是因为其远端公共
@@ -574,8 +581,9 @@ feature 名、级联与暴露面属于公共 API，变更规则见「API 兼容�
 Feature 契约一节。
 
 组合 feature 现有三个：`bootstrap`（默认组合根，见下）、`kit`（任务级接口）、
-`remote`（被连接端）。三者都已加入 `facade_allow`，`check-architecture.sh` 的
-feature_bundles 会一并校验。`minimal` / `full` 尚未声明，新增时同样要入表。
+`remote`（被连接端）。三者都在 `facade_allow` 登记允许集合，
+`check-architecture.sh` 第 9 节会校验其依赖闭包；`feature_bundles` 只跳过
+`default`，不会跳过组合 feature。`minimal` / `full` 尚未声明，新增时同样要入表。
 
 feature 语义必须机器校验。如果 `file` 硬依赖 `provider`，那
 `features = ["file"]` 会把 `reqwest` 拉进来，这个 feature 就是假的。
@@ -627,9 +635,10 @@ mcsup = { version = "0.1", default-features = false, features = ["bootstrap"] }
 
 ## 落地顺序
 
-依赖拓扑序，每步结束都是可用状态。已落地：domain、port、protocol、
-service、file、java、provider、storage、runtime（内层 crate + 门面 feature
-同步）、apps/cli（workspace / java / server create·install·link·remove 与生命周期
+依赖拓扑序，每步结束都是可用状态。已落地：全部内层 crate（domain、port、
+protocol、auth、service、file、java、provider、storage、runtime、backup、
+backend、transport、modkit、plugin）与门面 feature 同步、apps/cli（workspace /
+java / server create·install·link·remove 与生命周期
 start·stop·restart·status·console·send·logs 已接通，`workspace doctor` 体检已接通，
 其余命令为桩）、
 门面 `bootstrap` 组合根（`McsupBuilder`，CLI 已改走）、CLI JSON 行类型

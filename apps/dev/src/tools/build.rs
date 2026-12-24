@@ -23,7 +23,8 @@ const MAX_ERROR_CHARS: usize = 2000;
 pub(crate) struct RunCheckRequest {
     /// 只跑指定步骤，例如 `["fmt", "clippy"]`。省略则跑完整门禁。
     ///
-    /// 步骤名见 check.sh：architecture / fmt / check / clippy / test / doc。
+    /// 步骤名见 check.sh：architecture / api-contract / fmt / check / clippy /
+    /// test / e2e / doc / sdk / deny / "feature powerset"。
     #[serde(default)]
     pub(crate) steps: Option<Vec<String>>,
 }

@@ -412,9 +412,9 @@ Backend 只回答「在哪里执行」，不回答「能不能执行」——后
 scripts/check.sh
 ```
 
-它依次运行 architecture / api-contract / fmt / check / clippy / test / doc / feature
-powerset / deny。fmt 只检查不修改；deny 缺 cargo-deny 时静默跳过；其余任一失败即
-中止并报出步骤名。
+它依次运行 architecture / api-contract / fmt / fmt (fuzz) / check / clippy / test /
+e2e / doc / sdk / feature powerset / deny。fmt 只检查不修改；deny 缺 cargo-deny 时
+静默跳过；其余任一失败即中止并报出步骤名。
 
 本地提交由 `.githooks/pre-commit` 先对本次提交的 Rust 文件运行 `cargo fmt`
 并重新暂存；有代码改动时再执行 `scripts/check.sh`。CI 相反：格式化未通过直接报错，不自动

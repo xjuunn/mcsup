@@ -109,6 +109,9 @@
   条目允许，新增条目按破坏性变更拦截，仅放行登记的 `backend` 兼容修复精确集合；
   新增 `scripts/test-api-contract.sh` 用临时仓库覆盖 11 个通过与失败用例，并
   接入 `scripts/check.sh` 的 `api-contract` 步骤。
+- 补齐 `crates/mcsup/tests/facade_surface.rs`：在 feature powerset 下覆盖全部
+  feature 根模块与 `backend` / `kit` / `remote` 公共签名类型；同步 Feature 矩阵、
+  组合 feature 校验说明、CI 默认 job 与门禁步骤列表等 API 兼容文档。
 - 交互式 setup 可回填的路径从「交互式字段」放宽到「交互式字段 + 未作为 setup
   字段提问的 config 字符串叶子」：扫码登录顺带返回的服务端基址等值直接写入
   配置，不会作为 setup 字段单独提问，能自动获取的值不再要求用户手填；普通

@@ -13,7 +13,7 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
-# feature powerset 的本地范围。默认空：跑全部组合，与 CI 一致。开发期连续跑
+# feature powerset 的本地范围。默认空：跑全部单项组合，与 CI 一致。开发期连续跑
 # 门禁时可以 `MCSUP_HACK_SCOPE='--exclude-no-default-features'` 之类收窄。
 #
 # 构建缓存按 worktree 分开：共享目录会让不同分支的同名包交替重编，见
@@ -23,8 +23,8 @@ mcsup_use_local_target
 
 # 选定要跑的步骤：无参数即全部。
 #
-# `architecture fmt check clippy test e2e doc sdk` 是单 token；
-# `feature powerset` 与 `deny` 含空格，作为整串一次传入（`"feature powerset"`）。
+# `architecture api-contract fmt check clippy test e2e doc sdk deny` 是单 token；
+# `feature powerset` 含空格，作为整串一次传入（`"feature powerset"`）。
 requested=''
 if [ "$#" -gt 0 ]; then
 	for arg in "$@"; do
@@ -113,7 +113,7 @@ if want 'feature powerset'; then
 	# 不是 `--no-default-features`），所以不能用它代替。
 	#
 	# 这只是本地提速：`[禁止]` 拿它当「feature 组合已通过」的依据。CI 的
-	# feature powerset 是深度检查、跑全部组合，那里的结论才算数。
+	# feature powerset 是深度检查、跑全部单项组合，那里的结论才算数。
 	cargo hack check --workspace --feature-powerset --depth 1 --all-targets \
 		${MCSUP_HACK_SCOPE:-} || status=$?
 	if [ "$status" -ne 0 ]; then
