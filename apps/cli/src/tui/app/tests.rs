@@ -1048,7 +1048,7 @@ fn server_create_chooses_workspace_before_variant_and_passes_it() {
             Ok(vec![
                 ChoiceItem {
                     id: "local/main".to_owned(),
-                    label: "✓ main".to_owned(),
+                    label: "main".to_owned(),
                 },
                 ChoiceItem {
                     id: "prod/w1".to_owned(),

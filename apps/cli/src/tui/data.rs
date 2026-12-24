@@ -682,7 +682,7 @@ impl DataSource for SampleSource {
     fn workspace_choices(&self) -> Result<Vec<ChoiceItem>, String> {
         Ok(vec![ChoiceItem {
             id: "main".to_owned(),
-            label: "✓ main".to_owned(),
+            label: "main".to_owned(),
         }])
     }
 

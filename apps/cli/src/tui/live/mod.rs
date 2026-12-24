@@ -1847,9 +1847,6 @@ impl DataSource for LiveSource {
                 if item.offline {
                     label = self.pick(format!("{label}（离线）"), format!("{label} (offline)"));
                 }
-                if item.value.is_current {
-                    label = format!("✓ {label}");
-                }
                 ChoiceItem {
                     id: selector,
                     label,
