@@ -1827,11 +1827,13 @@ impl DataSource for LiveSource {
     }
 
     fn workspace_choices(&self) -> Result<Vec<ChoiceItem>, String> {
-        let list = self
+        let mut list = self
             .mc
             .workspaces
             .list_sourced()
             .map_err(|err| err.to_string())?;
+        // 当前工作区默认置顶，选择器默认第一项即当前工作区
+        list.sort_by_key(|item| !item.value.is_current);
         Ok(list
             .into_iter()
             .map(|item| {
@@ -1842,11 +1844,11 @@ impl DataSource for LiveSource {
                 } else {
                     selector.clone()
                 };
-                if item.value.is_current {
-                    label = self.pick(format!("{label}（当前）"), format!("{label} (current)"));
-                }
                 if item.offline {
                     label = self.pick(format!("{label}（离线）"), format!("{label} (offline)"));
+                }
+                if item.value.is_current {
+                    label = format!("✓ {label}");
                 }
                 ChoiceItem {
                     id: selector,

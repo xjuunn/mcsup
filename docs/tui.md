@@ -609,7 +609,7 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   撤销客户端（输入 id / 名称后离线删除 serve 端记录）；配置项设置 / 重置（`Config::set/unset`
   原子写盘）、编辑配置（挂起终端打开编辑器并校验解析）；工作区列表、切换、初始化、删除
   （仅注销或连同磁盘目录，输入工作区名确认）与体检（`workspaces.list` / `set_current` / `init` /
-  `remove`、`DoctorService::run`）。
+  `remove`、`DoctorService::run`）；工作区选择列表当前项置顶并显示 `✓` 标记。
 - 本地交互：主题（`Space V t`）、排序（`Space V s`）、which-key、多选、帮助 / 键位浏览器、
   鼠标左键点击（页签 / 列表项 / 菜单 / 面板聚焦 / 模态按钮，统一 `HitMap` 命中区）。
 

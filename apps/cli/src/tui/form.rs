@@ -945,10 +945,18 @@ impl Picker {
         if n == 0 {
             return;
         }
-        let n = n.cast_signed();
-        self.selected = (self.selected.cast_signed() + delta)
-            .rem_euclid(n)
-            .cast_unsigned();
+        if self.pagination.is_some() {
+            // 分页列表（Modrinth 整合包搜索）首尾不循环：避免向下越过末尾或向上越过开头时跳走
+            let max = n.cast_signed() - 1;
+            self.selected = (self.selected.cast_signed() + delta)
+                .clamp(0, max)
+                .cast_unsigned();
+        } else {
+            let n = n.cast_signed();
+            self.selected = (self.selected.cast_signed() + delta)
+                .rem_euclid(n)
+                .cast_unsigned();
+        }
     }
 }
 
@@ -1644,6 +1652,12 @@ mod tests {
         let mut p = Picker::new("t", Vec::new());
         p.set_paginated_items(vec!["a".to_owned(), "b".to_owned()], 0, 2, 5);
         assert_eq!(p.page_nav(), vec![PickerPageNav::Next(1)]);
+        // 分页列表首尾不循环
+        p.handle(chord(KeyCode::Up));
+        assert_eq!(p.selected, 0);
+        p.handle(chord(KeyCode::End));
+        p.handle(chord(KeyCode::Down));
+        assert_eq!(p.selected, 2);
         assert!(matches!(
             p.handle(chord(KeyCode::PageDown)),
             PickerOutcome::Page(1)
