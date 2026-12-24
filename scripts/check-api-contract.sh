@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # 公共 API feature / MSRV 契约检查。只读、廉价，进入本地门禁。
 #
-# 对比当前工作区与基线（默认最新发布 tag）的：
+# 对比当前工作区与基线（默认当前分支可达的最新发布 tag）的：
 # - 门面 feature 名集合：删除 / 改名属于破坏性变更，新增允许；
 # - 门面 feature 级联：收紧允许，扩张属于破坏性变更（已登记兼容修复除外）；
 # - `default` feature：任何变化都属于破坏性变更（约定保持空）；
@@ -38,11 +38,11 @@ if [ "$#" -gt 0 ]; then
 fi
 
 if [ -z "$baseline" ]; then
-	baseline=$(git tag --list 'v*' --sort=-version:refname | head -n 1 || true)
+	baseline=$(git tag --list 'v*' --merged HEAD --sort=-version:refname | head -n 1 || true)
 fi
 
 if [ -z "$baseline" ]; then
-	printf 'API 契约检查跳过：未找到 v* 发布 tag，可用 MCSUP_API_BASELINE 指定基线\n' >&2
+	printf 'API 契约检查跳过：未找到当前分支可达的 v* 发布 tag，可用 MCSUP_API_BASELINE 指定基线\n' >&2
 	exit 0
 fi
 
@@ -59,6 +59,7 @@ git show "$baseline:Cargo.toml" >"$old_root"
 git show "$baseline:crates/mcsup/Cargo.toml" >"$old_facade"
 
 python3 - "$baseline" "$old_root" "$old_facade" Cargo.toml crates/mcsup/Cargo.toml <<'PY'
+import os
 import re
 import sys
 
@@ -100,6 +101,16 @@ def parse_workspace(path):
         if m:
             msrv = m.group(1)
     return version, msrv
+
+
+def parse_msrv_file(path, pattern):
+    if not os.path.exists(path):
+        return None
+    for raw in open(path, encoding="utf-8"):
+        m = re.match(pattern, raw.split("#", 1)[0].strip())
+        if m:
+            return m.group(1)
+    return None
 
 
 def parse_features(path):
@@ -161,6 +172,26 @@ cur_version, cur_msrv = parse_workspace(cur_root)
 old_features = parse_features(old_facade)
 cur_features = parse_features(cur_facade)
 
+msrv_sources = {
+    "Cargo.toml rust-version": cur_msrv,
+    "clippy.toml msrv": parse_msrv_file("clippy.toml", r'msrv\s*=\s*"([^"]+)"'),
+    ".github/workflows/test.yml MSRV": parse_msrv_file(
+        ".github/workflows/test.yml", r'MSRV:\s*"([^"]+)"'
+    ),
+}
+msrv_missing = [name for name, value in msrv_sources.items() if value is None]
+msrv_mismatch = [
+    f"{name}={value}" for name, value in msrv_sources.items() if value is not None and value != cur_msrv
+]
+if msrv_missing or msrv_mismatch:
+    details = msrv_mismatch or [f"缺少 {', '.join(msrv_missing)}"]
+    print(
+        f"API 契约检查失败：MSRV 声明不一致（Cargo.toml={cur_msrv}；{'; '.join(details)}）；"
+        f"三处必须同值，见 docs/development-workflow.md。",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
 breaking = []
 
 removed = sorted(set(old_features) - set(cur_features))
@@ -202,6 +233,14 @@ elif cur_msrv_t < old_msrv_t:
 
 if old_version is None or cur_version is None:
     print(f"API 契约检查失败：无法解析工作区版本（基线 {old_version}，当前 {cur_version}）", file=sys.stderr)
+    sys.exit(1)
+
+if semver_tuple(cur_version) < semver_tuple(old_version):
+    print(
+        f"API 契约检查失败：当前版本 {cur_version} 低于基线 {old_version}；"
+        f"请推进版本或确认基线（规则见 docs/embedding.md 的「API 兼容与版本策略」）。",
+        file=sys.stderr,
+    )
     sys.exit(1)
 
 if breaking:

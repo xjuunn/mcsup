@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # check-api-contract.sh 的行为测试：在临时 git 仓库构造基线与当前 manifest，
-# 覆盖 feature 增删、级联扩张 / 收紧、backend 兼容修复例外、default、MSRV
-# 与破坏性变更的版本边界。
+# 覆盖 feature 增删、级联扩张 / 收紧、backend 兼容修复例外、default、MSRV、
+# 版本回归与破坏性变更的版本边界。
 #
 # 用法：sh scripts/test-api-contract.sh
 
@@ -41,6 +41,20 @@ default = []
 core = ["dep:core"]
 backend = ["dep:backend", "port"]
 extra = ["port"]
+EOF
+	write_msrv_support 1.89
+}
+
+write_msrv_support() {
+	cat >"$repo/clippy.toml" <<EOF
+msrv = "$1"
+EOF
+	mkdir -p "$repo/.github/workflows"
+	cat >"$repo/.github/workflows/test.yml" <<EOF
+jobs:
+  msrv:
+    env:
+      MSRV: "$1"
 EOF
 }
 
@@ -107,13 +121,18 @@ git -C "$repo" init -q
 git -C "$repo" config user.email "test@example.invalid"
 git -C "$repo" config user.name "MCSUP Test"
 write_baseline
-git -C "$repo" add Cargo.toml crates/mcsup/Cargo.toml scripts/check-api-contract.sh
+git -C "$repo" add Cargo.toml clippy.toml .github/workflows/test.yml \
+	crates/mcsup/Cargo.toml scripts/check-api-contract.sh
 git -C "$repo" commit -qm baseline
 git -C "$repo" tag v0.1.0
+# 不可达的 tag 不应成为默认基线。
+git -C "$repo" commit -q --allow-empty -m future
+git -C "$repo" tag v9.9.9
+git -C "$repo" reset --hard -q v0.1.0
 
 reset_repo
 expect_pass "相同清单"
-expect_output "相同清单" "API 契约检查通过"
+expect_output "相同清单" "对比基线 v0.1.0"
 
 reset_repo
 write_features 'default = []
@@ -141,12 +160,19 @@ expect_output "default 变化" '`default` feature 发生变化'
 
 reset_repo
 write_workspace 0.1.0 1.90
+write_msrv_support 1.90
 expect_fail "MSRV 抬高"
 expect_output "MSRV 抬高" "MSRV 抬高：1.89 → 1.90"
 
 reset_repo
 write_workspace 0.2.0 1.90
+write_msrv_support 1.90
 expect_pass "MSRV 抬高且升 minor"
+
+reset_repo
+write_workspace 0.1.0 1.90
+expect_fail "MSRV 声明不一致"
+expect_output "MSRV 声明不一致" "MSRV 声明不一致"
 
 reset_repo
 write_features 'default = []
@@ -187,4 +213,9 @@ backend = ["dep:backend", "port"]
 extra = ["port"]'
 expect_pass "破坏性变更升 minor"
 
-printf 'API 契约检查测试通过（11 个用例）。\n'
+reset_repo
+write_workspace 0.0.9 1.89
+expect_fail "版本低于基线"
+expect_output "版本低于基线" "当前版本 0.0.9 低于基线 0.1.0"
+
+printf 'API 契约检查测试通过（13 个用例）。\n'

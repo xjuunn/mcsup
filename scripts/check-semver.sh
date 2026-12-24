@@ -7,7 +7,7 @@
 # 需评审或另行用 `--workspace` 核对（当前相对 v0.1.1 存在存量字段新增漂移，
 # 归入破坏窗口处理）。
 #
-# 基线默认取最新 v* tag；本地缺少工具时明确失败而不是静默跳过。
+# 基线默认取当前分支可达的最新 v* tag；本地缺少工具时明确失败而不是静默跳过。
 #
 # 用法：
 #   sh scripts/check-semver.sh
@@ -37,11 +37,11 @@ if [ "$#" -gt 0 ]; then
 fi
 
 if [ -z "$baseline" ]; then
-	baseline=$(git tag --list 'v*' --sort=-version:refname | head -n 1 || true)
+	baseline=$(git tag --list 'v*' --merged HEAD --sort=-version:refname | head -n 1 || true)
 fi
 
 if [ -z "$baseline" ]; then
-	printf 'semver 检查跳过：未找到 v* 发布 tag，可用 MCSUP_API_BASELINE 指定基线\n' >&2
+	printf 'semver 检查跳过：未找到当前分支可达的 v* 发布 tag，可用 MCSUP_API_BASELINE 指定基线\n' >&2
 	exit 0
 fi
 

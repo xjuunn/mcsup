@@ -114,6 +114,10 @@
   组合 feature 校验说明、CI 默认 job 与门禁步骤列表等 API 兼容文档。
 - 收紧门面 `kit` 级联：移除已被 `bootstrap` 传递拉入的重复 `plugin` 条目，
   依赖闭包保持不变。
+- 契约检查基线改为当前分支可达的最新 `v*` tag（`git tag --merged HEAD`），
+  `check-api-contract.sh` 拦截当前版本低于基线的回归；`check-semver.sh` 同步
+  基线选择，避免引用未合入分支上的 tag。`check-api-contract.sh` 同时校验
+  `Cargo.toml` / `clippy.toml` / `test.yml` 三处 MSRV 一致。
 - 交互式 setup 可回填的路径从「交互式字段」放宽到「交互式字段 + 未作为 setup
   字段提问的 config 字符串叶子」：扫码登录顺带返回的服务端基址等值直接写入
   配置，不会作为 setup 字段单独提问，能自动获取的值不再要求用户手填；普通

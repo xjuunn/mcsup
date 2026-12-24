@@ -30,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # 契约与 semver 检查以最近发布 tag 为基线。
+          # 契约与 semver 检查以当前分支可达的最新发布 tag 为基线。
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@master
         with:

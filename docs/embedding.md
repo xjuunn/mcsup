@@ -262,19 +262,21 @@ feature 名、feature 级联、feature 暴露的 API 范围都是公共 API 的�
 
 - MSRV 声明在 `workspace.package.rust-version`、`clippy.toml` 的 `msrv` 与
   `test.yml` 的 `MSRV` 三处（当前 1.89），属于兼容契约：同一 major（0.x 同一
-  minor）内不得抬高。需要抬高时按破坏性变更处理并同步三处。
+  minor）内不得抬高。需要抬高时按破坏性变更处理并同步三处；本地
+  `scripts/check-api-contract.sh` 也会校验三处一致。
 - 新 API 不暴露第三方类型；存量签名中的第三方类型按「存量类型的兼容冻结」清理
   前不得新增。依赖升级不要求下游对齐 tokio / serde 等版本；依赖变更按常规
   `deny` 门禁与 CHANGELOG 处理。
 
 ### 自动检查与发布前提
 
-- `sh scripts/check-api-contract.sh`：对比基线（默认最新 `v*` tag）的门面 feature
-  名、级联扩张（仅放行已登记的兼容修复）、`default` 是否仍为空、MSRV 是否抬高；
-  检测到破坏性契约变更时要求版本按 0.x 升 minor / >=1.0 升 major 推进。脚本不
-  编译，已接入本地 `scripts/check.sh` 的 `api-contract` 步骤、CI 与发布预检；
+- `sh scripts/check-api-contract.sh`：对比基线（默认当前分支可达的最新 `v*`
+  tag）的门面 feature 名、级联扩张（仅放行已登记的兼容修复）、`default` 是否仍为
+  空、MSRV 是否抬高；检测到破坏性契约变更时要求版本按 0.x 升 minor / >=1.0 升
+  major 推进，当前版本低于基线直接失败。脚本不编译，已接入本地
+  `scripts/check.sh` 的 `api-contract` 步骤、CI 与发布预检；
   `scripts/test-api-contract.sh` 用临时 git 仓库覆盖各类通过与失败路径。
-- `sh scripts/check-semver.sh`：以最新发布 tag 为基线运行
+- `sh scripts/check-semver.sh`：以当前分支可达的最新发布 tag 为基线运行
   `cargo semver-checks check-release --all-features --baseline-rev <tag> --package mcsup`，
   检查 `mcsup` 自身声明的 `bootstrap` / `kit` / `remote` 等公共项。跨 crate
   重导出的内层项不穿透 rustdoc 检查，内层 API 改动需评审（必要时手工加

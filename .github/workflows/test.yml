@@ -44,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # semver 检查与 feature 契约检查都要读取发布 tag 作基线。
+          # semver 与契约检查读取当前分支可达的最新发布 tag 作基线。
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@master
         with:
