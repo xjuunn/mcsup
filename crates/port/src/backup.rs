@@ -449,15 +449,22 @@ pub trait RemoteBackupPort: Send + Sync {
     ///
     /// 只改对端快照索引的元数据，不触碰 CAS。
     ///
+    /// 提供默认实现是为了兼容未实现此方法的旧后端：调用时返回
+    /// [`RemoteBackupError::Invalid`]，不会破坏既有实现的源码兼容。
+    ///
     /// # Errors
     ///
     /// 标签非法、快照不存在或对端执行失败时返回 [`RemoteBackupError`]
     fn update_label(
         &self,
-        server_id: &domain::server::meta::ServerId,
-        snapshot_id: &str,
-        label: Option<&str>,
-    ) -> Result<SnapshotSummary, RemoteBackupError>;
+        _server_id: &domain::server::meta::ServerId,
+        _snapshot_id: &str,
+        _label: Option<&str>,
+    ) -> Result<SnapshotSummary, RemoteBackupError> {
+        Err(RemoteBackupError::Invalid(
+            "remote backup backend does not support label updates".to_owned(),
+        ))
+    }
 
     /// 校验快照引用的对端 CAS 对象
     ///

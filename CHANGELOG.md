@@ -118,6 +118,8 @@
   `check-api-contract.sh` 拦截当前版本低于基线的回归；`check-semver.sh` 同步
   基线选择，避免引用未合入分支上的 tag。`check-api-contract.sh` 同时校验
   `Cargo.toml` / `clippy.toml` / `test.yml` 三处 MSRV 一致。
+- `RemoteBackupPort::update_label` 增加默认实现：旧后端无需补实现即可保持源码
+  兼容，调用未实现该方法的实现时返回 `RemoteBackupError::Invalid`。
 - 交互式 setup 可回填的路径从「交互式字段」放宽到「交互式字段 + 未作为 setup
   字段提问的 config 字符串叶子」：扫码登录顺带返回的服务端基址等值直接写入
   配置，不会作为 setup 字段单独提问，能自动获取的值不再要求用户手填；普通
