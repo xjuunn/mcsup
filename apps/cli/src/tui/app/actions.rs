@@ -616,18 +616,39 @@ impl App {
                     ));
                     return;
                 }
+                let dependencies = self.dependencies_to_enable(&files);
                 let dependents = self.dependents_to_enable(&files);
-                if !dependents.is_empty() {
+                if !dependencies.is_empty() || !dependents.is_empty() {
                     let title = self.mod_target_title(&files, "启用 Mod", "Enable mods");
-                    let message = pick(
-                        self.lang,
-                        "启用所选 Mod 时，以下已停用 Mod 也依赖它。\n勾选并确认将同时启用它们；未勾选的 Mod 保持停用。",
-                        "The following disabled mods also depend on the selected mod(s).\nChecked mods will be enabled together; unchecked mods stay disabled.",
-                    );
+                    let message = if !dependencies.is_empty() && dependents.is_empty() {
+                        pick(
+                            self.lang,
+                            "启用所选 Mod 需要以下已停用的依赖。\n勾选并确认将同时启用它们；未勾选的 Mod 保持停用。",
+                            "Enabling the selected mod(s) requires the following disabled dependencies.\nChecked mods will be enabled together; unchecked mods stay disabled.",
+                        )
+                    } else if dependencies.is_empty() {
+                        pick(
+                            self.lang,
+                            "启用所选 Mod 时，以下已停用 Mod 也依赖它。\n勾选并确认将同时启用它们；未勾选的 Mod 保持停用。",
+                            "The following disabled mods also depend on the selected mod(s).\nChecked mods will be enabled together; unchecked mods stay disabled.",
+                        )
+                    } else {
+                        pick(
+                            self.lang,
+                            "启用所选 Mod 需要以下已停用的依赖，且以下已停用 Mod 也依赖它。\n勾选并确认将同时启用它们；未勾选的 Mod 保持停用。",
+                            "Enabling the selected mod(s) requires the following disabled dependencies, and the following disabled mods also depend on them.\nChecked mods will be enabled together; unchecked mods stay disabled.",
+                        )
+                    };
+                    let mut rows = dependencies;
+                    for dependent in dependents {
+                        if !rows.iter().any(|row| row.file == dependent.file) {
+                            rows.push(dependent);
+                        }
+                    }
                     self.open_dependency_checklist(
                         title,
                         message,
-                        &dependents,
+                        &rows,
                         DependencyIntent::Enable {
                             server,
                             targets: files,
@@ -731,6 +752,44 @@ impl App {
             .filter(|row| !targets.contains(&row.file) && row.depends_on(&provided))
             .cloned()
             .collect()
+    }
+
+    /// 找出启用目标所需的已停用依赖（递归包含依赖的依赖）
+    fn dependencies_to_enable(&self, targets: &[String]) -> Vec<ModRow> {
+        let mut present: Vec<String> = self
+            .mod_rows
+            .iter()
+            .flat_map(|row| row.provides.iter().cloned())
+            .collect();
+        let mut queue: Vec<ModRow> = Vec::new();
+        let mut seen: Vec<String> = targets.to_vec();
+        for target in targets {
+            if let Some(row) = self.disabled_mods.iter().find(|row| &row.file == target) {
+                present.extend(row.provides.iter().cloned());
+                queue.push(row.clone());
+            }
+        }
+        let mut dependencies = Vec::new();
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let row = queue[cursor].clone();
+            cursor += 1;
+            for dep in &row.depends {
+                if mcsup::domain::mod_::id_is_provided(&present, dep) {
+                    continue;
+                }
+                let Some(provider) = self.disabled_mods.iter().find(|candidate| {
+                    candidate.provides_id(dep) && !seen.contains(&candidate.file)
+                }) else {
+                    continue;
+                };
+                seen.push(provider.file.clone());
+                present.extend(provider.provides.iter().cloned());
+                dependencies.push(provider.clone());
+                queue.push(provider.clone());
+            }
+        }
+        dependencies
     }
 
     /// 执行依赖确认列表的选择结果

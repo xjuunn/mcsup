@@ -441,8 +441,8 @@ pub(crate) fn checklist_modal(
     let footer = rows[2];
     let confirm_label = pick(lang, "确认", "confirm");
     let cancel_label = pick(lang, "取消", "cancel");
-    let confirm_chip = " Enter/y ";
-    let cancel_chip = " Esc/n ";
+    let confirm_chip = " y ";
+    let cancel_chip = " n ";
     let confirm_w = dw(confirm_chip) + 1 + dw(&confirm_label);
     let cancel_w = dw(cancel_chip) + 1 + dw(&cancel_label);
     let confirm_rect = Rect::new(
@@ -468,8 +468,8 @@ pub(crate) fn checklist_modal(
     ctx.hits.add(cancel_rect, ClickTarget::Key(keys::k('n')));
     let hint = pick(
         lang,
-        " j/k 移动 · h/l 取消/选中 · x 切换 · a 全选 ",
-        " j/k move · h/l uncheck/check · x toggle · a all ",
+        " j/k 移动 · Space 切换 · a 全选 · A/N 全不选 ",
+        " j/k move · Space toggle · a all · A/N none ",
     );
     frame.render_widget(
         Paragraph::new(Line::from(vec![
@@ -614,8 +614,16 @@ pub(crate) fn confirm_modal(
         frame.render_widget(Paragraph::new(input_line), sections[index]);
     }
 
-    let confirm_key = if typed { "Enter" } else { "Enter/y" };
-    let cancel_key = if typed { "Esc" } else { "Esc/n" };
+    let (confirm_key, cancel_key, confirm_target, cancel_target) = if typed {
+        ("Enter", "Esc", ClickTarget::Enter, ClickTarget::Escape)
+    } else {
+        (
+            "y",
+            "n",
+            ClickTarget::Key(keys::k('y')),
+            ClickTarget::Key(keys::k('n')),
+        )
+    };
     let confirm_label = pick(ctx.lang, "确认", "confirm");
     let cancel_label = pick(ctx.lang, "取消", "cancel");
     let confirm_chip = format!(" {confirm_key} ");
@@ -640,8 +648,8 @@ pub(crate) fn confirm_modal(
             .min(footer.width),
         1,
     );
-    ctx.hits.add(confirm_rect, ClickTarget::Enter);
-    ctx.hits.add(cancel_rect, ClickTarget::Escape);
+    ctx.hits.add(confirm_rect, confirm_target);
+    ctx.hits.add(cancel_rect, cancel_target);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(

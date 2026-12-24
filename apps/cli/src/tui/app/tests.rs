@@ -1588,6 +1588,122 @@ fn enable_mod_with_disabled_dependents_opens_checklist() {
 }
 
 #[test]
+fn enable_mod_with_disabled_dependency_opens_checklist_and_enables_both() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    a.mod_rows.clear();
+    a.disabled_mods = vec![
+        dep_mod_row("lib.jar", "Library", "lib", &[], &["lib"]),
+        dep_mod_row("consumer.jar", "Consumer", "consumer", &["lib"], &[]),
+    ];
+    a.mods_view = ModView::Disabled;
+    a.rebuild_mod_rows();
+    a.row_selected = 1;
+    a.apply(Action::Run(ActionId::ServerModEnable));
+    match &a.modal {
+        Some(Modal::Checklist { checklist, .. }) => {
+            assert_eq!(checklist.items.len(), 1);
+            assert_eq!(checklist.items[0].id, "lib.jar");
+            assert_eq!(checklist.checked_count(), 1);
+        }
+        _ => panic!("expected missing dependency checklist"),
+    }
+    a.handle_chord(chord(KeyCode::Char('y')));
+    let mut enabled = log.enabled.lock().expect("log").clone();
+    enabled.sort();
+    assert_eq!(
+        enabled,
+        vec!["consumer.jar".to_owned(), "lib.jar".to_owned()]
+    );
+}
+
+#[test]
+fn enable_mod_dependency_checklist_can_uncheck_dependency() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    a.mod_rows.clear();
+    a.disabled_mods = vec![
+        dep_mod_row("lib.jar", "Library", "lib", &[], &["lib"]),
+        dep_mod_row("consumer.jar", "Consumer", "consumer", &["lib"], &[]),
+    ];
+    a.mods_view = ModView::Disabled;
+    a.rebuild_mod_rows();
+    a.row_selected = 1;
+    a.apply(Action::Run(ActionId::ServerModEnable));
+    assert!(matches!(a.modal, Some(Modal::Checklist { .. })));
+    a.handle_chord(chord(KeyCode::Char(' ')));
+    a.handle_chord(chord(KeyCode::Char('y')));
+    assert_eq!(
+        *log.enabled.lock().expect("log"),
+        vec!["consumer.jar".to_owned()]
+    );
+}
+
+#[test]
+fn enable_mod_with_transitive_disabled_dependencies() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    a.mod_rows.clear();
+    a.disabled_mods = vec![
+        dep_mod_row("base.jar", "Base", "base", &[], &["base"]),
+        dep_mod_row("lib.jar", "Library", "lib", &["base"], &["lib"]),
+        dep_mod_row("consumer.jar", "Consumer", "consumer", &["lib"], &[]),
+    ];
+    a.mods_view = ModView::Disabled;
+    a.rebuild_mod_rows();
+    a.row_selected = 2;
+    a.apply(Action::Run(ActionId::ServerModEnable));
+    match &a.modal {
+        Some(Modal::Checklist { checklist, .. }) => {
+            let ids: Vec<&str> = checklist
+                .items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect();
+            assert_eq!(ids, vec!["lib.jar", "base.jar"]);
+        }
+        _ => panic!("expected transitive dependency checklist"),
+    }
+    a.handle_chord(chord(KeyCode::Char('y')));
+    let mut enabled = log.enabled.lock().expect("log").clone();
+    enabled.sort();
+    assert_eq!(
+        enabled,
+        vec![
+            "base.jar".to_owned(),
+            "consumer.jar".to_owned(),
+            "lib.jar".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn enable_mod_dependency_checklist_n_and_esc_cancel_without_changes() {
+    let (source, log) = ModActionSource::new();
+    let mut a = App::new(Box::new(source));
+    a.open_mods_for("survival".to_owned());
+    a.mod_rows.clear();
+    a.disabled_mods = vec![
+        dep_mod_row("lib.jar", "Library", "lib", &[], &["lib"]),
+        dep_mod_row("consumer.jar", "Consumer", "consumer", &["lib"], &[]),
+    ];
+    a.mods_view = ModView::Disabled;
+    a.rebuild_mod_rows();
+    a.row_selected = 1;
+    a.apply(Action::Run(ActionId::ServerModEnable));
+    a.handle_chord(chord(KeyCode::Char('n')));
+    assert!(a.modal.is_none());
+    assert!(log.enabled.lock().expect("log").is_empty());
+    a.apply(Action::Run(ActionId::ServerModEnable));
+    a.handle_chord(chord(KeyCode::Esc));
+    assert!(a.modal.is_none());
+    assert!(log.enabled.lock().expect("log").is_empty());
+}
+
+#[test]
 fn start_blocked_opens_scrollable_info_with_issues() {
     let (mut source, _log) = ModActionSource::new();
     source.start = Some(StartResult::ModsBlocked {

@@ -1143,6 +1143,9 @@ impl App {
                     ConfirmOutcome::Cancel => {
                         self.set_toast(pick(self.lang, "已取消", "cancelled"));
                     }
+                    ConfirmOutcome::CancelAll => {
+                        self.set_toast(pick(self.lang, "已关闭", "closed"));
+                    }
                     ConfirmOutcome::Confirm => self.execute_pending(pending),
                 },
                 Modal::Checklist {
@@ -1154,6 +1157,9 @@ impl App {
                     }
                     ChecklistOutcome::Cancel => {
                         self.set_toast(pick(self.lang, "已取消", "cancelled"));
+                    }
+                    ChecklistOutcome::CancelAll => {
+                        self.set_toast(pick(self.lang, "已关闭", "closed"));
                     }
                     ChecklistOutcome::Confirm(selected) => {
                         self.execute_dependency_intent(intent, selected);
