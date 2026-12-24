@@ -1196,7 +1196,7 @@ impl App {
         let len = ServerResource::ALL.len();
         selected = selected.min(len.saturating_sub(1));
         match chord.code {
-            KeyCode::Esc | KeyCode::Char('q') => {
+            KeyCode::Esc | KeyCode::Char('q' | 'n' | 'N') => {
                 self.modal = None;
             }
             KeyCode::Char('j') | KeyCode::Down => {
@@ -1211,7 +1211,7 @@ impl App {
                     selected: selected.saturating_sub(1),
                 });
             }
-            KeyCode::Enter => {
+            KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
                 self.modal = None;
                 self.choose_server_resource(server, ServerResource::ALL[selected]);
             }
@@ -1236,7 +1236,7 @@ impl App {
     /// 信息浮层按键：滚动或关闭
     fn handle_info_modal(&mut self, title: String, body: String, scroll: u16, chord: Chord) {
         let scroll = match chord.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
+            KeyCode::Esc | KeyCode::Char('q' | 'y' | 'Y' | 'n' | 'N') | KeyCode::Enter => {
                 self.modal = None;
                 return;
             }

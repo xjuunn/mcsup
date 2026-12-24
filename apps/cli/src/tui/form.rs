@@ -257,7 +257,8 @@ impl Field {
 ///
 /// 浏览态左侧为 label、右侧为当前值；回车在右侧值上直接编辑（文本就地输入、
 /// 少量选择项用左右 / h/l / Tab 切换），动态或大量选项则打开选择列表；回车确认
-/// 编辑，`Ctrl+S` 保存，`Esc` 在编辑态撤销修改、在浏览态取消整个表单。
+/// 编辑，`y` 保存全部修改，`Esc` 在编辑态撤销修改、在浏览态取消整个表单（`n`
+/// 在浏览态也取消）。不再用 `Ctrl+S` 保存。
 pub(crate) struct Form {
     /// 标题
     pub(crate) title: String,
@@ -424,6 +425,8 @@ impl Form {
                 }
                 return FormOutcome::Cancel;
             }
+            KeyCode::Char('n' | 'N') => return FormOutcome::Cancel,
+            KeyCode::Char('y' | 'Y') => return self.submit_checked(),
             KeyCode::Char('/') if !chord.mods.contains(KeyModifiers::CONTROL) => {
                 self.begin_filter();
             }
@@ -440,10 +443,6 @@ impl Form {
                 }
                 self.begin_edit();
             }
-            KeyCode::Char('s') if chord.mods.contains(KeyModifiers::CONTROL) => {
-                return self.submit_checked();
-            }
-            KeyCode::Char('S') => return self.submit_checked(),
             _ => {}
         }
         FormOutcome::None
@@ -468,9 +467,6 @@ impl Form {
             FilterOutcome::NotHandled => match chord.code {
                 KeyCode::Up | KeyCode::BackTab => self.prev(),
                 KeyCode::Down | KeyCode::Tab => self.next(),
-                KeyCode::Char('s') if chord.mods.contains(KeyModifiers::CONTROL) => {
-                    return self.submit_checked();
-                }
                 _ => {}
             },
             FilterOutcome::Changed => {
@@ -746,7 +742,7 @@ impl Picker {
     pub(crate) fn handle(&mut self, chord: Chord) -> PickerOutcome {
         if self.loading {
             return match chord.code {
-                KeyCode::Esc => PickerOutcome::Cancel,
+                KeyCode::Esc | KeyCode::Char('n' | 'N') => PickerOutcome::Cancel,
                 _ => PickerOutcome::None,
             };
         }
@@ -789,6 +785,7 @@ impl Picker {
                     PickerOutcome::None
                 }
             }
+            KeyCode::Char('n' | 'N') => PickerOutcome::Cancel,
             KeyCode::Char('/') if !chord.mods.contains(KeyModifiers::CONTROL) => {
                 self.filter.focus();
                 PickerOutcome::None
@@ -809,7 +806,7 @@ impl Picker {
                 self.selected = self.filtered().len().saturating_sub(1);
                 PickerOutcome::None
             }
-            KeyCode::Enter => {
+            KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
                 if let outcome @ PickerOutcome::Search(_) = self.search_if_needed() {
                     return outcome;
                 }
@@ -939,8 +936,8 @@ pub(crate) struct ChecklistItem {
 /// 可多选、可滚动的确认列表
 ///
 /// 用于「停用/移除/启用某个 Mod 会影响哪些 Mod」这类确认：默认全选，
-/// `j`/`k` 或 `↑`/`↓` 移动，`h`/`l` 取消/勾选当前项，`x`/空格/回车切换，
-/// `a` 全选、`A` 全不选；`y` 确认（只提交勾选项），`n`/`Esc` 取消。
+/// `j`/`k` 或 `↑`/`↓` 移动，`h`/`l` 取消/勾选当前项，`x`/空格切换，
+/// `a` 全选、`A` 全不选；`Enter`/`y` 确认（只提交勾选项），`n`/`Esc` 取消。
 pub(crate) struct Checklist {
     /// 标题
     pub(crate) title: String,
@@ -1021,7 +1018,9 @@ impl Checklist {
         let n = self.items.len();
         match chord.code {
             KeyCode::Esc | KeyCode::Char('n' | 'N') => return ChecklistOutcome::Cancel,
-            KeyCode::Char('y' | 'Y') => return ChecklistOutcome::Confirm(self.selected_ids()),
+            KeyCode::Enter | KeyCode::Char('y' | 'Y') => {
+                return ChecklistOutcome::Confirm(self.selected_ids());
+            }
             KeyCode::Up | KeyCode::Char('k') => self.move_cursor(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_cursor(1),
             KeyCode::PageUp => self.move_cursor(-10),
@@ -1030,7 +1029,7 @@ impl Checklist {
             KeyCode::End => self.selected = n.saturating_sub(1),
             KeyCode::Char('h') => self.set_current_checked(false),
             KeyCode::Char('l') => self.set_current_checked(true),
-            KeyCode::Char('x' | ' ') | KeyCode::Enter => self.toggle_at(self.selected),
+            KeyCode::Char('x' | ' ') => self.toggle_at(self.selected),
             KeyCode::Char('a') => {
                 self.checked = self.items.iter().map(|item| item.id.clone()).collect();
             }
@@ -1113,12 +1112,12 @@ mod tests {
     }
 
     #[test]
-    fn form_enter_edits_text_inline_and_ctrl_s_submits() {
+    fn form_enter_edits_text_inline_and_y_submits() {
         let mut f = sample();
         // 浏览态直接输入无效
         f.handle(chord(KeyCode::Char('9')));
         assert_eq!(f.fields[0].value, "2048");
-        // 回车进入编辑，直接改值，回车确认，Ctrl+S 提交
+        // 回车进入编辑，直接改值，回车确认，y 提交
         assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
         assert!(f.is_editing());
         f.handle(chord(KeyCode::Backspace));
@@ -1126,12 +1125,29 @@ mod tests {
         assert_eq!(f.fields[0].value, "2040");
         f.handle(chord(KeyCode::Enter));
         assert!(!f.is_editing());
-        match f.handle(ctrl(KeyCode::Char('s'))) {
+        match f.handle(chord(KeyCode::Char('y'))) {
             FormOutcome::Submit(pairs) => {
                 assert_eq!(pairs[0], ("ram".to_owned(), "2040".to_owned()));
             }
             _ => panic!("expected submit"),
         }
+    }
+
+    #[test]
+    fn form_ctrl_s_no_longer_submits_and_n_cancels() {
+        let mut f = sample();
+        assert!(matches!(
+            f.handle(ctrl(KeyCode::Char('s'))),
+            FormOutcome::None
+        ));
+        assert!(matches!(
+            f.handle(chord(KeyCode::Char('S'))),
+            FormOutcome::None
+        ));
+        assert!(matches!(
+            f.handle(chord(KeyCode::Char('n'))),
+            FormOutcome::Cancel
+        ));
     }
 
     #[test]
@@ -1216,7 +1232,7 @@ mod tests {
         }
         assert!(matches!(f.handle(chord(KeyCode::Enter)), FormOutcome::None));
         assert!(!f.is_editing());
-        match f.handle(ctrl(KeyCode::Char('s'))) {
+        match f.handle(chord(KeyCode::Char('y'))) {
             FormOutcome::Submit(pairs) => {
                 assert_eq!(pairs, vec![("ram".to_owned(), String::new())]);
             }
@@ -1484,6 +1500,20 @@ mod tests {
     }
 
     #[test]
+    fn picker_y_confirms_and_n_cancels() {
+        let mut p = Picker::new("t", vec!["one".to_owned()]);
+        match p.handle(chord(KeyCode::Char('y'))) {
+            PickerOutcome::Choose(choice) => assert_eq!(choice, "one"),
+            _ => panic!("expected choose"),
+        }
+        let mut p = Picker::new("t", vec!["one".to_owned()]);
+        assert!(matches!(
+            p.handle(chord(KeyCode::Char('n'))),
+            PickerOutcome::Cancel
+        ));
+    }
+
+    #[test]
     fn picker_empty_is_safe() {
         let mut p = Picker::new("空", Vec::new());
         assert!(matches!(
@@ -1505,8 +1535,49 @@ mod tests {
         ));
         let mut c = Confirm::new("t", "m");
         assert!(matches!(
+            c.handle(chord(KeyCode::Enter)),
+            ConfirmOutcome::Confirm
+        ));
+        let mut c = Confirm::new("t", "m");
+        assert!(matches!(
             c.handle(chord(KeyCode::Char('n'))),
             ConfirmOutcome::Cancel
+        ));
+        let mut c = Confirm::new("t", "m");
+        assert!(matches!(
+            c.handle(chord(KeyCode::Esc)),
+            ConfirmOutcome::Cancel
+        ));
+        let mut c = Confirm::new("t", "m");
+        assert!(matches!(
+            c.handle(ctrl(KeyCode::Char('s'))),
+            ConfirmOutcome::None
+        ));
+    }
+
+    #[test]
+    fn checklist_enter_confirms_and_x_toggles() {
+        let mut list = Checklist::new(
+            "t",
+            "m",
+            vec![ChecklistItem {
+                id: "a".to_owned(),
+                label: "A".to_owned(),
+                detail: String::new(),
+            }],
+        );
+        assert!(matches!(
+            list.handle(chord(KeyCode::Char('x'))),
+            ChecklistOutcome::None
+        ));
+        assert!(list.selected_ids().is_empty());
+        match list.handle(chord(KeyCode::Enter)) {
+            ChecklistOutcome::Confirm(ids) => assert!(ids.is_empty()),
+            _ => panic!("expected confirm"),
+        }
+        assert!(matches!(
+            list.handle(chord(KeyCode::Char('n'))),
+            ChecklistOutcome::Cancel
         ));
     }
 

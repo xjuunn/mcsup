@@ -430,7 +430,7 @@ fn settings_form_lists_fields_and_inline_edits() {
         _ => panic!("expected form"),
     }
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     let pairs = saved.lock().unwrap().clone();
     assert_eq!(
@@ -517,7 +517,7 @@ fn settings_form_dynamic_field_opens_picker_and_returns() {
         }
         _ => panic!("expected settings form after pick"),
     }
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     let pairs = saved.lock().unwrap().clone();
     assert_eq!(pairs[0], ("java-version".to_owned(), "21".to_owned()));
@@ -579,7 +579,7 @@ fn settings_optional_field_can_choose_unset() {
         Some(Modal::Form { form, .. }) => assert_eq!(form.fields[0].value, ""),
         _ => panic!("expected form"),
     }
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert_eq!(
         saved.lock().unwrap().as_slice(),
         [("java-version".to_owned(), String::new())]
@@ -744,8 +744,11 @@ fn java_install_opens_form_and_submits() {
             ..
         })
     ));
-    // 表单列表默认值直接保存
+    // Ctrl+S 不再保存表单
     a.handle_chord(ctrl_s());
+    assert!(a.modal.is_some());
+    // 表单列表默认值按 y 直接保存
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     // SampleSource 的 java_install 是空实现，但提示已设置
     assert!(a.toast.is_some());
@@ -810,7 +813,7 @@ fn server_create_requires_name() {
     a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
     a.handle_chord(chord(KeyCode::Enter)); // 选版本 → 命名表单
     // 名称默认空，直接保存提交
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert_eq!(a.toast.as_deref(), Some("服务器名不能为空"));
     // 仍停在命名表单
     assert!(matches!(
@@ -829,13 +832,13 @@ fn server_create_submits_with_name() {
     a.handle_chord(chord(KeyCode::Enter)); // 选变体
     a.on_versions("vanilla", vec!["1.21.1".to_owned()], None);
     a.handle_chord(chord(KeyCode::Enter)); // 选版本 → 命名表单
-    // 回车进入行内编辑，输入名称，回车确认，Ctrl+S 保存
+    // 回车进入行内编辑，输入名称，回车确认，y 保存
     a.handle_chord(chord(KeyCode::Enter));
     for c in "myserver".chars() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     assert!(a.toast.as_deref().unwrap_or_default().contains("正在创建"));
 }
@@ -941,7 +944,7 @@ fn server_create_modpack_walks_project_and_version() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     let toast = a.toast.as_deref().unwrap_or_default();
     assert!(toast.contains("正在创建"));
@@ -1543,7 +1546,7 @@ fn config_set_and_unset_flow() {
             ..
         })
     ));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(
         a.toast
             .as_deref()
@@ -1634,7 +1637,7 @@ fn server_props_form_edits_and_saves_only_changed_entries() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     assert_eq!(
         *saved.lock().unwrap(),
@@ -1683,7 +1686,7 @@ fn server_props_filter_shortcut_narrows_fields_and_edits() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     assert_eq!(
         *saved.lock().unwrap(),
@@ -1723,7 +1726,7 @@ fn server_props_filter_row_is_clickable_and_focuses_input() {
 fn server_props_unchanged_save_and_empty_file_hint() {
     let (mut a, saved) = props_app(vec![("server-name".to_owned(), "survival".to_owned())]);
     a.apply(Action::Run(ActionId::ServerProps));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     assert!(saved.lock().unwrap().is_empty());
     assert!(
@@ -2812,7 +2815,7 @@ fn mod_add_form_plans_then_confirms_and_applies() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert!(a.modal.is_none());
     assert_eq!(
         events.lock().expect("lock").mod_plans,
@@ -2935,7 +2938,7 @@ fn remote_status_disconnect_and_revoke_flow() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert_eq!(
         events.lock().expect("lock").remote_revokes,
         vec!["client-1".to_owned()]
@@ -2965,7 +2968,7 @@ fn plugin_call_and_external_setup_config_edit_flows() {
         a.handle_chord(chord(KeyCode::Char(c)));
     }
     a.handle_chord(chord(KeyCode::Enter));
-    a.handle_chord(ctrl_s());
+    a.handle_chord(chord(KeyCode::Char('y')));
     assert_eq!(
         events.lock().expect("lock").plugin_calls,
         vec![("demo-plugin".to_owned(), "ping".to_owned(), "{}".to_owned())]

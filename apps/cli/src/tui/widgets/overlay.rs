@@ -441,8 +441,8 @@ pub(crate) fn checklist_modal(
     let footer = rows[2];
     let confirm_label = pick(lang, "确认", "confirm");
     let cancel_label = pick(lang, "取消", "cancel");
-    let confirm_chip = " y ";
-    let cancel_chip = " n ";
+    let confirm_chip = " Enter/y ";
+    let cancel_chip = " Esc/n ";
     let confirm_w = dw(confirm_chip) + 1 + dw(&confirm_label);
     let cancel_w = dw(cancel_chip) + 1 + dw(&cancel_label);
     let confirm_rect = Rect::new(
@@ -614,8 +614,8 @@ pub(crate) fn confirm_modal(
         frame.render_widget(Paragraph::new(input_line), sections[index]);
     }
 
-    let confirm_key = if typed { "Enter" } else { "y" };
-    let cancel_key = if typed { "Esc" } else { "n" };
+    let confirm_key = if typed { "Enter" } else { "Enter/y" };
+    let cancel_key = if typed { "Esc" } else { "Esc/n" };
     let confirm_label = pick(ctx.lang, "确认", "confirm");
     let cancel_label = pick(ctx.lang, "取消", "cancel");
     let confirm_chip = format!(" {confirm_key} ");
@@ -929,12 +929,12 @@ pub(crate) fn form_modal(
         vec![
             ("Enter", enter_label, ClickTarget::Enter),
             (
-                "Ctrl+S",
+                "y",
                 crate::i18n::text(lang, "保存", "save"),
-                ClickTarget::Key(keys::ctrl('s')),
+                ClickTarget::Key(keys::k('y')),
             ),
             (
-                "Esc",
+                "Esc/n",
                 crate::i18n::text(lang, "取消", "cancel"),
                 ClickTarget::Escape,
             ),
