@@ -112,6 +112,8 @@
 - 补齐 `crates/mcsup/tests/facade_surface.rs`：在 feature powerset 下覆盖全部
   feature 根模块与 `backend` / `kit` / `remote` 公共签名类型；同步 Feature 矩阵、
   组合 feature 校验说明、CI 默认 job 与门禁步骤列表等 API 兼容文档。
+- 收紧门面 `kit` 级联：移除已被 `bootstrap` 传递拉入的重复 `plugin` 条目，
+  依赖闭包保持不变。
 - 交互式 setup 可回填的路径从「交互式字段」放宽到「交互式字段 + 未作为 setup
   字段提问的 config 字符串叶子」：扫码登录顺带返回的服务端基址等值直接写入
   配置，不会作为 setup 字段单独提问，能自动获取的值不再要求用户手填；普通

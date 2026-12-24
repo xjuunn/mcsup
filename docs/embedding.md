@@ -558,7 +558,7 @@ bootstrap = [
     "dep:java", "dep:modkit", "plugin", "dep:provider", "dep:runtime",
     "dep:tracing", "port", "protocol", "transport", "dep:thiserror",
 ]
-kit      = ["bootstrap", "plugin"]  # 任务级接口：只加编排，不额外拉内层 crate
+kit      = ["bootstrap"]  # 任务级接口：只加编排，不额外拉内层 crate
 remote    = [
     "bootstrap", "transport", "runtime", "auth", "service", "protocol",
     "plugin", "dep:thiserror", "dep:tracing", "dep:tokio", "dep:serde",

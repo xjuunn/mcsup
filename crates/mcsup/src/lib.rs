@@ -5,13 +5,15 @@
 //! `mcsup-server` 的 REST 与 WebSocket 接入。
 //!
 //! 门面结构：每个能力都是 feature 门控的可选依赖，`default = []` 强制显式
-//! 选择；选中的 crate 在下方按名重导出。`port` 级联带出 `domain`，
-//! `service` / `file` / `java` / `provider` / `storage` / `runtime` 级联
-//! 带出 `port` 与 `domain`。
+//! 选择；选中的 crate 在下方按名重导出。`port` 级联带出 `domain`；
+//! `protocol` 级联 `auth` / `port`；`backend` 级联 `backup` / `port` /
+//! `protocol` / `runtime` / `transport`；`transport` 级联 `protocol`；其余
+//! 能力 feature 级联 `port`（`plugin` 另带 `protocol`）。
 //!
-//! 新增能力 crate 时同步三处：可选依赖、feature 级联、下方重导出。
-//! `bootstrap` 是组合 feature：重导出全部内层并附 [`bootstrap`] 模块
-//! （默认组合根，第三方零拼装装配）。
+//! 新增能力 crate 时门面侧同步三处：可选依赖、feature 级联、下方重导出
+//! （内层 manifest 与 `facade_allow` 同步见 `docs/embedding.md`）。
+//! `bootstrap` 是组合 feature：拉入全部内层实现并附 [`bootstrap`] 模块
+//! （默认组合根，第三方零拼装装配）；需要直接命名内层模块时再开启对应 feature。
 
 #![warn(missing_docs)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
