@@ -260,6 +260,15 @@ pub(crate) trait DataSource {
             "this data source does not support linking directories",
         ))
     }
+    /// 在指定工作区（本地或远端）注册 / 链接外部服务器目录
+    fn server_link_in(
+        &self,
+        _workspace: Option<&str>,
+        path: &str,
+        name: &str,
+    ) -> Result<String, String> {
+        self.server_link(path, name)
+    }
     /// 读取 server.properties 的键值（保持文件顺序）
     fn server_props_entries(&self, _name: &str) -> Result<Vec<(String, String)>, String> {
         Err(pick(
@@ -326,6 +335,13 @@ pub(crate) trait DataSource {
             "this data source does not support workspace operations",
         ))
     }
+    /// 初始化工作区可选来源：本地 + 已配对远端
+    fn workspace_origins(&self) -> Vec<ChoiceItem> {
+        vec![ChoiceItem {
+            id: "local".to_owned(),
+            label: pick(self.lang(), "本地", "local"),
+        }]
+    }
     /// 初始化并注册工作区（`dir` 为空时用数据目录下的默认路径）
     fn workspace_init(&self, _name: &str, _dir: &str) -> Result<String, String> {
         Err(pick(
@@ -333,6 +349,15 @@ pub(crate) trait DataSource {
             "当前数据源不支持工作区操作",
             "this data source does not support workspace operations",
         ))
+    }
+    /// 在指定来源（`None` / `local` = 本地，其余为远端名）初始化工作区
+    fn workspace_init_in(
+        &self,
+        _origin: Option<&str>,
+        name: &str,
+        dir: &str,
+    ) -> Result<String, String> {
+        self.workspace_init(name, dir)
     }
     /// 注销工作区（`purge` 为真时一并删除磁盘目录）
     fn workspace_remove(&self, _name: &str, _purge: bool) -> Result<String, String> {

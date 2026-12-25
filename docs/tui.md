@@ -280,8 +280,11 @@ Modrinth 整合包搜索每页 20 条：结果末尾追加「上一页 / 下一�
 - `config.show` 切到配置页；`config.set` / `config.unset` 用 `Picker` 选配置键 → `Form` 填值 / `Confirm` 重置；
   `config.edit`（配置页菜单 `e`）挂起 TUI 打开编辑器，退出后校验配置可解析并恢复界面，
   与 CLI `config edit` 共用写入与校验口径。
-- `server.set` 打开服务设置表单；`server.link` 经 `Form` 填目录路径与名称后注册外部目录。
-- `workspace.list` / `workspace.use` 用 `Picker` 列出工作区并切换当前工作区；`workspace.remove`
+- `server.set` 打开服务设置表单；`server.link` 经 `Form` 填目录路径、名称并选择目标工作区
+  （本地或远端）后注册外部目录，远端经对端 `ServerLink` 完成符号链接与入库。
+- `workspace.list` / `workspace.use` 用 `Picker` 列出工作区并切换当前工作区；`workspace.init`
+  经 `Form` 选择来源（本地或已配对远端）、名称与目录路径，远端经对端 `WorkspaceInit`
+  初始化（要求填写对端目录路径）；`workspace.remove`
   （配置页菜单 `x`）先用 `Picker` 选工作区，再选仅注销或连同磁盘目录删除，最后输入
   工作区名确认：本地经 `WorkspaceService::remove` 执行，远端工作区经对端
   `RemoteWorkspaceRepository::remove` 执行并刷新镜像缓存。
@@ -572,7 +575,8 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   `ServerCreate` / `ServerInstall`；整合包走「项目搜索 + 版本」选择器，按清单固定
   加载器版本后再布置文件，远端工作区走对端 `ServerCreateModpack`）、
   删除（`lifecycle.remove_server`，注销 / 连磁盘数据一起删，需输入服务器名确认）、
-  链接外部目录（`registry.link`）、属性设置（`server.properties` 键值 → `Form` 行内编辑，
+  链接外部目录（本地 `registry.link` / 远端对端 `ServerLink`，表单可选择目标工作区）、
+  属性设置（`server.properties` 键值 → `Form` 行内编辑，
   仅写入改动项，经 `commands::props` 支持本地与远端）、
   启动 EULA 确认（`EulaRequired` → 接受并重试）；启动前 Mod 预检拦截（`ModsBlocked`）弹出可滚动
   信息浮层列出逐条阻断原因，不再只显示瞬时 toast。
@@ -614,7 +618,8 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   只读 / 指纹 / 凭证）、ping（探测 + 认证 Ping）、reconnect（校验指纹 → 认证 → 同步）、
   断开（确认后复用 CLI 核心流程）、撤销客户端（输入 id / 名称后离线删除 serve 端记录）；
   配置项设置 / 重置（`Config::set/unset` 原子写盘）、编辑配置（挂起终端打开编辑器并校验解析）；
-  工作区列表、切换、初始化、删除（本地或远端；仅注销或连同磁盘目录，输入工作区名确认）与体检
+  工作区列表、切换、初始化、删除（本地或远端；初始化可选本地或已配对远端来源，远端要求
+  对端目录路径；删除可选仅注销或连同磁盘目录并输入工作区名确认）与体检
   （`workspaces.list` / `set_current` / `init` / `remove`、`DoctorService::run`）；工作区选择列表
   当前项置顶。
 - 本地交互：主题（`Space V t`）、排序（`Space V s`）、which-key、多选、帮助 / 键位浏览器、

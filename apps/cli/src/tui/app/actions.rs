@@ -1135,11 +1135,38 @@ impl App {
 
     /// 打开链接外部目录表单
     pub(super) fn open_server_link(&mut self) {
-        use crate::tui::form::Field;
-        let fields = vec![
+        use crate::tui::form::{ChoiceOption, Field};
+        let mut fields = vec![
             Field::required("path", pick(self.lang, "目录路径", "directory path"), ""),
             Field::text("name", pick(self.lang, "服务器名", "server name"), ""),
         ];
+        let choices = self.source.workspace_choices().unwrap_or_default();
+        if choices.is_empty() {
+            fields.push(Field::text(
+                "workspace",
+                pick(
+                    self.lang,
+                    "工作区（留空当前）",
+                    "workspace (blank = current)",
+                ),
+                "",
+            ));
+        } else {
+            let default = choices
+                .first()
+                .map(|item| item.id.clone())
+                .unwrap_or_default();
+            let options = choices
+                .into_iter()
+                .map(|item| ChoiceOption::new(item.id, item.label))
+                .collect();
+            fields.push(Field::choice(
+                "workspace",
+                pick(self.lang, "目标工作区", "target workspace"),
+                default,
+                options,
+            ));
+        }
         self.modal = Some(Modal::Form {
             form: Form::new(
                 pick(self.lang, "链接服务器目录", "Link server directory"),
@@ -1160,6 +1187,7 @@ impl App {
         };
         let path = get("path");
         let name = get("name");
+        let workspace = get("workspace");
         if path.is_empty() {
             self.set_toast(pick(
                 self.lang,
@@ -1168,7 +1196,8 @@ impl App {
             ));
             return;
         }
-        match self.source.server_link(&path, &name) {
+        let workspace = (!workspace.is_empty()).then_some(workspace.as_str());
+        match self.source.server_link_in(workspace, &path, &name) {
             Ok(msg) => {
                 self.set_toast(msg);
                 self.reload_workspace();
@@ -1288,10 +1317,32 @@ impl App {
 
     /// 打开初始化工作区表单
     pub(super) fn open_workspace_init(&mut self) {
-        use crate::tui::form::Field;
+        use crate::tui::form::{ChoiceOption, Field};
+        let origins = self.source.workspace_origins();
+        let default = origins
+            .first()
+            .map_or_else(|| "local".to_owned(), |item| item.id.clone());
+        let options = origins
+            .into_iter()
+            .map(|item| ChoiceOption::new(item.id, item.label))
+            .collect();
         let fields = vec![
+            Field::choice(
+                "origin",
+                pick(self.lang, "来源", "origin"),
+                default,
+                options,
+            ),
             Field::text("name", pick(self.lang, "工作区名称", "workspace name"), ""),
-            Field::text("dir", pick(self.lang, "目录路径", "directory path"), ""),
+            Field::text(
+                "dir",
+                pick(
+                    self.lang,
+                    "目录路径（远端必填）",
+                    "directory path (required for remote)",
+                ),
+                "",
+            ),
         ];
         self.modal = Some(Modal::Form {
             form: Form::new(pick(self.lang, "初始化工作区", "Init workspace"), fields),
@@ -1308,6 +1359,7 @@ impl App {
                 .map(|(_, v)| v.trim().to_owned())
                 .unwrap_or_default()
         };
+        let origin = get("origin");
         let name = get("name");
         let dir = get("dir");
         if name.is_empty() && dir.is_empty() {
@@ -1318,7 +1370,8 @@ impl App {
             ));
             return;
         }
-        match self.source.workspace_init(&name, &dir) {
+        let origin = (!origin.is_empty()).then_some(origin.as_str());
+        match self.source.workspace_init_in(origin, &name, &dir) {
             Ok(msg) => {
                 self.set_toast(msg);
                 self.reload_workspace();

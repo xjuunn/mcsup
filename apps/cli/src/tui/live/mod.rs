@@ -2,8 +2,7 @@
 //!
 //! 读走同步 service（TUI 事件循环是阻塞的，同步读最简单可靠）：服务器列表 +
 //! 实时状态 + 控制台历史 + Java 列表。动作（启动 / 停止 / 重启 / 注入命令）也
-//! 走同步 lifecycle。异步操作（Java 安装、mod fix、插件安装等）后续用后台运行时
-//! 接，先不在本数据源暴露。
+//! 走同步 lifecycle；耗时操作经后台 tokio 任务与消息通道回填 UI。
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -1711,46 +1710,96 @@ impl DataSource for LiveSource {
     }
 
     fn server_link(&self, path: &str, name: &str) -> Result<String, String> {
+        self.server_link_in(None, path, name)
+    }
+
+    fn server_link_in(
+        &self,
+        workspace: Option<&str>,
+        path: &str,
+        name: &str,
+    ) -> Result<String, String> {
         let path = path.trim();
         if path.is_empty() {
             return Err(self.pick("目录路径不能为空", "directory path cannot be empty"));
         }
         let name = name.trim();
         let name = (!name.is_empty()).then_some(name);
-        let out = self
-            .mc
-            .registry
-            .link(Path::new(path), name, None)
-            .map_err(|err| err.to_string())?;
-        Ok(if out.server.linked {
-            self.pick(
-                format!(
-                    "已链接 {} → {}（目标 {}）",
-                    out.server.meta.name,
-                    out.server.dir.display(),
-                    out.target.display()
-                ),
-                format!(
-                    "linked {} → {} (target {})",
-                    out.server.meta.name,
-                    out.server.dir.display(),
-                    out.target.display()
-                ),
-            )
-        } else {
-            self.pick(
-                format!(
-                    "已注册工作区内目录 {} → {}",
-                    out.server.meta.name,
-                    out.server.dir.display()
-                ),
-                format!(
-                    "registered workspace directory {} → {}",
-                    out.server.meta.name,
-                    out.server.dir.display()
-                ),
-            )
-        })
+        match resolve_create_location(&self.mc, &self.members, workspace, self.lang)? {
+            CreateLocation::Remote { member, workspace } => {
+                let out = member
+                    .servers
+                    .link_directory(path, name, Some(&workspace))
+                    .map_err(|err| {
+                        self.pick(
+                            format!("在远端 {} 注册目录失败：{err}", member.name),
+                            format!(
+                                "failed to register directory on remote {}: {err}",
+                                member.name
+                            ),
+                        )
+                    })?;
+                Ok(if out.linked {
+                    self.pick(
+                        format!(
+                            "已在远端 {} 链接：{} → {}（目标 {}）",
+                            member.name, out.meta.name, out.target, path
+                        ),
+                        format!(
+                            "linked on remote {}: {} → {} (target {})",
+                            member.name, out.meta.name, out.target, path
+                        ),
+                    )
+                } else {
+                    self.pick(
+                        format!(
+                            "已在远端 {} 注册工作区内目录：{} → {}",
+                            member.name, out.meta.name, out.target
+                        ),
+                        format!(
+                            "registered workspace directory on remote {}: {} → {}",
+                            member.name, out.meta.name, out.target
+                        ),
+                    )
+                })
+            }
+            CreateLocation::Local { workspace } => {
+                let out = self
+                    .mc
+                    .registry
+                    .link(Path::new(path), name, workspace.as_deref())
+                    .map_err(|err| err.to_string())?;
+                Ok(if out.server.linked {
+                    self.pick(
+                        format!(
+                            "已链接 {} → {}（目标 {}）",
+                            out.server.meta.name,
+                            out.server.dir.display(),
+                            out.target.display()
+                        ),
+                        format!(
+                            "linked {} → {} (target {})",
+                            out.server.meta.name,
+                            out.server.dir.display(),
+                            out.target.display()
+                        ),
+                    )
+                } else {
+                    self.pick(
+                        format!(
+                            "已注册工作区内目录 {} → {}",
+                            out.server.meta.name,
+                            out.server.dir.display()
+                        ),
+                        format!(
+                            "registered workspace directory {} → {}",
+                            out.server.meta.name,
+                            out.server.dir.display()
+                        ),
+                    )
+                })
+            }
+        }
     }
 
     fn server_props_entries(&self, name: &str) -> Result<Vec<(String, String)>, String> {
@@ -1871,9 +1920,74 @@ impl DataSource for LiveSource {
         ))
     }
 
+    fn workspace_origins(&self) -> Vec<ChoiceItem> {
+        let mut origins = vec![ChoiceItem {
+            id: "local".to_owned(),
+            label: self.pick("本地", "local"),
+        }];
+        for member in self.members.all() {
+            let name = member.name.as_str().to_owned();
+            origins.push(ChoiceItem {
+                label: self.pick(format!("{name}（远端）"), format!("{name} (remote)")),
+                id: name,
+            });
+        }
+        origins
+    }
+
     fn workspace_init(&self, name: &str, dir: &str) -> Result<String, String> {
+        self.workspace_init_in(None, name, dir)
+    }
+
+    fn workspace_init_in(
+        &self,
+        origin: Option<&str>,
+        name: &str,
+        dir: &str,
+    ) -> Result<String, String> {
         let name = name.trim();
         let dir = dir.trim();
+        if let Some(origin) = origin.filter(|origin| *origin != "local") {
+            let remote = mcsup::port::RemoteName::parse(origin).map_err(|err| err.to_string())?;
+            let member = self.members.get(&remote).ok_or_else(|| {
+                self.pick(
+                    format!("远端 {remote} 未连接或未配对"),
+                    format!("remote {remote} is not connected or paired"),
+                )
+            })?;
+            if dir.is_empty() {
+                return Err(self.pick(
+                    "远端初始化工作区需要填写对端目录路径",
+                    "remote workspace init requires a directory path on the peer",
+                ));
+            }
+            let ws = member
+                .workspaces
+                .init(Path::new(dir), (!name.is_empty()).then_some(name))
+                .map_err(|err| {
+                    self.pick(
+                        format!("在远端 {} 创建工作区失败：{err}", member.name),
+                        format!(
+                            "failed to create workspace on remote {}: {err}",
+                            member.name
+                        ),
+                    )
+                })?;
+            return Ok(self.pick(
+                format!(
+                    "已在远端 {} 创建工作区 {}（{}）",
+                    member.name,
+                    ws.name,
+                    ws.path.display()
+                ),
+                format!(
+                    "created workspace {} on remote {} ({})",
+                    ws.name,
+                    member.name,
+                    ws.path.display()
+                ),
+            ));
+        }
         let dir = if dir.is_empty() {
             if name.is_empty() {
                 return Err(self.pick(

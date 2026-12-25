@@ -743,7 +743,7 @@ SSH 起远端 agent + 本地 `ssh -L` 隧道，每条命令临时建立），
 | `config` | `mcsup config show \| set <key> <value> \| unset <key> \| edit` | 查看/修改/重置/编辑平台配置；`edit` 打开 `$VISUAL` / `$EDITOR`，非交互下退 2 |
 | `update` | `mcsup update [--check] [--json]` | 升级 mcsup 自身到最新 Release：查 `releases/latest` → 版本比较 → 下载本平台裸二进制 → 校验 `SHA256SUMS` → 就地替换。`--check` 只报告是否有新版本，不下载；`--json` 输出一行机器可读结果。目标目录不可写时（如 `.pkg` 装到 `/usr/local/bin`）提示用 `sudo` |
 | `completions` | `mcsup completions <zsh\|bash\|fish>` | 生成 shell 补全脚本 |
-| `tui` | `mcsup tui [--inline]` | 打开终端界面（TUI）：服务器列表 + 控制台。当前为**界面骨架**（样例数据），快捷键 `↑↓` 选择、`Enter` 进入/发送、`Tab` 切换面板、`?` 帮助、`q` 退出。默认全屏备用屏；`--inline` 占用当前终端高度并保留滚动历史。需要交互终端，非 TTY 报用法错误 |
+| `tui` | `mcsup tui [--inline]` | 打开终端界面（TUI）：服务器 / Java / Mod / 备份 / 插件 / 远端 / 配置 / 工作区管理，键位与交互见 `docs/tui.md`。默认全屏备用屏；`--inline` 占用当前终端高度并保留滚动历史。需要交互终端，非 TTY 报用法错误 |
 | `version` | `mcsup version` | 版本、构建与协议信息（`mcsup --version` 只打一行 `mcsup <ver>`，两者互不影响） |
 | `help` | `mcsup help [<group>]` | 分组帮助 |
 

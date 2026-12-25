@@ -1,14 +1,14 @@
 //! `mcsup tui`：全屏 / 内联终端界面
 //!
 //! TUI 是 CLI 入口的一部分（见 `docs/architecture.md` 的 TUI 节）：只负责
-//! Input / Rendering / Interaction，业务一律进 Service。当前阶段先把**界面与交互
-//! 骨架**做完整（样例数据驱动），后续把 [`data::SampleSource`] 换成真实
-//! `DataSource` 即可接入功能，组件与布局不动。
+//! Input / Rendering / Interaction，业务一律进 Service。真实数据经
+//! [`live::LiveSource`] 接入 `Mcsup` 组合根；[`data::SampleSource`] 仅用于测试
+//! 与无后端场景。
 //!
 //! 模块划分：
 //! - [`theme`]：设计令牌（配色 / 样式 / 符号），样式统一只改这里；
 //! - [`model`]：只读视图模型；
-//! - [`data`]：数据来源抽象（先样例，后真实）；
+//! - [`data`]：数据来源抽象（真实数据源 + 测试样例）；
 //! - [`action`]：语义动作 + 键盘映射（可单测）；
 //! - [`app`]：状态机（纯逻辑，可单测）；
 //! - [`widgets`] / [`ui`]：可复用组件与页面布局；
