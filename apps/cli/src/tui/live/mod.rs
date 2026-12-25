@@ -674,6 +674,39 @@ impl DataSource for LiveSource {
         let Some(server) = server.map(str::to_owned) else {
             return false;
         };
+        match crate::commands::remote_target_in(
+            &self.mc.registry,
+            &self.members,
+            &server,
+            self.lang,
+        ) {
+            Ok(Some(_)) => {
+                let error = pick(
+                    self.lang,
+                    "远端 Mod 管理暂不支持（协议未覆盖）；请在远端本机运行 mcsup server mod",
+                    "remote mod management is not supported yet (protocol not covered); run `mcsup server mod` on the remote host",
+                );
+                let _ = self.tx.send(Msg::Mods {
+                    server,
+                    rows: Vec::new(),
+                    disabled: Vec::new(),
+                    uninstalled: Vec::new(),
+                    error: Some(error),
+                });
+                return true;
+            }
+            Err(err) => {
+                let _ = self.tx.send(Msg::Mods {
+                    server,
+                    rows: Vec::new(),
+                    disabled: Vec::new(),
+                    uninstalled: Vec::new(),
+                    error: Some(err.to_string()),
+                });
+                return true;
+            }
+            Ok(None) => {}
+        }
         let mc = Arc::clone(&self.mc);
         let tx = self.tx.clone();
         let lang = self.lang;
@@ -791,6 +824,47 @@ impl DataSource for LiveSource {
     }
 
     fn apply_settings(&self, name: &str, pairs: &[(String, String)]) -> Result<String, String> {
+        if let Some(remote) =
+            crate::commands::remote_target_in(&self.mc.registry, &self.members, name, self.lang)
+                .map_err(|err| err.to_string())?
+        {
+            let mut changed = 0usize;
+            for (key, value) in pairs {
+                let value = value.trim();
+                let key = SettingKey::parse(key).map_err(|err| err.to_string())?;
+                let current = remote.meta.settings.value_of(key);
+                if value.is_empty() {
+                    if current.is_none() {
+                        continue;
+                    }
+                    return Err(self.pick(
+                        "远端暂不支持清空服务设置；请填写具体值",
+                        "clearing server settings on a remote is not supported yet; enter a value",
+                    ));
+                }
+                if current.as_deref() == Some(value) {
+                    continue;
+                }
+                remote
+                    .member
+                    .servers
+                    .set_setting(&remote.server_id, key.as_str(), value)
+                    .map_err(|err| {
+                        self.pick(
+                            format!("在远端 {} 保存设置失败：{err}", remote.member.name),
+                            format!(
+                                "failed to save settings on remote {}: {err}",
+                                remote.member.name
+                            ),
+                        )
+                    })?;
+                changed += 1;
+            }
+            return Ok(self.pick(
+                format!("已保存 {changed} 项设置"),
+                format!("saved {changed} setting(s)"),
+            ));
+        }
         let svc = ServerSettingsService::new(Arc::clone(&self.mc.registry), self.mc.java.clone());
         let mut changed = 0usize;
         for (key, value) in pairs {

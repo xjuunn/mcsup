@@ -245,8 +245,22 @@ pub(crate) fn remote_target(raw: &str, lang: crate::locale::Lang) -> Result<Opti
     if members.is_empty() {
         return Ok(None);
     }
-    let selector = mcsup::service::Selector::parse(raw);
     let reg = crate::bootstrap::open_registry_with_remotes()?;
+    remote_target_in(&reg, &members, raw, lang)
+}
+
+/// 用调用方已装配的注册表与远端成员解析目标，避免入口重复读配置与装配
+///
+/// # Errors
+///
+/// 远端读取失败，或该远端在配置里有记录但凭证 / 指纹不可用时返回错误
+pub(crate) fn remote_target_in(
+    reg: &mcsup::service::ServerRegistry,
+    members: &RemoteMembers,
+    raw: &str,
+    lang: crate::locale::Lang,
+) -> Result<Option<RemoteTarget>> {
+    let selector = mcsup::service::Selector::parse(raw);
     let all = reg.list_sourced()?;
     let picked = pick_hit(
         &all,
@@ -272,7 +286,7 @@ pub(crate) fn remote_target(raw: &str, lang: crate::locale::Lang) -> Result<Opti
         }
         TargetPick::Remote(sourced) => sourced,
     };
-    let Some(member) = member(&members, &sourced.origin, lang)? else {
+    let Some(member) = member(members, &sourced.origin, lang)? else {
         return Ok(None);
     };
     Ok(Some(RemoteTarget {

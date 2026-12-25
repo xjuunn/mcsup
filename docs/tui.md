@@ -591,6 +591,7 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   补全缺失依赖（优先启用已停用提供方，否则 `mods.plan_fix`）、更新
   （`mods.plan_update` → 确认 → `apply_update`）、可更新项（`mods.plan_update` 仅提示）；
   修复（`mods.plan_fix` / `plan_fix_from_log` → 确认 → `apply_fix`，含 Java 切换与安装）。
+  远端服务器的 Mod 页明确提示暂不支持（协议尚未覆盖远端 Mod 管理），不误调用本地 service。
 - 备份：主从页面——左侧服务器列表（`backup.list`），右侧上方快照列表、下方快照详情
   （创建时间按 UTC 显示；ID / 类型（全量/增量）/ 备注 / 状态 / 范围 / 父快照 /
   文件与墓碑 / 逻辑大小 / 增量新增 / 新增复用 / 备份时在线状态）。左右列表均按固定列宽

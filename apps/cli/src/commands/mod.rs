@@ -8,6 +8,7 @@ mod mod_inspect;
 mod mod_review;
 mod modpack;
 mod origin;
+pub(crate) use origin::remote_target_in;
 pub(crate) mod plugin;
 mod plugin_bindings;
 mod plugin_host;
