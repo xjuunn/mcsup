@@ -1316,6 +1316,16 @@ fn remote_connect_requires_target_and_code() {
         ("code".to_owned(), String::new()),
     ]);
     assert_eq!(a.toast.as_deref(), Some("配对码不能为空"));
+    a.submit_remote_connect(&[
+        ("target".to_owned(), "user@host".to_owned()),
+        ("code".to_owned(), String::new()),
+    ]);
+    assert!(
+        a.toast
+            .as_deref()
+            .unwrap_or_default()
+            .contains("正在探测 user@host")
+    );
 }
 
 #[test]

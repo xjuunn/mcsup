@@ -1022,15 +1022,16 @@ pub(crate) fn probe_for_tui(
             "remote address cannot be empty",
         ));
     }
-    if raw.contains('@') {
-        return Err(crate::i18n::pick(
-            lang,
-            "TUI 暂不支持 SSH 目标；请用 `mcsup remote connect user@host`",
-            "the TUI does not support SSH targets yet; use `mcsup remote connect user@host`",
-        ));
-    }
-    let target = normalize_target(raw);
-    let probe = Client::probe(&target).map_err(|err| {
+    let (target, endpoint) = if raw.contains('@') {
+        let (user, host) = crate::ssh::parse_user_host(raw, lang).map_err(|err| err.to_string())?;
+        let target = format!("{user}@{host}");
+        let (local, _) = crate::ssh::session(&target, lang).map_err(|err| err.to_string())?;
+        (target, local)
+    } else {
+        let target = normalize_target(raw);
+        (target.clone(), target)
+    };
+    let probe = Client::probe(&endpoint).map_err(|err| {
         crate::i18n::pick(
             lang,
             format!("连接 {target} 失败：{err}"),
@@ -1079,6 +1080,7 @@ pub(crate) fn probe_for_tui(
 /// TUI 用：确认指纹后配对、保存凭证与配置并预热缓存
 ///
 /// 逻辑与 [`connect`] 的直连路径一致：enroll → 凭证 → 配置 → 同步缓存。
+#[allow(clippy::too_many_lines)]
 pub(crate) fn enroll_for_tui(
     target: &str,
     name: &str,
@@ -1087,14 +1089,26 @@ pub(crate) fn enroll_for_tui(
     read_only: bool,
     lang: Lang,
 ) -> Result<String, String> {
-    let code = code.trim();
-    if code.is_empty() {
-        return Err(crate::i18n::pick(
-            lang,
-            "配对码不能为空（对端 `mcsup remote serve` 屏幕上显示）",
-            "pairing code cannot be empty (shown on the peer `mcsup remote serve` screen)",
-        ));
-    }
+    let raw_target = target.trim();
+    let (endpoint, target, via, code) = if raw_target.contains('@') {
+        let (user, host) =
+            crate::ssh::parse_user_host(raw_target, lang).map_err(|err| err.to_string())?;
+        let target = format!("{user}@{host}");
+        let (local, handshake) =
+            crate::ssh::session(&target, lang).map_err(|err| err.to_string())?;
+        (local, target, RemoteVia::Ssh, handshake.pairing_code)
+    } else {
+        let code = code.trim();
+        if code.is_empty() {
+            return Err(crate::i18n::pick(
+                lang,
+                "配对码不能为空（对端 `mcsup remote serve` 屏幕上显示）",
+                "pairing code cannot be empty (shown on the peer `mcsup remote serve` screen)",
+            ));
+        }
+        let target = raw_target.to_owned();
+        (target.clone(), target, RemoteVia::Direct, code.to_owned())
+    };
     let fingerprint = Fingerprint::parse(fingerprint).map_err(|err| {
         crate::i18n::pick(
             lang,
@@ -1120,9 +1134,9 @@ pub(crate) fn enroll_for_tui(
             ),
         ));
     }
-    let client = Client::new(target, fingerprint.clone());
+    let client = Client::new(&endpoint, fingerprint.clone());
     let enrolled = client
-        .enroll(code, &client_display_name(), read_only)
+        .enroll(&code, &client_display_name(), read_only)
         .map_err(|err| {
             crate::i18n::pick(
                 lang,
@@ -1153,8 +1167,8 @@ pub(crate) fn enroll_for_tui(
     cfg.put_remote(
         &name,
         RemoteRecord {
-            target: target.to_owned(),
-            via: RemoteVia::Direct,
+            target: target.clone(),
+            via,
             read_only,
             added_at: unix_now(),
             fingerprint: Some(fingerprint.as_str().to_owned()),
@@ -1169,11 +1183,11 @@ pub(crate) fn enroll_for_tui(
         )
     })?;
 
-    let client = Client::new(target, fingerprint.clone()).with_token(enrolled.token);
+    let client = Client::new(&endpoint, fingerprint.clone()).with_token(enrolled.token);
     let workspaces = count(&client, &Request::WorkspaceList).map_err(|err| err.to_string())?;
     let servers = count(&client, &Request::ServerList).map_err(|err| err.to_string())?;
     let java = count(&client, &Request::JavaList).map_err(|err| err.to_string())?;
-    seed_cache(&name, target, &fingerprint).map_err(|err| err.to_string())?;
+    seed_cache(&name, &endpoint, &fingerprint).map_err(|err| err.to_string())?;
     Ok(crate::i18n::pick(
         lang,
         format!(

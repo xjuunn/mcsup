@@ -1935,11 +1935,48 @@ impl DataSource for LiveSource {
 
     fn workspace_remove(&self, name: &str, purge: bool) -> Result<String, String> {
         let selector = mcsup::service::Selector::parse(name);
-        if selector.origin().is_some_and(|origin| !origin.is_local()) {
-            return Err(self.pick(
-                "暂不支持在 TUI 中删除远端工作区",
-                "removing a remote workspace from the TUI is not supported",
-            ));
+        if let Some(mcsup::port::Origin::Remote(remote)) = selector.origin() {
+            let member = self.members.get(remote).ok_or_else(|| {
+                self.pick(
+                    format!("远端 {remote} 未连接或未配对"),
+                    format!("remote {remote} is not connected or paired"),
+                )
+            })?;
+            let disk_purged = member
+                .workspaces
+                .remove(selector.name(), purge)
+                .map_err(|err| {
+                    self.pick(
+                        format!("删除远端 {} 的工作区失败：{err}", member.name),
+                        format!(
+                            "failed to remove workspace on remote {}: {err}",
+                            member.name
+                        ),
+                    )
+                })?;
+            return Ok(if disk_purged {
+                self.pick(
+                    format!(
+                        "已删除远端 {} 的工作区 {} 及其磁盘数据",
+                        member.name,
+                        selector.name()
+                    ),
+                    format!(
+                        "removed workspace {} and its disk data on remote {}",
+                        selector.name(),
+                        member.name
+                    ),
+                )
+            } else {
+                self.pick(
+                    format!("已注销远端 {} 的工作区 {}", member.name, selector.name()),
+                    format!(
+                        "unregistered workspace {} on remote {}",
+                        selector.name(),
+                        member.name
+                    ),
+                )
+            });
         }
         let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
         let out = self

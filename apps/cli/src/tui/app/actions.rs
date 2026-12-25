@@ -1672,7 +1672,15 @@ impl App {
         let fields = vec![
             Field::required("target", pick(self.lang, "远端地址", "remote address"), ""),
             Field::text("name", pick(self.lang, "名称", "name"), ""),
-            Field::required("code", pick(self.lang, "配对码", "pairing code"), ""),
+            Field::text(
+                "code",
+                pick(
+                    self.lang,
+                    "配对码（SSH 目标可留空）",
+                    "pairing code (optional for SSH)",
+                ),
+                "",
+            ),
             Field::choice(
                 "read_only",
                 pick(self.lang, "只读", "read-only"),

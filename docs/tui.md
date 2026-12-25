@@ -236,9 +236,10 @@ Modrinth 整合包搜索每页 20 条：结果末尾追加「上一页 / 下一�
   `plugin setup` 向导，退出后重建 TUI 并用短暂提示报告结果；安装向导里的配置字段在此时补全。
 - 插件调用（插件页菜单 `c`）：`Form` 填操作名与 JSON 输入（默认 `{}`），后台调用
   `plugins.call`，结果以只读信息浮层展示。
-- 远端连接（远端页菜单 `c`）：`Form` 填地址 `host[:port]`、名称（可留空自动命名）、
-  配对码与是否只读 → 后台探测 → `Confirm` 展示对端信息与证书指纹 → 后台配对、保存凭证与配置并
-  预热缓存（TUI 仅支持直连，SSH 目标请用 CLI）。
+- 远端连接（远端页菜单 `c`）：`Form` 填地址（直连 `host[:port]`，或 SSH 目标 `user@host`）、
+  名称（可留空自动命名）、配对码（SSH 目标可留空，由对端 SSH 握手提供）与是否只读 →
+  后台探测 → `Confirm` 展示对端信息与证书指纹 → 后台配对、保存凭证与配置并预热缓存。
+  SSH 目标复用本机 SSH 免交互登录，建立隧道后按 `RemoteVia::Ssh` 保存记录。
 - 服务器属性：`server.props` 打开交互式属性设置表单（`Form`），按需保存改动项；核心安装 /
   版本信息 / 日志 / 发送命令不再单独暴露菜单项，日志与控制台输入统一走 `c` 控制台。
 - 服务器资源菜单（服务器页 `v`）：`Modal::ServerResources` 列出「控制台 / 备份 / Mod」
@@ -282,7 +283,8 @@ Modrinth 整合包搜索每页 20 条：结果末尾追加「上一页 / 下一�
 - `server.set` 打开服务设置表单；`server.link` 经 `Form` 填目录路径与名称后注册外部目录。
 - `workspace.list` / `workspace.use` 用 `Picker` 列出工作区并切换当前工作区；`workspace.remove`
   （配置页菜单 `x`）先用 `Picker` 选工作区，再选仅注销或连同磁盘目录删除，最后输入
-  工作区名确认，经 `WorkspaceService::remove` 执行。
+  工作区名确认：本地经 `WorkspaceService::remove` 执行，远端工作区经对端
+  `RemoteWorkspaceRepository::remove` 执行并刷新镜像缓存。
 - `plugin.verify` 后台校验选中插件产物；`plugin.logs` 后台读取日志并用只读信息浮层展示；
   `remote.ping` 后台 ping、`remote.reconnect` 后台重连远端页选中远端。
 - 远端状态 / 断开 / 撤销：`remote.status` 用信息浮层展示目标、接入方式、只读、指纹与凭证；
@@ -608,12 +610,13 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
   查看日志（`plugins.logs` → 信息浮层）、调用操作（`plugins.call` → 信息浮层）、
   配置向导（挂起终端执行 `plugin setup`，退出后恢复界面）。
 - 远端 / 配置：读平台配置（`config.toml` 的 `remotes` 与基础项）；连接（探测 → 指纹确认 →
-  配对，保存凭证与配置，仅直连）、状态详情（远端记录目标 / 接入 / 只读 / 指纹 / 凭证）、
-  ping（探测 + 认证 Ping）、reconnect（校验指纹 → 认证 → 同步）、断开（确认后复用 CLI 核心流程）、
-  撤销客户端（输入 id / 名称后离线删除 serve 端记录）；配置项设置 / 重置（`Config::set/unset`
-  原子写盘）、编辑配置（挂起终端打开编辑器并校验解析）；工作区列表、切换、初始化、删除
-  （仅注销或连同磁盘目录，输入工作区名确认）与体检（`workspaces.list` / `set_current` / `init` /
-  `remove`、`DoctorService::run`）；工作区选择列表当前项置顶。
+  配对，保存凭证与配置，支持直连与 SSH `user@host` 目标）、状态详情（远端记录目标 / 接入 /
+  只读 / 指纹 / 凭证）、ping（探测 + 认证 Ping）、reconnect（校验指纹 → 认证 → 同步）、
+  断开（确认后复用 CLI 核心流程）、撤销客户端（输入 id / 名称后离线删除 serve 端记录）；
+  配置项设置 / 重置（`Config::set/unset` 原子写盘）、编辑配置（挂起终端打开编辑器并校验解析）；
+  工作区列表、切换、初始化、删除（本地或远端；仅注销或连同磁盘目录，输入工作区名确认）与体检
+  （`workspaces.list` / `set_current` / `init` / `remove`、`DoctorService::run`）；工作区选择列表
+  当前项置顶。
 - 本地交互：主题（`Space V t`）、排序（`Space V s`）、which-key、多选、帮助 / 键位浏览器、
   鼠标左键点击（页签 / 列表项 / 菜单 / 面板聚焦 / 模态按钮，统一 `HitMap` 命中区）。
 

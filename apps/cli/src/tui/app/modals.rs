@@ -1421,7 +1421,7 @@ impl App {
             ));
             return;
         }
-        if code.is_empty() {
+        if code.is_empty() && !target.contains('@') {
             self.set_toast(pick(
                 self.lang,
                 "配对码不能为空",
