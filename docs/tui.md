@@ -625,8 +625,9 @@ which-key、帮助页、本文档的键位表随之只需补一行说明——�
 - 本地交互：主题（`Space V t`）、排序（`Space V s`）、which-key、多选、帮助 / 键位浏览器、
   鼠标左键点击（页签 / 列表项 / 菜单 / 面板聚焦 / 模态按钮，统一 `HitMap` 命中区）。
 
-**异步桥**：TUI 事件循环是阻塞的；`mods.list` 等异步读在后台 tokio 任务里跑，
-完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧 `App::tick` 排空并刷新。
+**异步桥**：TUI 事件循环是阻塞的；`mods.list` 等异步读与远端工作区初始化 / 目录链接 /
+删除在后台 tokio 任务里跑，完成后经 `std::sync::mpsc` 发 [`Msg`]，主循环每帧
+`App::tick` 排空并刷新。
 `run` 用 `tokio::runtime::Handle::current().spawn` 调度，不阻塞 UI。耗时任务的
 阶段 / 进度事件由 `UiTaskObserver`（实现 `port::TaskObserver`）汇聚成 `Msg::Notice`
 送回，右下角看板统一渲染（见「右下角提示 / 状态 / 进度组件」）。

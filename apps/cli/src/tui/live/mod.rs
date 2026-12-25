@@ -136,6 +136,125 @@ impl LiveSource {
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
         )
     }
+
+    /// 后台初始化远端工作区：立即返回「正在…」，完成后经消息通道回填结果并刷新
+    fn start_remote_workspace_init(
+        &self,
+        remote: &mcsup::port::RemoteName,
+        name: &str,
+        dir: &str,
+    ) -> Result<String, String> {
+        let member = self.members.get(remote).cloned().ok_or_else(|| {
+            self.pick(
+                format!("远端 {remote} 未连接或未配对"),
+                format!("remote {remote} is not connected or paired"),
+            )
+        })?;
+        if dir.is_empty() {
+            return Err(self.pick(
+                "远端初始化工作区需要填写对端目录路径",
+                "remote workspace init requires a directory path on the peer",
+            ));
+        }
+        let remote_name = member.name.as_str().to_owned();
+        let dir = dir.to_owned();
+        let name = (!name.is_empty()).then(|| name.to_owned());
+        let tx = self.tx.clone();
+        let lang = self.lang;
+        self.handle.spawn_blocking(move || {
+            let msg = match member.workspaces.init(Path::new(&dir), name.as_deref()) {
+                Ok(ws) => Msg::Refreshed(pick(
+                    lang,
+                    format!(
+                        "已在远端 {} 创建工作区 {}（{}）",
+                        member.name,
+                        ws.name,
+                        ws.path.display()
+                    ),
+                    format!(
+                        "created workspace {} on remote {} ({})",
+                        ws.name,
+                        member.name,
+                        ws.path.display()
+                    ),
+                )),
+                Err(err) => Msg::Toast(pick(
+                    lang,
+                    format!("在远端 {} 创建工作区失败：{err}", member.name),
+                    format!(
+                        "failed to create workspace on remote {}: {err}",
+                        member.name
+                    ),
+                )),
+            };
+            let _ = tx.send(msg);
+        });
+        Ok(self.pick(
+            format!("正在远端 {remote_name} 创建工作区…"),
+            format!("creating workspace on remote {remote_name}…"),
+        ))
+    }
+
+    /// 本地初始化工作区
+    fn workspace_init_local(&self, name: &str, dir: &str) -> Result<String, String> {
+        let dir = if dir.is_empty() {
+            if name.is_empty() {
+                return Err(self.pick(
+                    "使用数据目录时必须填写工作区名称",
+                    "a workspace name is required when using the data directory",
+                ));
+            }
+            crate::config::platform_data_dir()
+                .join("workspaces")
+                .join(name)
+        } else {
+            PathBuf::from(dir)
+        };
+        let name = (!name.is_empty()).then_some(name);
+        let out = self
+            .mc
+            .workspaces
+            .init(&dir, name)
+            .map_err(|err| err.to_string())?;
+        Ok(match out {
+            InitOutcome::Created(ws) => self.pick(
+                format!("已创建并注册工作区 {}（{}）", ws.name, ws.path.display()),
+                format!(
+                    "created and registered workspace {} ({})",
+                    ws.name,
+                    ws.path.display()
+                ),
+            ),
+            InitOutcome::Recovered(ws) => self.pick(
+                format!("已恢复并注册工作区 {}（{}）", ws.name, ws.path.display()),
+                format!(
+                    "recovered and registered workspace {} ({})",
+                    ws.name,
+                    ws.path.display()
+                ),
+            ),
+            InitOutcome::AlreadyRegistered(ws) => self.pick(
+                format!("工作区 {} 已注册（{}）", ws.name, ws.path.display()),
+                format!(
+                    "workspace {} already registered ({})",
+                    ws.name,
+                    ws.path.display()
+                ),
+            ),
+            InitOutcome::MarkerRestored(ws) => self.pick(
+                format!(
+                    "已恢复工作区 {} 的标记文件（{}）",
+                    ws.name,
+                    ws.path.display()
+                ),
+                format!(
+                    "restored the marker file of workspace {} ({})",
+                    ws.name,
+                    ws.path.display()
+                ),
+            ),
+        })
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1727,41 +1846,54 @@ impl DataSource for LiveSource {
         let name = (!name.is_empty()).then_some(name);
         match resolve_create_location(&self.mc, &self.members, workspace, self.lang)? {
             CreateLocation::Remote { member, workspace } => {
-                let out = member
-                    .servers
-                    .link_directory(path, name, Some(&workspace))
-                    .map_err(|err| {
-                        self.pick(
+                let remote_name = member.name.as_str().to_owned();
+                let path = path.to_owned();
+                let name = name.map(str::to_owned);
+                let tx = self.tx.clone();
+                let lang = self.lang;
+                self.handle.spawn_blocking(move || {
+                    let msg = match member.servers.link_directory(
+                        &path,
+                        name.as_deref(),
+                        Some(&workspace),
+                    ) {
+                        Ok(out) if out.linked => Msg::Refreshed(pick(
+                            lang,
+                            format!(
+                                "已在远端 {} 链接：{} → {}（目标 {}）",
+                                member.name, out.meta.name, out.target, path
+                            ),
+                            format!(
+                                "linked on remote {}: {} → {} (target {})",
+                                member.name, out.meta.name, out.target, path
+                            ),
+                        )),
+                        Ok(out) => Msg::Refreshed(pick(
+                            lang,
+                            format!(
+                                "已在远端 {} 注册工作区内目录：{} → {}",
+                                member.name, out.meta.name, out.target
+                            ),
+                            format!(
+                                "registered workspace directory on remote {}: {} → {}",
+                                member.name, out.meta.name, out.target
+                            ),
+                        )),
+                        Err(err) => Msg::Toast(pick(
+                            lang,
                             format!("在远端 {} 注册目录失败：{err}", member.name),
                             format!(
                                 "failed to register directory on remote {}: {err}",
                                 member.name
                             ),
-                        )
-                    })?;
-                Ok(if out.linked {
-                    self.pick(
-                        format!(
-                            "已在远端 {} 链接：{} → {}（目标 {}）",
-                            member.name, out.meta.name, out.target, path
-                        ),
-                        format!(
-                            "linked on remote {}: {} → {} (target {})",
-                            member.name, out.meta.name, out.target, path
-                        ),
-                    )
-                } else {
-                    self.pick(
-                        format!(
-                            "已在远端 {} 注册工作区内目录：{} → {}",
-                            member.name, out.meta.name, out.target
-                        ),
-                        format!(
-                            "registered workspace directory on remote {}: {} → {}",
-                            member.name, out.meta.name, out.target
-                        ),
-                    )
-                })
+                        )),
+                    };
+                    let _ = tx.send(msg);
+                });
+                Ok(self.pick(
+                    format!("正在远端 {remote_name} 注册目录…"),
+                    format!("registering directory on remote {remote_name}…"),
+                ))
             }
             CreateLocation::Local { workspace } => {
                 let out = self
@@ -1949,148 +2081,63 @@ impl DataSource for LiveSource {
         let dir = dir.trim();
         if let Some(origin) = origin.filter(|origin| *origin != "local") {
             let remote = mcsup::port::RemoteName::parse(origin).map_err(|err| err.to_string())?;
-            let member = self.members.get(&remote).ok_or_else(|| {
-                self.pick(
-                    format!("远端 {remote} 未连接或未配对"),
-                    format!("remote {remote} is not connected or paired"),
-                )
-            })?;
-            if dir.is_empty() {
-                return Err(self.pick(
-                    "远端初始化工作区需要填写对端目录路径",
-                    "remote workspace init requires a directory path on the peer",
-                ));
-            }
-            let ws = member
-                .workspaces
-                .init(Path::new(dir), (!name.is_empty()).then_some(name))
-                .map_err(|err| {
-                    self.pick(
-                        format!("在远端 {} 创建工作区失败：{err}", member.name),
-                        format!(
-                            "failed to create workspace on remote {}: {err}",
-                            member.name
-                        ),
-                    )
-                })?;
-            return Ok(self.pick(
-                format!(
-                    "已在远端 {} 创建工作区 {}（{}）",
-                    member.name,
-                    ws.name,
-                    ws.path.display()
-                ),
-                format!(
-                    "created workspace {} on remote {} ({})",
-                    ws.name,
-                    member.name,
-                    ws.path.display()
-                ),
-            ));
+            return self.start_remote_workspace_init(&remote, name, dir);
         }
-        let dir = if dir.is_empty() {
-            if name.is_empty() {
-                return Err(self.pick(
-                    "使用数据目录时必须填写工作区名称",
-                    "a workspace name is required when using the data directory",
-                ));
-            }
-            crate::config::platform_data_dir()
-                .join("workspaces")
-                .join(name)
-        } else {
-            PathBuf::from(dir)
-        };
-        let name = (!name.is_empty()).then_some(name);
-        let out = self
-            .mc
-            .workspaces
-            .init(&dir, name)
-            .map_err(|err| err.to_string())?;
-        Ok(match out {
-            InitOutcome::Created(ws) => self.pick(
-                format!("已创建并注册工作区 {}（{}）", ws.name, ws.path.display()),
-                format!(
-                    "created and registered workspace {} ({})",
-                    ws.name,
-                    ws.path.display()
-                ),
-            ),
-            InitOutcome::Recovered(ws) => self.pick(
-                format!("已恢复并注册工作区 {}（{}）", ws.name, ws.path.display()),
-                format!(
-                    "recovered and registered workspace {} ({})",
-                    ws.name,
-                    ws.path.display()
-                ),
-            ),
-            InitOutcome::AlreadyRegistered(ws) => self.pick(
-                format!("工作区 {} 已注册（{}）", ws.name, ws.path.display()),
-                format!(
-                    "workspace {} already registered ({})",
-                    ws.name,
-                    ws.path.display()
-                ),
-            ),
-            InitOutcome::MarkerRestored(ws) => self.pick(
-                format!(
-                    "已恢复工作区 {} 的标记文件（{}）",
-                    ws.name,
-                    ws.path.display()
-                ),
-                format!(
-                    "restored the marker file of workspace {} ({})",
-                    ws.name,
-                    ws.path.display()
-                ),
-            ),
-        })
+        self.workspace_init_local(name, dir)
     }
 
     fn workspace_remove(&self, name: &str, purge: bool) -> Result<String, String> {
         let selector = mcsup::service::Selector::parse(name);
         if let Some(mcsup::port::Origin::Remote(remote)) = selector.origin() {
-            let member = self.members.get(remote).ok_or_else(|| {
+            let member = self.members.get(remote).cloned().ok_or_else(|| {
                 self.pick(
                     format!("远端 {remote} 未连接或未配对"),
                     format!("remote {remote} is not connected or paired"),
                 )
             })?;
-            let disk_purged = member
-                .workspaces
-                .remove(selector.name(), purge)
-                .map_err(|err| {
-                    self.pick(
+            let selector_name = selector.name().to_owned();
+            let remote_name = member.name.as_str().to_owned();
+            let tx = self.tx.clone();
+            let lang = self.lang;
+            self.handle.spawn_blocking(move || {
+                let msg = match member.workspaces.remove(&selector_name, purge) {
+                    Ok(true) => Msg::Refreshed(pick(
+                        lang,
+                        format!(
+                            "已删除远端 {} 的工作区 {} 及其磁盘数据",
+                            member.name, selector_name
+                        ),
+                        format!(
+                            "removed workspace {} and its disk data on remote {}",
+                            selector_name, member.name
+                        ),
+                    )),
+                    Ok(false) => Msg::Refreshed(pick(
+                        lang,
+                        format!("已注销远端 {} 的工作区 {}", member.name, selector_name),
+                        format!(
+                            "unregistered workspace {} on remote {}",
+                            selector_name, member.name
+                        ),
+                    )),
+                    Err(err) => Msg::Toast(pick(
+                        lang,
                         format!("删除远端 {} 的工作区失败：{err}", member.name),
                         format!(
                             "failed to remove workspace on remote {}: {err}",
                             member.name
                         ),
-                    )
-                })?;
-            return Ok(if disk_purged {
-                self.pick(
-                    format!(
-                        "已删除远端 {} 的工作区 {} 及其磁盘数据",
-                        member.name,
-                        selector.name()
-                    ),
-                    format!(
-                        "removed workspace {} and its disk data on remote {}",
-                        selector.name(),
-                        member.name
-                    ),
-                )
-            } else {
-                self.pick(
-                    format!("已注销远端 {} 的工作区 {}", member.name, selector.name()),
-                    format!(
-                        "unregistered workspace {} on remote {}",
-                        selector.name(),
-                        member.name
-                    ),
-                )
+                    )),
+                };
+                let _ = tx.send(msg);
             });
+            return Ok(self.pick(
+                format!("正在删除远端 {remote_name} 的工作区 {}…", selector.name()),
+                format!(
+                    "removing workspace {} on remote {remote_name}…",
+                    selector.name()
+                ),
+            ));
         }
         let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
         let out = self
